@@ -1,0 +1,854 @@
+import { useCallback, useEffect, useState } from 'react';
+import { APIProvider } from '@vis.gl/react-google-maps';
+import type {
+  CaseNote,
+  CasePriority,
+  CaseStatus,
+  CountryParameterKey,
+  CountryProfile,
+  EntityLink,
+  EvidenceClass,
+  HumintSource,
+  IntelEntity,
+  MapOverlay,
+  MapPin,
+  NavSection,
+  NewsDispatch,
+  OsintTab,
+  PestleBoard,
+  ResearchItem,
+  RiskDependencyItem,
+  ScenarioModel,
+  StatisticalIndicator,
+  SwotBoard,
+  TimelineEvent,
+  WorkspaceState,
+} from './types/intel';
+import { CURRENT_AGENT_ID, makeEmptyParameters } from './data/seedData';
+import {
+  loadWorkspaceState,
+  resetWorkspaceState,
+  saveWorkspaceState,
+} from './utils/storage';
+import { Sidebar } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { OverviewView } from './components/OverviewView';
+import { CountryProfilesView } from './components/CountryProfilesView';
+import { ResearchLibraryView } from './components/ResearchLibraryView';
+import { AnalysisLabView } from './components/AnalysisLabView';
+import { TimelineView } from './components/TimelineView';
+import { ReportStudioView } from './components/ReportStudioView';
+import { MapWorkspace } from './components/MapWorkspace';
+import { LiveNewsView } from './components/LiveNewsView';
+import { OsintHumintView } from './components/OsintHumintView';
+import { CasesView } from './components/CasesView';
+import { CommsView } from './components/CommsView';
+import { AgentGuideView } from './components/AgentGuideView';
+import { NewCaseModal } from './components/NewCaseModal';
+
+const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+
+function nowUtcLabel(): string {
+  return new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+}
+
+function prependAudit(
+  state: WorkspaceState,
+  action: string,
+  target: string,
+  detail: string
+): WorkspaceState['auditLog'] {
+  return [
+    {
+      id: makeId('aud'),
+      timestamp: nowUtcLabel(),
+      actorId: CURRENT_AGENT_ID,
+      action,
+      target,
+      detail,
+    },
+    ...state.auditLog,
+  ].slice(0, 100);
+}
+
+export default function App() {
+  const [state, setState] = useState<WorkspaceState>(() => loadWorkspaceState());
+  const [activeSection, setActiveSection] = useState<NavSection>('overview');
+  const [osintTab, setOsintTab] = useState<OsintTab>('admiralty');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [newCaseOpen, setNewCaseOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [mapFocusRequest, setMapFocusRequest] = useState<{
+    lat: number;
+    lng: number;
+    label: string;
+    nonce: number;
+  } | null>(null);
+
+  // Persist state to localStorage on updates
+  useEffect(() => {
+    saveWorkspaceState(state);
+  }, [state]);
+
+  // Listen for Google Maps Platform quota/auth events
+  useEffect(() => {
+    const onQuota = () => setQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3200);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  const activeCase =
+    state.cases.find((c) => c.id === state.activeCaseId) ?? state.cases[0];
+
+  const handleNavigate = (section: NavSection, tab?: OsintTab) => {
+    setActiveSection(section);
+    if (tab) setOsintTab(tab);
+  };
+
+  const handleJumpToMap = (lat: number, lng: number, label: string) => {
+    setMapFocusRequest({ lat, lng, label, nonce: Date.now() });
+    setActiveSection('maps');
+    notify(`Centered Satellite Atlas on ${label}.`);
+  };
+
+  const handleCreateCase = (
+    title: string,
+    region: string,
+    priority: CasePriority,
+    summary: string
+  ) => {
+    const nextNum = 23 + state.cases.length;
+    const id = makeId('case');
+    const code = `MD-2026-0${nextNum}`;
+    setState((prev) => ({
+      ...prev,
+      activeCaseId: id,
+      auditLog: prependAudit(prev, 'Created Case', code, title),
+      cases: [
+        {
+          id,
+          code,
+          title,
+          region,
+          status: 'Active',
+          priority,
+          leadId: CURRENT_AGENT_ID,
+          summary,
+          updatedAt: nowUtcLabel(),
+          notes: [],
+        },
+        ...prev.cases,
+      ],
+    }));
+    setActiveSection('cases');
+    notify(`Created case ${code}: ${title}`);
+  };
+
+  const handleUpdateCaseStatus = (caseId: string, status: CaseStatus) => {
+    setState((prev) => ({
+      ...prev,
+      cases: prev.cases.map((c) =>
+        c.id === caseId ? { ...c, status, updatedAt: nowUtcLabel() } : c
+      ),
+    }));
+  };
+
+  const handleAddCaseNote = (
+    caseId: string,
+    category: CaseNote['category'],
+    text: string
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      cases: prev.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              updatedAt: nowUtcLabel(),
+              notes: [
+                {
+                  id: makeId('note'),
+                  authorId: CURRENT_AGENT_ID,
+                  timestamp: nowUtcLabel(),
+                  category,
+                  text,
+                },
+                ...c.notes,
+              ],
+            }
+          : c
+      ),
+    }));
+  };
+
+  const handleDeleteCase = (caseId: string) => {
+    setState((prev) => {
+      const remaining = prev.cases.filter((c) => c.id !== caseId);
+      return {
+        ...prev,
+        cases: remaining,
+        activeCaseId:
+          prev.activeCaseId === caseId ? (remaining[0]?.id ?? '') : prev.activeCaseId,
+      };
+    });
+  };
+
+  // Country Profiles handlers
+  const handleAddCountry = (data: {
+    name: string;
+    isoCode: string;
+    region: string;
+    capital: string;
+    lat: number;
+    lng: number;
+    overview: string;
+  }) => {
+    const id = makeId('ctry');
+    const newProfile: CountryProfile = {
+      id,
+      ...data,
+      watched: true,
+      researchStatus: 'Active',
+      confidenceRating: 'Low',
+      analystAssessment: 'Pending multi-source dossier baseline.',
+      updatedAt: nowUtcLabel(),
+      indicators: [],
+      parameters: makeEmptyParameters(),
+    };
+    setState((prev) => ({
+      ...prev,
+      activeCountryId: id,
+      auditLog: prependAudit(prev, 'Added Country', data.name, `Created 15-parameter profile (${data.isoCode}).`),
+      countries: [newProfile, ...prev.countries],
+    }));
+  };
+
+  const handleUpdateCountry = (id: string, patch: Partial<CountryProfile>) => {
+    setState((prev) => ({
+      ...prev,
+      countries: prev.countries.map((c) =>
+        c.id === id ? { ...c, ...patch, updatedAt: nowUtcLabel() } : c
+      ),
+    }));
+  };
+
+  const handleUpdateParameter = (
+    countryId: string,
+    key: CountryParameterKey,
+    patch: { notes?: string; evidenceClass?: EvidenceClass; sources?: string }
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      countries: prev.countries.map((c) =>
+        c.id === countryId
+          ? {
+              ...c,
+              updatedAt: nowUtcLabel(),
+              parameters: {
+                ...c.parameters,
+                [key]: { ...c.parameters[key], ...patch },
+              },
+            }
+          : c
+      ),
+    }));
+  };
+
+  const handleAddIndicator = (countryId: string, ind: Omit<StatisticalIndicator, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      countries: prev.countries.map((c) =>
+        c.id === countryId
+          ? {
+              ...c,
+              updatedAt: nowUtcLabel(),
+              indicators: [...c.indicators, { ...ind, id: makeId('ind') }],
+            }
+          : c
+      ),
+    }));
+  };
+
+  const handleDeleteIndicator = (countryId: string, indId: string) => {
+    setState((prev) => ({
+      ...prev,
+      countries: prev.countries.map((c) =>
+        c.id === countryId
+          ? {
+              ...c,
+              indicators: c.indicators.filter((i) => i.id !== indId),
+            }
+          : c
+      ),
+    }));
+  };
+
+  // Research Library handlers
+  const handleAddResearchItem = (
+    item: Omit<ResearchItem, 'id' | 'createdAt' | 'updatedAt'>
+  ) => {
+    const now = nowUtcLabel();
+    setState((prev) => ({
+      ...prev,
+      auditLog: prependAudit(prev, 'Saved Research', item.title, `${item.itemType} · ${item.evidenceClass}`),
+      researchItems: [
+        { ...item, id: makeId('res'), createdAt: now, updatedAt: now },
+        ...prev.researchItems,
+      ],
+    }));
+  };
+
+  const handleDeleteResearchItem = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      researchItems: prev.researchItems.filter((r) => r.id !== id),
+    }));
+  };
+
+  // Timeline handlers
+  const handleAddTimelineEvent = (ev: Omit<TimelineEvent, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      auditLog: prependAudit(prev, 'Logged Event', ev.title, `${ev.date} · ${ev.category}`),
+      timelineEvents: [{ ...ev, id: makeId('tl') }, ...prev.timelineEvents],
+    }));
+  };
+
+  const handleDeleteTimelineEvent = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      timelineEvents: prev.timelineEvents.filter((t) => t.id !== id),
+    }));
+  };
+
+  // Alerts & Calendar Tasks
+  const handleAckAlert = (alertId: string) => {
+    setState((prev) => ({
+      ...prev,
+      alerts: prev.alerts.map((a) =>
+        a.id === alertId ? { ...a, acknowledged: !a.acknowledged } : a
+      ),
+    }));
+  };
+
+  const handleToggleTask = (taskId: string) => {
+    setState((prev) => ({
+      ...prev,
+      calendarTasks: prev.calendarTasks.map((t) =>
+        t.id === taskId ? { ...t, completed: !t.completed } : t
+      ),
+    }));
+  };
+
+  const handleAddTask = (title: string, dueDate: string) => {
+    setState((prev) => ({
+      ...prev,
+      calendarTasks: [
+        {
+          id: makeId('tsk'),
+          title,
+          dueDate,
+          ownerId: CURRENT_AGENT_ID,
+          completed: false,
+        },
+        ...prev.calendarTasks,
+      ],
+    }));
+  };
+
+  // Analysis Lab handlers
+  const handleUpdateSwot = (countryId: string, board: SwotBoard) => {
+    setState((prev) => ({
+      ...prev,
+      swotByCountry: { ...prev.swotByCountry, [countryId]: board },
+    }));
+  };
+
+  const handleUpdatePestle = (countryId: string, board: PestleBoard) => {
+    setState((prev) => ({
+      ...prev,
+      pestleByCountry: { ...prev.pestleByCountry, [countryId]: board },
+    }));
+  };
+
+  const handleAddRisk = (item: Omit<RiskDependencyItem, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      riskDependencies: [{ ...item, id: makeId('rk') }, ...prev.riskDependencies],
+    }));
+  };
+
+  const handleDeleteRisk = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      riskDependencies: prev.riskDependencies.filter((r) => r.id !== id),
+    }));
+  };
+
+  const handleAddScenario = (item: Omit<ScenarioModel, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      scenarios: [{ ...item, id: makeId('scn') }, ...prev.scenarios],
+    }));
+  };
+
+  const handleDeleteScenario = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      scenarios: prev.scenarios.filter((s) => s.id !== id),
+    }));
+  };
+
+  const handleUpdateCriterionWeight = (id: string, weight: number) => {
+    setState((prev) => ({
+      ...prev,
+      frameworkCriteria: prev.frameworkCriteria.map((c) =>
+        c.id === id ? { ...c, weight } : c
+      ),
+    }));
+  };
+
+  const handleUpdateFrameworkScore = (
+    countryId: string,
+    criterionId: string,
+    score: number
+  ) => {
+    setState((prev) => {
+      const exists = prev.frameworkScores.some((r) => r.countryId === countryId);
+      const updated = exists
+        ? prev.frameworkScores.map((r) =>
+            r.countryId === countryId
+              ? { ...r, scores: { ...r.scores, [criterionId]: score } }
+              : r
+          )
+        : [
+            ...prev.frameworkScores,
+            { countryId, scores: { [criterionId]: score } },
+          ];
+      return { ...prev, frameworkScores: updated };
+    });
+  };
+
+  const handleAddCriterion = (label: string, weight: number) => {
+    setState((prev) => ({
+      ...prev,
+      frameworkCriteria: [
+        ...prev.frameworkCriteria,
+        { id: makeId('crit'), label, weight },
+      ],
+    }));
+  };
+
+  // Map handlers
+  const handleAddPin = (pin: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>) => {
+    setState((prev) => ({
+      ...prev,
+      auditLog: prependAudit(prev, 'Added Pin', pin.title, `${pin.category} (${pin.lat.toFixed(3)}, ${pin.lng.toFixed(3)})`),
+      pins: [
+        {
+          ...pin,
+          id: makeId('pin'),
+          capturedAt: nowUtcLabel(),
+          addedById: CURRENT_AGENT_ID,
+        },
+        ...prev.pins,
+      ],
+    }));
+  };
+
+  const handleDeletePin = (pinId: string) => {
+    setState((prev) => ({
+      ...prev,
+      pins: prev.pins.filter((p) => p.id !== pinId),
+    }));
+  };
+
+  const handleAddOverlay = (overlay: Omit<MapOverlay, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      overlays: [{ ...overlay, id: makeId('ov') }, ...prev.overlays],
+    }));
+  };
+
+  const handleDeleteOverlay = (overlayId: string) => {
+    setState((prev) => ({
+      ...prev,
+      overlays: prev.overlays.filter((o) => o.id !== overlayId),
+    }));
+  };
+
+  const handleAddSource = (src: Omit<HumintSource, 'id' | 'handlerId'>) => {
+    setState((prev) => ({
+      ...prev,
+      auditLog: prependAudit(prev, 'Logged HUMINT', src.codename, `Admiralty ${src.reliability}${src.credibility}`),
+      humintSources: [
+        { ...src, id: makeId('src'), handlerId: CURRENT_AGENT_ID },
+        ...prev.humintSources,
+      ],
+    }));
+  };
+
+  const handleDeleteSource = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      humintSources: prev.humintSources.filter((s) => s.id !== id),
+    }));
+  };
+
+  const handleAddEntity = (entity: Omit<IntelEntity, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      entities: [...prev.entities, { ...entity, id: makeId('ent') }],
+    }));
+  };
+
+  const handleDeleteEntity = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      entities: prev.entities.filter((e) => e.id !== id),
+      links: prev.links.filter((l) => l.fromId !== id && l.toId !== id),
+    }));
+  };
+
+  const handleAddLink = (link: Omit<EntityLink, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      links: [...prev.links, { ...link, id: makeId('lnk') }],
+    }));
+  };
+
+  const handleDeleteLink = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      links: prev.links.filter((l) => l.id !== id),
+    }));
+  };
+
+  const handleSaveDispatch = (dispatch: Omit<NewsDispatch, 'id' | 'savedById'>) => {
+    setState((prev) => ({
+      ...prev,
+      newsDispatches: [
+        { ...dispatch, id: makeId('news'), savedById: CURRENT_AGENT_ID },
+        ...prev.newsDispatches,
+      ],
+    }));
+  };
+
+  const handleDeleteDispatch = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      newsDispatches: prev.newsDispatches.filter((d) => d.id !== id),
+    }));
+  };
+
+  const handlePostMessage = (
+    msg: Omit<WorkspaceState['messages'][number], 'id' | 'authorId' | 'timestamp' | 'replies'>
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      messages: [
+        ...prev.messages,
+        {
+          ...msg,
+          id: makeId('msg'),
+          authorId: CURRENT_AGENT_ID,
+          timestamp: nowUtcLabel(),
+          replies: [],
+        },
+      ],
+    }));
+  };
+
+  const handleReplyMessage = (messageId: string, text: string) => {
+    setState((prev) => ({
+      ...prev,
+      messages: prev.messages.map((m) =>
+        m.id === messageId
+          ? {
+              ...m,
+              replies: [
+                ...m.replies,
+                {
+                  id: makeId('rep'),
+                  authorId: CURRENT_AGENT_ID,
+                  timestamp: nowUtcLabel(),
+                  text,
+                },
+              ],
+            }
+          : m
+      ),
+    }));
+  };
+
+  const handleCreateChannel = (name: string, description: string) => {
+    setState((prev) => ({
+      ...prev,
+      channels: [...prev.channels, { id: makeId('ch'), name, description }],
+    }));
+    notify(`Created channel "${name}".`);
+  };
+
+  const handleToggleGuideStep = (stepId: string) => {
+    setState((prev) => {
+      const exists = prev.completedGuideSteps.includes(stepId);
+      return {
+        ...prev,
+        completedGuideSteps: exists
+          ? prev.completedGuideSteps.filter((id) => id !== stepId)
+          : [...prev.completedGuideSteps, stepId],
+      };
+    });
+  };
+
+  const handleResetWorkspace = () => {
+    const fresh = resetWorkspaceState();
+    setState(fresh);
+    notify('Workspace reset to default sample dossiers and cases.');
+  };
+
+  return (
+    <div className="h-screen flex flex-col overflow-hidden bg-[#F6F7F8]">
+      {quotaExceeded && (
+        <div className="no-print bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm shrink-0">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
+
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <Sidebar
+          activeSection={activeSection}
+          onSelect={(sec) => handleNavigate(sec)}
+          activeCaseCount={state.cases.filter((c) => c.status !== 'Archived').length}
+          countryCount={state.countries.length}
+          pinCount={state.pins.length}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+        />
+
+        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+          <TopBar
+            activeSection={activeSection}
+            activeCase={activeCase}
+            onOpenMobile={() => setMobileMenuOpen(true)}
+            onNewCase={() => setNewCaseOpen(true)}
+            onGoToSection={(sec) => handleNavigate(sec)}
+          />
+
+          <main className="flex-1 min-h-0 overflow-y-auto desk-scroll">
+            {activeSection === 'overview' && (
+              <OverviewView
+                state={state}
+                onNavigate={handleNavigate}
+                onSelectCase={(id) => setState((prev) => ({ ...prev, activeCaseId: id }))}
+                onSelectCountry={(id) => setState((prev) => ({ ...prev, activeCountryId: id }))}
+                onAckAlert={handleAckAlert}
+                onToggleTask={handleToggleTask}
+                onAddTask={handleAddTask}
+              />
+            )}
+
+            {activeSection === 'countries' && (
+              <CountryProfilesView
+                countries={state.countries}
+                activeCountryId={state.activeCountryId}
+                timelineEvents={state.timelineEvents}
+                onSelectCountry={(id) => setState((prev) => ({ ...prev, activeCountryId: id }))}
+                onAddCountry={handleAddCountry}
+                onUpdateCountry={handleUpdateCountry}
+                onUpdateParameter={handleUpdateParameter}
+                onAddIndicator={handleAddIndicator}
+                onDeleteIndicator={handleDeleteIndicator}
+                onJumpToMap={handleJumpToMap}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'library' && (
+              <ResearchLibraryView
+                items={state.researchItems}
+                countries={state.countries}
+                cases={state.cases}
+                auditLog={state.auditLog}
+                onAddItem={handleAddResearchItem}
+                onDeleteItem={handleDeleteResearchItem}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'maps' && (
+              <APIProvider apiKey={MAPS_API_KEY} language="en" region="US">
+                <MapWorkspace
+                  cases={state.cases}
+                  countries={state.countries}
+                  activeCaseId={activeCase?.id ?? ''}
+                  pins={state.pins}
+                  overlays={state.overlays}
+                  apiKeyAvailable={Boolean(MAPS_API_KEY)}
+                  focusRequest={mapFocusRequest}
+                  onAddPin={handleAddPin}
+                  onDeletePin={handleDeletePin}
+                  onAddOverlay={handleAddOverlay}
+                  onDeleteOverlay={handleDeleteOverlay}
+                  onSelectCase={(id) => setState((prev) => ({ ...prev, activeCaseId: id }))}
+                  onNotify={notify}
+                />
+              </APIProvider>
+            )}
+
+            {activeSection === 'analysis' && (
+              <AnalysisLabView
+                countries={state.countries}
+                swotByCountry={state.swotByCountry}
+                pestleByCountry={state.pestleByCountry}
+                riskDependencies={state.riskDependencies}
+                scenarios={state.scenarios}
+                frameworkCriteria={state.frameworkCriteria}
+                frameworkScores={state.frameworkScores}
+                onUpdateSwot={handleUpdateSwot}
+                onUpdatePestle={handleUpdatePestle}
+                onAddRisk={handleAddRisk}
+                onDeleteRisk={handleDeleteRisk}
+                onAddScenario={handleAddScenario}
+                onDeleteScenario={handleDeleteScenario}
+                onUpdateCriterionWeight={handleUpdateCriterionWeight}
+                onUpdateFrameworkScore={handleUpdateFrameworkScore}
+                onAddCriterion={handleAddCriterion}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'timeline' && (
+              <TimelineView
+                events={state.timelineEvents}
+                countries={state.countries}
+                onAddEvent={handleAddTimelineEvent}
+                onDeleteEvent={handleDeleteTimelineEvent}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'reports' && (
+              <ReportStudioView state={state} onNotify={notify} />
+            )}
+
+            {activeSection === 'news' && (
+              <LiveNewsView
+                cases={state.cases}
+                activeCaseId={activeCase?.id ?? ''}
+                dispatches={state.newsDispatches}
+                onSaveDispatch={handleSaveDispatch}
+                onDeleteDispatch={handleDeleteDispatch}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'osint' && (
+              <OsintHumintView
+                activeTab={osintTab}
+                onTabChange={setOsintTab}
+                cases={state.cases}
+                activeCaseId={activeCase?.id ?? ''}
+                pins={state.pins}
+                sources={state.humintSources}
+                entities={state.entities}
+                links={state.links}
+                onAddSource={handleAddSource}
+                onDeleteSource={handleDeleteSource}
+                onAddEntity={handleAddEntity}
+                onDeleteEntity={handleDeleteEntity}
+                onAddLink={handleAddLink}
+                onDeleteLink={handleDeleteLink}
+                onSaveAnalysisToCase={(caseId, text) =>
+                  handleAddCaseNote(caseId, 'OSINT Find', text)
+                }
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'cases' && (
+              <CasesView
+                cases={state.cases}
+                activeCaseId={activeCase?.id ?? ''}
+                pins={state.pins}
+                humintSources={state.humintSources}
+                dispatches={state.newsDispatches}
+                onSelectCase={(id) => setState((prev) => ({ ...prev, activeCaseId: id }))}
+                onUpdateStatus={handleUpdateCaseStatus}
+                onAddNote={handleAddCaseNote}
+                onDeleteCase={handleDeleteCase}
+                onOpenNewCase={() => setNewCaseOpen(true)}
+                onGoToMaps={() => handleNavigate('maps')}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'comms' && (
+              <CommsView
+                channels={state.channels}
+                messages={state.messages}
+                cases={state.cases}
+                pins={state.pins}
+                onPostMessage={handlePostMessage}
+                onReply={handleReplyMessage}
+                onCreateChannel={handleCreateChannel}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'guide' && (
+              <AgentGuideView
+                completedSteps={state.completedGuideSteps}
+                onToggleStep={handleToggleGuideStep}
+                onNavigate={handleNavigate}
+                onResetWorkspace={handleResetWorkspace}
+              />
+            )}
+          </main>
+        </div>
+      </div>
+
+      <NewCaseModal
+        open={newCaseOpen}
+        onClose={() => setNewCaseOpen(false)}
+        onCreate={handleCreateCase}
+      />
+
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="no-print fixed bottom-4 right-4 z-50 bg-[#0F172A] text-white text-xs font-medium px-4 py-2.5 rounded-lg shadow-lg"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

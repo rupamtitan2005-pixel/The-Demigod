@@ -1,0 +1,438 @@
+export type NavSection =
+  | 'overview'
+  | 'countries'
+  | 'library'
+  | 'maps'
+  | 'analysis'
+  | 'timeline'
+  | 'reports'
+  | 'news'
+  | 'osint'
+  | 'cases'
+  | 'comms'
+  | 'guide';
+
+export type OsintTab =
+  | 'admiralty'
+  | 'headers'
+  | 'geo'
+  | 'pivots'
+  | 'graph'
+  | 'synthesis';
+
+export type CaseStatus = 'Active' | 'Review' | 'Archived';
+export type CasePriority = 'High' | 'Elevated' | 'Routine';
+
+export type MapPinCategory =
+  | 'Infrastructure'
+  | 'Maritime'
+  | 'Aviation'
+  | 'Facility'
+  | 'Observation'
+  | 'Meeting Point'
+  | 'Energy'
+  | 'Diplomatic'
+  | 'Environment'
+  | 'Trade Route';
+
+export type SourceReliability = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
+export type InfoCredibility = '1' | '2' | '3' | '4' | '5' | '6';
+
+export type EntityType =
+  | 'Person'
+  | 'Organization'
+  | 'Vessel'
+  | 'Location'
+  | 'Domain'
+  | 'Event'
+  | 'Country'
+  | 'Document';
+
+export type MessagePriority = 'Routine' | 'Priority' | 'Flash';
+
+export type EvidenceClass =
+  | 'Verified fact'
+  | 'Multiple-source corroboration'
+  | 'Single-source reporting'
+  | 'Analytical inference'
+  | 'Unverified claim'
+  | 'Hypothesis';
+
+export const EVIDENCE_CLASSES: EvidenceClass[] = [
+  'Verified fact',
+  'Multiple-source corroboration',
+  'Single-source reporting',
+  'Analytical inference',
+  'Unverified claim',
+  'Hypothesis',
+];
+
+export type CountryParameterKey =
+  | 'geography'
+  | 'demographics'
+  | 'politics'
+  | 'economy'
+  | 'naturalResources'
+  | 'energy'
+  | 'transportation'
+  | 'military'
+  | 'foreignRelations'
+  | 'trade'
+  | 'technology'
+  | 'foodWater'
+  | 'society'
+  | 'environment'
+  | 'strategic';
+
+export interface CountryParameterMeta {
+  index: number;
+  key: CountryParameterKey;
+  label: string;
+}
+
+export const COUNTRY_PARAMETERS: CountryParameterMeta[] = [
+  { index: 1, key: 'geography', label: 'Geography and physical environment' },
+  { index: 2, key: 'demographics', label: 'Demographics and population' },
+  { index: 3, key: 'politics', label: 'Political system and governance' },
+  { index: 4, key: 'economy', label: 'Economy and financial structure' },
+  { index: 5, key: 'naturalResources', label: 'Natural resources' },
+  { index: 6, key: 'energy', label: 'Energy and electricity' },
+  { index: 7, key: 'transportation', label: 'Transportation and infrastructure' },
+  { index: 8, key: 'military', label: 'Military institutions and publicly documented capabilities' },
+  { index: 9, key: 'foreignRelations', label: 'Foreign relations and diplomacy' },
+  { index: 10, key: 'trade', label: 'International trade and dependencies' },
+  { index: 11, key: 'technology', label: 'Technology and industrial capacity' },
+  { index: 12, key: 'foodWater', label: 'Food and water security' },
+  { index: 13, key: 'society', label: 'Society and human development' },
+  { index: 14, key: 'environment', label: 'Environmental and climate vulnerabilities' },
+  { index: 15, key: 'strategic', label: 'Strategic importance and geopolitical position' },
+];
+
+export type ConfidenceRating = 'High' | 'Moderate' | 'Low';
+
+export interface ParameterEntry {
+  notes: string;
+  evidenceClass: EvidenceClass;
+  sources: string;
+}
+
+export interface StatisticalIndicator {
+  id: string;
+  category: 'Economy' | 'Demographics' | 'Trade' | 'Energy' | 'Governance' | 'Environment';
+  label: string;
+  value: string;
+  unit?: string;
+  year: string;
+  source: string;
+}
+
+export interface CountryProfile {
+  id: string;
+  name: string;
+  isoCode: string;
+  region: string;
+  capital: string;
+  lat: number;
+  lng: number;
+  watched: boolean;
+  researchStatus: 'Active' | 'Completed' | 'Queued';
+  confidenceRating: ConfidenceRating;
+  overview: string;
+  analystAssessment: string;
+  updatedAt: string;
+  indicators: StatisticalIndicator[];
+  parameters: Record<CountryParameterKey, ParameterEntry>;
+}
+
+export type ResearchItemType =
+  | 'Note'
+  | 'Document'
+  | 'PDF Ref'
+  | 'Image Ref'
+  | 'Web Link'
+  | 'Question';
+
+export interface ResearchItem {
+  id: string;
+  title: string;
+  countryId?: string;
+  caseId?: string;
+  projectTag: string;
+  itemType: ResearchItemType;
+  evidenceClass: EvidenceClass;
+  facts: string;
+  assumptions: string;
+  competingExplanations: string[];
+  unansweredQuestion: string;
+  sourceUrl: string;
+  citationAuthor: string;
+  citationYear: string;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TimelineCategory =
+  | 'Political'
+  | 'Economic'
+  | 'Diplomatic'
+  | 'Infrastructure'
+  | 'Security'
+  | 'Environmental';
+
+export interface TimelineEvent {
+  id: string;
+  date: string;
+  title: string;
+  category: TimelineCategory;
+  countryId?: string;
+  description: string;
+  evidenceClass: EvidenceClass;
+  sourceRef: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  timestamp: string;
+  actorId: string;
+  action: string;
+  target: string;
+  detail: string;
+}
+
+export interface IndicatorAlert {
+  id: string;
+  countryId: string;
+  indicator: string;
+  title: string;
+  changeNote: string;
+  severity: 'High' | 'Elevated' | 'Info';
+  date: string;
+  acknowledged: boolean;
+}
+
+export interface CalendarTask {
+  id: string;
+  title: string;
+  dueDate: string;
+  countryId?: string;
+  caseId?: string;
+  ownerId: string;
+  completed: boolean;
+}
+
+export interface SwotBoard {
+  strengths: string[];
+  weaknesses: string[];
+  opportunities: string[];
+  threats: string[];
+}
+
+export interface PestleBoard {
+  political: string[];
+  economic: string[];
+  social: string[];
+  technological: string[];
+  legal: string[];
+  environmental: string[];
+}
+
+export interface RiskDependencyItem {
+  id: string;
+  countryId: string;
+  domain: 'Political' | 'Economic' | 'Energy' | 'Trade' | 'Environmental' | 'Maritime';
+  subject: string;
+  dependencyOrRisk: string;
+  exposure: 'High' | 'Moderate' | 'Low';
+  likelihood: 'High' | 'Moderate' | 'Low';
+  mitigationNote: string;
+}
+
+export interface ScenarioModel {
+  id: string;
+  title: string;
+  countryId?: string;
+  horizon: string;
+  assumptions: string[];
+  projectedOutcomes: string[];
+  watchIndicators: string[];
+  confidence: ConfidenceRating;
+}
+
+export interface FrameworkCriterion {
+  id: string;
+  label: string;
+  weight: number;
+}
+
+export interface FrameworkScoreRow {
+  countryId: string;
+  scores: Record<string, number>;
+}
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  role: string;
+  unit: string;
+  avatarUrl: string;
+  initials: string;
+}
+
+export interface CaseNote {
+  id: string;
+  authorId: string;
+  timestamp: string;
+  category: 'Field Note' | 'Imagery Review' | 'Source Debrief' | 'OSINT Find' | 'News Clip';
+  text: string;
+}
+
+export interface IntelCase {
+  id: string;
+  code: string;
+  title: string;
+  region: string;
+  status: CaseStatus;
+  priority: CasePriority;
+  leadId: string;
+  summary: string;
+  updatedAt: string;
+  notes: CaseNote[];
+}
+
+export interface MapPin {
+  id: string;
+  caseId: string;
+  title: string;
+  category: MapPinCategory;
+  lat: number;
+  lng: number;
+  notes: string;
+  capturedAt: string;
+  confidence: 'Verified' | 'Probable' | 'Unverified';
+  addedById: string;
+}
+
+export interface MapOverlay {
+  id: string;
+  caseId: string;
+  title: string;
+  type: 'circle' | 'corridor';
+  points: Array<{ lat: number; lng: number }>;
+  radiusMeters?: number;
+  notes: string;
+  color: string;
+}
+
+export interface HumintSource {
+  id: string;
+  caseId: string;
+  codename: string;
+  roleDescription: string;
+  reliability: SourceReliability;
+  credibility: InfoCredibility;
+  lastContact: string;
+  handlerId: string;
+  linkedPinId?: string;
+  debriefSummary: string;
+  handlingNotes: string;
+  corroborationStatus: 'Corroborated' | 'Pending Check' | 'Single Source';
+}
+
+export interface IntelEntity {
+  id: string;
+  caseId: string;
+  name: string;
+  type: EntityType;
+  notes: string;
+  x: number;
+  y: number;
+}
+
+export interface EntityLink {
+  id: string;
+  caseId: string;
+  fromId: string;
+  toId: string;
+  relationship: string;
+  confidence: 'Confirmed' | 'Assessed' | 'Possible';
+}
+
+export interface NewsSourceLink {
+  url: string;
+  title: string;
+}
+
+export interface NewsDispatch {
+  id: string;
+  caseId?: string;
+  query: string;
+  region: string;
+  focus: string;
+  summary: string;
+  sources: NewsSourceLink[];
+  generatedAt: string;
+  savedById: string;
+}
+
+export interface CommsReply {
+  id: string;
+  authorId: string;
+  timestamp: string;
+  text: string;
+}
+
+export interface CommsMessage {
+  id: string;
+  channelId: string;
+  authorId: string;
+  timestamp: string;
+  priority: MessagePriority;
+  text: string;
+  linkedCaseId?: string;
+  linkedPinId?: string;
+  replies: CommsReply[];
+}
+
+export interface CommsChannel {
+  id: string;
+  name: string;
+  description: string;
+  caseId?: string;
+}
+
+export interface BriefAnalysis {
+  executiveSummary: string;
+  keyEntities: Array<{ name: string; type: string; role: string }>;
+  timeline: Array<{ dateOrTime: string; event: string }>;
+  contradictionsAndGaps: string[];
+  recommendedNextSteps: string[];
+  suggestedAdmiraltyNotes: string;
+}
+
+export interface WorkspaceState {
+  activeCaseId: string;
+  activeCountryId: string;
+  cases: IntelCase[];
+  countries: CountryProfile[];
+  researchItems: ResearchItem[];
+  timelineEvents: TimelineEvent[];
+  auditLog: AuditEntry[];
+  alerts: IndicatorAlert[];
+  calendarTasks: CalendarTask[];
+  swotByCountry: Record<string, SwotBoard>;
+  pestleByCountry: Record<string, PestleBoard>;
+  riskDependencies: RiskDependencyItem[];
+  scenarios: ScenarioModel[];
+  frameworkCriteria: FrameworkCriterion[];
+  frameworkScores: FrameworkScoreRow[];
+  pins: MapPin[];
+  overlays: MapOverlay[];
+  humintSources: HumintSource[];
+  entities: IntelEntity[];
+  links: EntityLink[];
+  newsDispatches: NewsDispatch[];
+  channels: CommsChannel[];
+  messages: CommsMessage[];
+  completedGuideSteps: string[];
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Desk",
+  "description": "Investigation, research, and intelligence agency workbench combining live satellite imagery, map collection, grounded news sweeps, OSINT/HUMINT analysis tools, case dossiers, and agency communications.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

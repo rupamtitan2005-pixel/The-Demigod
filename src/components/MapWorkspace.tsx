@@ -1,0 +1,950 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AdvancedMarker,
+  APILoadingStatus,
+  InfoWindow,
+  Map as GoogleMap,
+  Pin,
+  useApiLoadingStatus,
+  useMap,
+  useMapsLibrary,
+} from '@vis.gl/react-google-maps';
+import type { MapCameraChangedEvent, MapMouseEvent } from '@vis.gl/react-google-maps';
+import {
+  Circle as CircleIcon,
+  Crosshair,
+  Download,
+  Layers,
+  MapPin as MapPinIcon,
+  Plus,
+  Route,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type {
+  CountryProfile,
+  IntelCase,
+  MapOverlay,
+  MapPin,
+  MapPinCategory,
+} from '../types/intel';
+import { CURRENT_AGENT_ID } from '../data/seedData';
+import {
+  decimalToDMS,
+  formatCoordPair,
+  isValidLatLng,
+  toGridLocator,
+} from '../utils/geo';
+import { parseGeoJsonToPins, pinsAndOverlaysToGeoJson } from '../utils/research';
+import { downloadTextFile } from '../utils/storage';
+import { useAutocompleteSuggestions } from './useAutocompleteSuggestions';
+
+interface MapWorkspaceProps {
+  cases: IntelCase[];
+  countries: CountryProfile[];
+  activeCaseId: string;
+  pins: MapPin[];
+  overlays: MapOverlay[];
+  apiKeyAvailable: boolean;
+  focusRequest?: { lat: number; lng: number; label: string; nonce: number } | null;
+  onAddPin: (pin: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>) => void;
+  onDeletePin: (pinId: string) => void;
+  onAddOverlay: (overlay: Omit<MapOverlay, 'id'>) => void;
+  onDeleteOverlay: (overlayId: string) => void;
+  onSelectCase: (caseId: string) => void;
+  onNotify: (msg: string) => void;
+}
+
+type MapTypeId = 'hybrid' | 'satellite' | 'roadmap' | 'terrain';
+
+const CATEGORY_COLORS: Record<MapPinCategory, string> = {
+  Maritime: '#0F4C5C',
+  Infrastructure: '#B45309',
+  Aviation: '#1D4ED8',
+  Facility: '#4338CA',
+  Observation: '#047857',
+  'Meeting Point': '#BE123C',
+  Energy: '#CA8A04',
+  Diplomatic: '#0E7490',
+  Environment: '#15803D',
+  'Trade Route': '#7C3AED',
+};
+
+const CATEGORIES: MapPinCategory[] = [
+  'Maritime',
+  'Infrastructure',
+  'Energy',
+  'Trade Route',
+  'Diplomatic',
+  'Environment',
+  'Aviation',
+  'Facility',
+  'Observation',
+  'Meeting Point',
+];
+
+function VectorOverlaysLayer({ overlays }: { overlays: MapOverlay[] }) {
+  const map = useMap();
+  const overlayRefs = useRef<Array<google.maps.Circle | google.maps.Polyline>>([]);
+
+  useEffect(() => {
+    if (!map) return;
+
+    // Clear previous imperative overlays
+    overlayRefs.current.forEach((ov) => ov.setMap(null));
+    overlayRefs.current = [];
+
+    overlays.forEach((ov) => {
+      if (ov.type === 'circle' && ov.points[0]) {
+        const circle = new google.maps.Circle({
+          map,
+          center: ov.points[0],
+          radius: ov.radiusMeters ?? 2500,
+          fillColor: ov.color,
+          fillOpacity: 0.14,
+          strokeColor: ov.color,
+          strokeOpacity: 0.85,
+          strokeWeight: 2,
+          clickable: false,
+        });
+        overlayRefs.current.push(circle);
+      } else if (ov.type === 'corridor' && ov.points.length >= 2) {
+        const polyline = new google.maps.Polyline({
+          map,
+          path: ov.points,
+          strokeColor: ov.color,
+          strokeOpacity: 0.9,
+          strokeWeight: 3,
+          geodesic: true,
+          clickable: false,
+        });
+        overlayRefs.current.push(polyline);
+      }
+    });
+
+    return () => {
+      overlayRefs.current.forEach((ov) => ov.setMap(null));
+      overlayRefs.current = [];
+    };
+  }, [map, overlays]);
+
+  return null;
+}
+
+function PlacesSearchBar({
+  onSelectLocation,
+}: {
+  onSelectLocation: (lat: number, lng: number, name: string) => void;
+}) {
+  const placesLib = useMapsLibrary('places');
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const { suggestions, isLoading, error, retry, resetSession } =
+    useAutocompleteSuggestions(query);
+
+  const handleSelect = async (suggestion: google.maps.places.AutocompleteSuggestion) => {
+    if (!placesLib || !suggestion.placePrediction) return;
+    const place = suggestion.placePrediction.toPlace();
+    try {
+      await place.fetchFields({
+        fields: ['displayName', 'formattedAddress', 'location'],
+      });
+      if (place.location) {
+        const lat = place.location.lat();
+        const lng = place.location.lng();
+        const label = place.displayName || suggestion.placePrediction.text.text;
+        onSelectLocation(lat, lng, label);
+      }
+      setQuery('');
+      setOpen(false);
+      resetSession();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      }
+    }
+  };
+
+  return (
+    <div className="relative w-full">
+      <div className="relative">
+        <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          type="text"
+          value={query}
+          onFocus={() => setOpen(true)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+          }}
+          aria-label="Search satellite locations"
+          placeholder="Search city, port, or landmark..."
+          className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-[#E2E6EA] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+        />
+      </div>
+
+      {open && query.trim().length > 0 && (
+        <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-[#E2E6EA] rounded-lg shadow-lg overflow-hidden max-h-60 overflow-y-auto">
+          {isLoading && (
+            <div className="px-3 py-2.5 text-xs text-slate-500">Searching places...</div>
+          )}
+          {error && (
+            <div className="px-3 py-2.5 text-xs text-red-700 flex items-center justify-between gap-2">
+              <span>Search unavailable.</span>
+              <button
+                type="button"
+                onClick={retry}
+                className="underline font-medium shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {!isLoading && !error && suggestions.length === 0 && (
+            <div className="px-3 py-2.5 text-xs text-slate-500">No matching places found.</div>
+          )}
+          {suggestions.map((suggestion) => {
+            const pred = suggestion.placePrediction;
+            if (!pred) return null;
+            return (
+              <button
+                key={pred.placeId || pred.text.text}
+                type="button"
+                onClick={() => void handleSelect(suggestion)}
+                className="w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-slate-100 border-b border-slate-100 last:border-b-0"
+              >
+                {pred.text.text}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MapCameraSync({
+  target,
+}: {
+  target: { lat: number; lng: number; zoom?: number; nonce: number } | null;
+}) {
+  const map = useMap();
+  useEffect(() => {
+    if (!map || !target) return;
+    map.panTo({ lat: target.lat, lng: target.lng });
+    if (typeof target.zoom === 'number') {
+      map.setZoom(target.zoom);
+    }
+  }, [map, target?.lat, target?.lng, target?.zoom, target?.nonce]);
+  return null;
+}
+
+export function MapWorkspace({
+  cases,
+  countries,
+  activeCaseId,
+  pins,
+  overlays,
+  apiKeyAvailable,
+  focusRequest,
+  onAddPin,
+  onDeletePin,
+  onAddOverlay,
+  onDeleteOverlay,
+  onSelectCase,
+  onNotify,
+}: MapWorkspaceProps) {
+  const loadingStatus = useApiLoadingStatus();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [mapType, setMapType] = useState<MapTypeId>('hybrid');
+  const [caseFilter, setCaseFilter] = useState<string>('all');
+  const [layerFilter, setLayerFilter] = useState<string>('all');
+  const [dropMode, setDropMode] = useState(false);
+  const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const [cameraCenter, setCameraCenter] = useState({ lat: 51.9542, lng: 4.0226 });
+  const [cameraZoom, setCameraZoom] = useState(11);
+  const [panTarget, setPanTarget] = useState<{
+    lat: number;
+    lng: number;
+    zoom?: number;
+    nonce: number;
+  } | null>(null);
+
+  const [showPinForm, setShowPinForm] = useState(false);
+  const [pinTitle, setPinTitle] = useState('');
+  const [pinCategory, setPinCategory] = useState<MapPinCategory>('Observation');
+  const [pinLat, setPinLat] = useState('51.9542');
+  const [pinLng, setPinLng] = useState('4.0226');
+  const [pinConfidence, setPinConfidence] = useState<'Verified' | 'Probable' | 'Unverified'>(
+    'Probable'
+  );
+  const [pinNotes, setPinNotes] = useState('');
+  const [pinFormError, setPinFormError] = useState<string | null>(null);
+
+  const [showOverlayForm, setShowOverlayForm] = useState(false);
+  const [overlayTitle, setOverlayTitle] = useState('');
+  const [overlayType, setOverlayType] = useState<'circle' | 'corridor'>('circle');
+  const [overlayRadius, setOverlayRadius] = useState('3500');
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    setPanTarget({
+      lat: focusRequest.lat,
+      lng: focusRequest.lng,
+      zoom: 11,
+      nonce: focusRequest.nonce,
+    });
+    setCameraCenter({ lat: focusRequest.lat, lng: focusRequest.lng });
+    setCameraZoom(11);
+  }, [focusRequest]);
+
+  const visiblePins = pins.filter((p) => {
+    if (caseFilter !== 'all' && p.caseId !== caseFilter) return false;
+    if (layerFilter !== 'all' && p.category !== layerFilter) return false;
+    return true;
+  });
+  const visibleOverlays =
+    caseFilter === 'all' ? overlays : overlays.filter((o) => o.caseId === caseFilter);
+
+  const selectedPin = visiblePins.find((p) => p.id === selectedPinId) ?? null;
+
+  const handleExportGeoJson = () => {
+    const fc = pinsAndOverlaysToGeoJson(visiblePins, visibleOverlays, 'Meridian Desk Atlas');
+    downloadTextFile(
+      'meridian-desk-atlas.geojson',
+      JSON.stringify(fc, null, 2),
+      'application/geo+json;charset=utf-8'
+    );
+    onNotify(`Exported ${visiblePins.length} pins and ${visibleOverlays.length} overlays as GeoJSON (QGIS/OSM).`);
+  };
+
+  const handleImportGeoJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const targetCase = caseFilter === 'all' ? activeCaseId : caseFilter;
+      const result = parseGeoJsonToPins(text, targetCase);
+      if (result.error) {
+        onNotify(result.error);
+      } else {
+        result.pins.forEach((p) => onAddPin(p));
+        onNotify(`Imported ${result.pins.length} pins from GeoJSON.`);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleCameraChanged = useCallback((ev: MapCameraChangedEvent) => {
+    setCameraCenter(ev.detail.center);
+    setCameraZoom(Math.round(ev.detail.zoom));
+  }, []);
+
+  const focusCoords = (lat: number, lng: number, zoom = 13) => {
+    setPanTarget({ lat, lng, zoom, nonce: Date.now() });
+    setCameraCenter({ lat, lng });
+    setCameraZoom(zoom);
+  };
+
+  const handleMapClick = useCallback(
+    (ev: MapMouseEvent) => {
+      const latLng = ev.detail.latLng;
+      if (!latLng) return;
+      if (dropMode) {
+        setPinLat(latLng.lat.toFixed(5));
+        setPinLng(latLng.lng.toFixed(5));
+        setShowPinForm(true);
+        setDropMode(false);
+        setPinFormError(null);
+        onNotify(`Coordinates captured: ${formatCoordPair(latLng.lat, latLng.lng)}`);
+      } else {
+        setSelectedPinId(null);
+      }
+    },
+    [dropMode, onNotify]
+  );
+
+  const handlePinSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedTitle = pinTitle.trim();
+    const lat = Number(pinLat);
+    const lng = Number(pinLng);
+
+    if (!trimmedTitle) {
+      setPinFormError('Enter a clear pin title.');
+      return;
+    }
+    if (!isValidLatLng(lat, lng)) {
+      setPinFormError('Enter valid latitude (-90 to 90) and longitude (-180 to 180).');
+      return;
+    }
+
+    const targetCaseId = caseFilter === 'all' ? activeCaseId : caseFilter;
+    onAddPin({
+      caseId: targetCaseId,
+      title: trimmedTitle,
+      category: pinCategory,
+      lat,
+      lng,
+      notes: pinNotes.trim() || 'Logged from satellite collection workspace.',
+      confidence: pinConfidence,
+    });
+    setPinTitle('');
+    setPinNotes('');
+    setPinFormError(null);
+    setShowPinForm(false);
+    focusCoords(lat, lng, 13);
+    onNotify(`Saved collection pin "${trimmedTitle}".`);
+  };
+
+  const handleCreateOverlay = (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = overlayTitle.trim() || (overlayType === 'circle' ? 'Collection AOI' : 'Corridor Line');
+    const targetCaseId = caseFilter === 'all' ? activeCaseId : caseFilter;
+
+    if (overlayType === 'circle') {
+      const r = Math.max(250, Number(overlayRadius) || 2500);
+      onAddOverlay({
+        caseId: targetCaseId,
+        title,
+        type: 'circle',
+        points: [{ lat: cameraCenter.lat, lng: cameraCenter.lng }],
+        radiusMeters: r,
+        notes: `${(r / 1000).toFixed(1)} km AOI centered on map crosshair.`,
+        color: '#0F4C5C',
+      });
+    } else {
+      const casePins = visiblePins.slice(0, 3);
+      const pts =
+        casePins.length >= 2
+          ? casePins.map((p) => ({ lat: p.lat, lng: p.lng }))
+          : [
+              { lat: cameraCenter.lat, lng: cameraCenter.lng },
+              { lat: cameraCenter.lat + 0.015, lng: cameraCenter.lng + 0.025 },
+            ];
+      onAddOverlay({
+        caseId: targetCaseId,
+        title,
+        type: 'corridor',
+        points: pts,
+        notes: `Linked ${pts.length} waypoints.`,
+        color: '#D97706',
+      });
+    }
+    setOverlayTitle('');
+    setShowOverlayForm(false);
+    onNotify(`Added overlay "${title}".`);
+  };
+
+  const mapUnavailable =
+    !apiKeyAvailable ||
+    loadingStatus === APILoadingStatus.FAILED ||
+    loadingStatus === APILoadingStatus.AUTH_FAILURE;
+
+  return (
+    <div className="h-[calc(100vh-4rem)] flex flex-col lg:flex-row overflow-hidden">
+      {/* Left Collection Panel */}
+      <div className="w-full lg:w-[340px] xl:w-[360px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E2E6EA] flex flex-col max-h-[42vh] lg:max-h-full overflow-hidden">
+        <div className="p-4 border-b border-[#E2E6EA] space-y-3 shrink-0">
+          {apiKeyAvailable && !mapUnavailable ? (
+            <PlacesSearchBar
+              onSelectLocation={(lat, lng, name) => {
+                focusCoords(lat, lng, 13);
+                setPinLat(lat.toFixed(5));
+                setPinLng(lng.toFixed(5));
+                setPinTitle(name);
+                onNotify(`Centered map on ${name}.`);
+              }}
+            />
+          ) : (
+            <div className="text-xs text-slate-500 bg-slate-50 border border-[#E2E6EA] rounded-lg px-3 py-2">
+              Use manual coordinates below to manage your map collection.
+            </div>
+          )}
+
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Filter collection by case"
+              value={caseFilter}
+              onChange={(e) => {
+                setCaseFilter(e.target.value);
+                if (e.target.value !== 'all') onSelectCase(e.target.value);
+              }}
+              className="flex-1 min-w-0 text-xs bg-white border border-[#E2E6EA] rounded-lg px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+            >
+              <option value="all">All cases ({pins.length} pins)</option>
+              {cases.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.code} · {c.title}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowPinForm((v) => !v);
+                setShowOverlayForm(false);
+                setPinLat(cameraCenter.lat.toFixed(5));
+                setPinLng(cameraCenter.lng.toFixed(5));
+              }}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Pin
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              aria-label="Filter map layer category"
+              value={layerFilter}
+              onChange={(e) => setLayerFilter(e.target.value)}
+              className="text-xs bg-white border border-[#E2E6EA] rounded-lg px-2 py-1.5"
+            >
+              <option value="all">All layers</option>
+              {CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Jump to country dossier"
+              defaultValue=""
+              onChange={(e) => {
+                const c = countries.find((x) => x.id === e.target.value);
+                if (c) {
+                  focusCoords(c.lat, c.lng, 9);
+                  onNotify(`Centered Atlas on ${c.name}.`);
+                }
+                e.target.value = '';
+              }}
+              className="text-xs bg-white border border-[#E2E6EA] rounded-lg px-2 py-1.5"
+            >
+              <option value="">Jump to country...</option>
+              {countries.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportGeoJson}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E2E6EA] bg-[#F8F9FA] hover:bg-slate-100 text-[11px] font-medium text-slate-700"
+            >
+              <Download className="h-3 w-3" />
+              Export GeoJSON
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E2E6EA] bg-[#F8F9FA] hover:bg-slate-100 text-[11px] font-medium text-slate-700"
+            >
+              <Upload className="h-3 w-3" />
+              Import GeoJSON
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".geojson,.json,application/geo+json,application/json"
+              onChange={handleImportGeoJson}
+              className="hidden"
+              aria-label="Import GeoJSON file"
+            />
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto desk-scroll divide-y divide-[#E2E6EA]">
+          {showPinForm && (
+            <form onSubmit={handlePinSubmit} className="p-4 bg-[#F8F9FA] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-slate-900">New Collection Pin</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowPinForm(false)}
+                  aria-label="Close pin form"
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {pinFormError && (
+                <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-2.5 py-1.5">
+                  {pinFormError}
+                </p>
+              )}
+              <input
+                type="text"
+                value={pinTitle}
+                onChange={(e) => setPinTitle(e.target.value)}
+                placeholder="Site or landmark name"
+                aria-label="Pin title"
+                className="w-full text-xs bg-white border border-[#E2E6EA] rounded-md px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  aria-label="Pin category"
+                  value={pinCategory}
+                  onChange={(e) => setPinCategory(e.target.value as MapPinCategory)}
+                  className="text-xs bg-white border border-[#E2E6EA] rounded-md px-2 py-2"
+                >
+                  {CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Pin confidence"
+                  value={pinConfidence}
+                  onChange={(e) =>
+                    setPinConfidence(e.target.value as 'Verified' | 'Probable' | 'Unverified')
+                  }
+                  className="text-xs bg-white border border-[#E2E6EA] rounded-md px-2 py-2"
+                >
+                  <option value="Verified">Verified</option>
+                  <option value="Probable">Probable</option>
+                  <option value="Unverified">Unverified</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={pinLat}
+                  onChange={(e) => setPinLat(e.target.value)}
+                  placeholder="Latitude"
+                  aria-label="Latitude"
+                  className="text-xs font-mono bg-white border border-[#E2E6EA] rounded-md px-2.5 py-1.5"
+                />
+                <input
+                  type="text"
+                  value={pinLng}
+                  onChange={(e) => setPinLng(e.target.value)}
+                  placeholder="Longitude"
+                  aria-label="Longitude"
+                  className="text-xs font-mono bg-white border border-[#E2E6EA] rounded-md px-2.5 py-1.5"
+                />
+              </div>
+              <textarea
+                rows={2}
+                value={pinNotes}
+                onChange={(e) => setPinNotes(e.target.value)}
+                placeholder="Observation notes, imagery cue, or access details..."
+                aria-label="Pin notes"
+                className="w-full text-xs bg-white border border-[#E2E6EA] rounded-md px-2.5 py-1.5 resize-none"
+              />
+              <button
+                type="submit"
+                className="w-full py-2 rounded-md bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium"
+              >
+                Save Pin to Collection
+              </button>
+            </form>
+          )}
+
+          {showOverlayForm && (
+            <form onSubmit={handleCreateOverlay} className="p-4 bg-[#F8F9FA] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-slate-900">New AOI / Corridor</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowOverlayForm(false)}
+                  aria-label="Close overlay form"
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <input
+                type="text"
+                value={overlayTitle}
+                onChange={(e) => setOverlayTitle(e.target.value)}
+                placeholder="Overlay label (e.g. Harbor Perimeter)"
+                aria-label="Overlay label"
+                className="w-full text-xs bg-white border border-[#E2E6EA] rounded-md px-2.5 py-2"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  aria-label="Overlay type"
+                  value={overlayType}
+                  onChange={(e) => setOverlayType(e.target.value as 'circle' | 'corridor')}
+                  className="text-xs bg-white border border-[#E2E6EA] rounded-md px-2 py-2"
+                >
+                  <option value="circle">Radius AOI</option>
+                  <option value="corridor">Pin Corridor</option>
+                </select>
+                {overlayType === 'circle' && (
+                  <input
+                    type="number"
+                    min={250}
+                    max={100000}
+                    step={250}
+                    value={overlayRadius}
+                    onChange={(e) => setOverlayRadius(e.target.value)}
+                    aria-label="Radius in meters"
+                    placeholder="Meters"
+                    className="text-xs font-mono bg-white border border-[#E2E6EA] rounded-md px-2.5 py-1.5"
+                  />
+                )}
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium"
+              >
+                Add Overlay
+              </button>
+            </form>
+          )}
+
+          {/* Saved Pins */}
+          <div className="px-4 py-2.5 bg-[#F8F9FA] text-xs font-medium text-slate-500 flex items-center justify-between">
+            <span>Saved Sites ({visiblePins.length})</span>
+            <button
+              type="button"
+              onClick={() => {
+                setShowOverlayForm((v) => !v);
+                setShowPinForm(false);
+              }}
+              className="text-[#0F4C5C] hover:underline font-medium"
+            >
+              + AOI Overlay
+            </button>
+          </div>
+
+          {visiblePins.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500">
+              No map pins match this case filter. Add a pin or drop one on the satellite map.
+            </div>
+          ) : (
+            visiblePins.map((pin) => {
+              const isSelected = pin.id === selectedPinId;
+              return (
+                <div
+                  key={pin.id}
+                  className={`p-3.5 transition-colors ${
+                    isSelected ? 'bg-[#0F4C5C]/5' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPinId(pin.id);
+                        focusCoords(pin.lat, pin.lng, 14);
+                      }}
+                      className="text-left min-w-0 flex-1"
+                    >
+                      <p className="text-sm font-medium text-slate-900 truncate">{pin.title}</p>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        {pin.category} · {pin.confidence}
+                      </p>
+                      <p className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                        {formatCoordPair(pin.lat, pin.lng)} · {toGridLocator(pin.lat, pin.lng)}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeletePin(pin.id);
+                        if (selectedPinId === pin.id) setSelectedPinId(null);
+                      }}
+                      aria-label={`Delete pin ${pin.title}`}
+                      className="p-1 text-slate-400 hover:text-red-600 rounded"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+
+          {/* Overlays list */}
+          {visibleOverlays.length > 0 && (
+            <>
+              <div className="px-4 py-2.5 bg-[#F8F9FA] text-xs font-medium text-slate-500">
+                Active Overlays ({visibleOverlays.length})
+              </div>
+              {visibleOverlays.map((ov) => (
+                <div key={ov.id} className="px-4 py-3 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (ov.points[0]) focusCoords(ov.points[0].lat, ov.points[0].lng, 12);
+                    }}
+                    className="text-left min-w-0 flex-1"
+                  >
+                    <p className="text-xs font-medium text-slate-900 flex items-center gap-1.5">
+                      {ov.type === 'circle' ? (
+                        <CircleIcon className="h-3.5 w-3.5 text-[#0F4C5C] shrink-0" />
+                      ) : (
+                        <Route className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                      )}
+                      <span className="truncate">{ov.title}</span>
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 truncate">{ov.notes}</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteOverlay(ov.id)}
+                    aria-label={`Delete overlay ${ov.title}`}
+                    className="p-1 text-slate-400 hover:text-red-600 rounded"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Main Satellite Map Canvas */}
+      <div className="flex-1 relative min-h-[380px] bg-slate-900 overflow-hidden">
+        {/* Map Layer & Drop Pin Toolbar */}
+        <div className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+          <div
+            role="group"
+            aria-label="Map imagery layer"
+            className="pointer-events-auto inline-flex items-center gap-0.5 bg-white/95 backdrop-blur-sm border border-[#E2E6EA] rounded-lg p-1 shadow-sm"
+          >
+            <Layers className="h-3.5 w-3.5 text-slate-500 mx-1.5 hidden sm:block" />
+            {(['hybrid', 'satellite', 'terrain', 'roadmap'] as MapTypeId[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setMapType(mode)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
+                  mapType === mode
+                    ? 'bg-[#0F4C5C] text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                {mode}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setDropMode((d) => !d);
+              onNotify(
+                !dropMode
+                  ? 'Click anywhere on the map to capture coordinates and drop a pin.'
+                  : 'Pin drop mode canceled.'
+              );
+            }}
+            className={`pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+              dropMode
+                ? 'bg-amber-600 text-white border-amber-700'
+                : 'bg-white/95 text-slate-800 border-[#E2E6EA] hover:bg-white'
+            }`}
+          >
+            <Crosshair className="h-3.5 w-3.5" />
+            {dropMode ? 'Click Map to Pin' : 'Drop Pin'}
+          </button>
+        </div>
+
+        {/* Map Component or Graceful Fallback */}
+        {mapUnavailable ? (
+          <div className="h-full w-full flex items-center justify-center p-8 bg-slate-900 text-slate-200">
+            <div className="max-w-md text-center space-y-3">
+              <MapPinIcon className="h-8 w-8 text-slate-400 mx-auto" />
+              <h3 className="font-display text-lg font-semibold text-white">
+                Satellite Layer Unavailable
+              </h3>
+              <p className="text-sm text-slate-400 leading-relaxed">
+                Google Maps Platform tiles could not be loaded in this environment. You can still
+                add, filter, inspect, and export all collection pins and coordinates using the
+                sidebar panel.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className={`w-full h-full ${dropMode ? 'cursor-crosshair' : ''}`}>
+            <GoogleMap
+              style={{ width: '100%', height: '100%' }}
+              defaultCenter={{ lat: 51.9542, lng: 4.0226 }}
+              defaultZoom={11}
+              mapTypeId={mapType}
+              mapId="DEMO_MAP_ID"
+              gestureHandling="greedy"
+              disableDefaultUI={false}
+              mapTypeControl={false}
+              streetViewControl={true}
+              fullscreenControl={false}
+              internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+              onCameraChanged={handleCameraChanged}
+              onClick={handleMapClick}
+            >
+              <MapCameraSync target={panTarget} />
+              <VectorOverlaysLayer overlays={visibleOverlays} />
+
+              {visiblePins.map((pin) => (
+                <AdvancedMarker
+                  key={pin.id}
+                  position={{ lat: pin.lat, lng: pin.lng }}
+                  title={pin.title}
+                  onClick={() => setSelectedPinId(pin.id)}
+                >
+                  <Pin
+                    background={CATEGORY_COLORS[pin.category]}
+                    borderColor="#FFFFFF"
+                    glyphColor="#FFFFFF"
+                  />
+                </AdvancedMarker>
+              ))}
+
+              {selectedPin && (
+                <InfoWindow
+                  position={{ lat: selectedPin.lat, lng: selectedPin.lng }}
+                  pixelOffset={[0, -36]}
+                  onCloseClick={() => setSelectedPinId(null)}
+                >
+                  <div className="max-w-[230px] p-0.5 text-slate-900">
+                    <p className="text-sm font-semibold leading-snug">{selectedPin.title}</p>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {selectedPin.category} · {selectedPin.confidence}
+                    </p>
+                    <p className="mt-1.5 font-mono text-[11px] text-slate-600 tabular-nums">
+                      {selectedPin.lat.toFixed(5)}, {selectedPin.lng.toFixed(5)}
+                    </p>
+                    <p className="mt-1.5 text-xs text-slate-700 leading-relaxed">
+                      {selectedPin.notes}
+                    </p>
+                  </div>
+                </InfoWindow>
+              )}
+            </GoogleMap>
+          </div>
+        )}
+
+        {/* Quiet Bottom Coordinate Readout Bar */}
+        <div className="hidden sm:flex items-center justify-between gap-4 px-3.5 py-2 bg-white/95 backdrop-blur-sm border border-[#E2E6EA] rounded-lg shadow-sm text-[11px] font-mono text-slate-700 tabular-nums absolute bottom-3 left-3 z-20">
+          <span>{decimalToDMS(cameraCenter.lat, 'lat')}</span>
+          <span className="text-slate-300">|</span>
+          <span>{decimalToDMS(cameraCenter.lng, 'lng')}</span>
+          <span className="text-slate-300">|</span>
+          <span>Grid {toGridLocator(cameraCenter.lat, cameraCenter.lng)}</span>
+          <span className="text-slate-300">|</span>
+          <span>Zoom {cameraZoom}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Re-export helper so unused warning never fires if needed
+export { CURRENT_AGENT_ID };

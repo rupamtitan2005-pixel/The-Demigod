@@ -1,0 +1,728 @@
+import { useState } from 'react';
+import {
+  Compass,
+  Plus,
+  Search,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  COUNTRY_PARAMETERS,
+  EVIDENCE_CLASSES,
+  type ConfidenceRating,
+  type CountryParameterKey,
+  type CountryProfile,
+  type EvidenceClass,
+  type StatisticalIndicator,
+  type TimelineEvent,
+} from '../types/intel';
+import { countByEvidenceClass } from '../utils/research';
+
+interface CountryProfilesViewProps {
+  countries: CountryProfile[];
+  activeCountryId: string;
+  timelineEvents: TimelineEvent[];
+  onSelectCountry: (id: string) => void;
+  onAddCountry: (data: {
+    name: string;
+    isoCode: string;
+    region: string;
+    capital: string;
+    lat: number;
+    lng: number;
+    overview: string;
+  }) => void;
+  onUpdateCountry: (id: string, patch: Partial<CountryProfile>) => void;
+  onUpdateParameter: (
+    countryId: string,
+    key: CountryParameterKey,
+    patch: { notes?: string; evidenceClass?: EvidenceClass; sources?: string }
+  ) => void;
+  onAddIndicator: (countryId: string, ind: Omit<StatisticalIndicator, 'id'>) => void;
+  onDeleteIndicator: (countryId: string, indId: string) => void;
+  onJumpToMap: (lat: number, lng: number, label: string) => void;
+  onNotify: (msg: string) => void;
+}
+
+type DossierTab = 'parameters' | 'indicators' | 'timeline' | 'assessment';
+
+const INDICATOR_CATEGORIES: StatisticalIndicator['category'][] = [
+  'Economy',
+  'Demographics',
+  'Trade',
+  'Energy',
+  'Governance',
+  'Environment',
+];
+
+export function CountryProfilesView({
+  countries,
+  activeCountryId,
+  timelineEvents,
+  onSelectCountry,
+  onAddCountry,
+  onUpdateCountry,
+  onUpdateParameter,
+  onAddIndicator,
+  onDeleteIndicator,
+  onJumpToMap,
+  onNotify,
+}: CountryProfilesViewProps) {
+  const [search, setSearch] = useState('');
+  const [dossierTab, setDossierTab] = useState<DossierTab>('parameters');
+  const [expandedParam, setExpandedParam] = useState<CountryParameterKey | 'all'>('all');
+  const [showNewForm, setShowNewForm] = useState(false);
+
+  const [newName, setNewName] = useState('');
+  const [newIso, setNewIso] = useState('');
+  const [newRegion, setNewRegion] = useState('');
+  const [newCapital, setNewCapital] = useState('');
+  const [newLat, setNewLat] = useState('');
+  const [newLng, setNewLng] = useState('');
+  const [newOverview, setNewOverview] = useState('');
+
+  const [indCat, setIndCat] = useState<StatisticalIndicator['category']>('Economy');
+  const [indLabel, setIndLabel] = useState('');
+  const [indValue, setIndValue] = useState('');
+  const [indUnit, setIndUnit] = useState('');
+  const [indYear, setIndYear] = useState('2026');
+  const [indSource, setIndSource] = useState('World Bank Open Data');
+
+  const filtered = countries.filter((c) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      c.name.toLowerCase().includes(q) ||
+      c.region.toLowerCase().includes(q) ||
+      c.isoCode.toLowerCase().includes(q)
+    );
+  });
+
+  const selected =
+    countries.find((c) => c.id === activeCountryId) ?? filtered[0] ?? countries[0];
+
+  const countryEvents = selected
+    ? timelineEvents
+        .filter((e) => e.countryId === selected.id)
+        .sort((a, b) => b.date.localeCompare(a.date))
+    : [];
+
+  const paramEvidenceCounts = selected
+    ? countByEvidenceClass(
+        COUNTRY_PARAMETERS.map((p) => ({
+          evidenceClass: selected.parameters[p.key].evidenceClass,
+        }))
+      )
+    : null;
+
+  const handleCreateCountry = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim() || !newRegion.trim()) return;
+    onAddCountry({
+      name: newName.trim(),
+      isoCode: (newIso.trim() || newName.trim().slice(0, 2)).toUpperCase(),
+      region: newRegion.trim(),
+      capital: newCapital.trim() || 'Pending',
+      lat: Number.isFinite(Number(newLat)) && newLat !== '' ? Number(newLat) : 0,
+      lng: Number.isFinite(Number(newLng)) && newLng !== '' ? Number(newLng) : 0,
+      overview:
+        newOverview.trim() ||
+        'Initial country research profile queued for multi-parameter baseline collection.',
+    });
+    setNewName('');
+    setNewIso('');
+    setNewRegion('');
+    setNewCapital('');
+    setNewLat('');
+    setNewLng('');
+    setNewOverview('');
+    setShowNewForm(false);
+    onNotify(`Created country profile for ${newName.trim()}.`);
+  };
+
+  const handleAddIndicator = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected || !indLabel.trim() || !indValue.trim()) return;
+    onAddIndicator(selected.id, {
+      category: indCat,
+      label: indLabel.trim(),
+      value: indValue.trim(),
+      unit: indUnit.trim() || undefined,
+      year: indYear.trim() || 'Baseline',
+      source: indSource.trim() || 'Analyst entry',
+    });
+    setIndLabel('');
+    setIndValue('');
+    setIndUnit('');
+    onNotify(`Added indicator "${indLabel.trim()}" to ${selected.name}.`);
+  };
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E2E6EA]">
+        <div className="space-y-1">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
+            Country Intelligence Profiles
+          </h1>
+          <p className="text-sm text-slate-600">
+            Structured 15-parameter digital dossiers with evidence classifications, statistical
+            indicators, timelines, and analyst assessments.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowNewForm((v) => !v)}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium whitespace-nowrap shrink-0 self-start sm:self-auto"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          New Country Profile
+        </button>
+      </div>
+
+      {showNewForm && (
+        <form
+          onSubmit={handleCreateCountry}
+          className="bg-white border border-[#E2E6EA] rounded-lg p-5 space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-sm font-semibold text-slate-900">
+              Create Country Dossier
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowNewForm(false)}
+              aria-label="Close new country form"
+              className="text-slate-400 hover:text-slate-700"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <input
+              type="text"
+              required
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Country name (e.g. Switzerland)"
+              aria-label="Country name"
+              className="text-sm border border-[#E2E6EA] rounded-md px-3 py-2"
+            />
+            <input
+              type="text"
+              maxLength={3}
+              value={newIso}
+              onChange={(e) => setNewIso(e.target.value)}
+              placeholder="ISO code (e.g. CH)"
+              aria-label="ISO code"
+              className="text-sm font-mono uppercase border border-[#E2E6EA] rounded-md px-3 py-2"
+            />
+            <input
+              type="text"
+              required
+              value={newRegion}
+              onChange={(e) => setNewRegion(e.target.value)}
+              placeholder="Region (e.g. Central Europe)"
+              aria-label="Region"
+              className="text-sm border border-[#E2E6EA] rounded-md px-3 py-2"
+            />
+            <input
+              type="text"
+              value={newCapital}
+              onChange={(e) => setNewCapital(e.target.value)}
+              placeholder="Capital city"
+              aria-label="Capital city"
+              className="text-sm border border-[#E2E6EA] rounded-md px-3 py-2"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <input
+              type="text"
+              value={newLat}
+              onChange={(e) => setNewLat(e.target.value)}
+              placeholder="Latitude (optional)"
+              aria-label="Latitude"
+              className="text-xs font-mono border border-[#E2E6EA] rounded-md px-3 py-2"
+            />
+            <input
+              type="text"
+              value={newLng}
+              onChange={(e) => setNewLng(e.target.value)}
+              placeholder="Longitude (optional)"
+              aria-label="Longitude"
+              className="text-xs font-mono border border-[#E2E6EA] rounded-md px-3 py-2"
+            />
+            <input
+              type="text"
+              value={newOverview}
+              onChange={(e) => setNewOverview(e.target.value)}
+              placeholder="Brief country overview..."
+              aria-label="Brief overview"
+              className="sm:col-span-2 text-sm border border-[#E2E6EA] rounded-md px-3 py-2"
+            />
+          </div>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-md bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium"
+          >
+            Save Profile
+          </button>
+        </form>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Country List Rail */}
+        <aside className="lg:col-span-3 bg-white border border-[#E2E6EA] rounded-lg overflow-hidden">
+          <div className="p-3 border-b border-[#E2E6EA]">
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter countries..."
+                aria-label="Filter countries"
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#F8F9FA] border border-[#E2E6EA] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+              />
+            </div>
+          </div>
+          <div className="divide-y divide-[#E2E6EA] max-h-[600px] overflow-y-auto desk-scroll">
+            {filtered.map((country) => {
+              const isActive = selected?.id === country.id;
+              return (
+                <button
+                  key={country.id}
+                  type="button"
+                  onClick={() => onSelectCountry(country.id)}
+                  className={`w-full text-left px-4 py-3 transition-colors flex items-start justify-between gap-2 ${
+                    isActive ? 'bg-[#0F4C5C]/10' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                      <span className="font-mono text-[11px] text-slate-400">{country.isoCode}</span>
+                      <span className="truncate">{country.name}</span>
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-500 truncate">
+                      {country.region} · {country.researchStatus}
+                    </p>
+                  </div>
+                  {country.watched && (
+                    <Star className="h-3.5 w-3.5 text-amber-600 fill-amber-500 shrink-0 mt-0.5" />
+                  )}
+                </button>
+              );
+            })}
+            {filtered.length === 0 && (
+              <div className="p-5 text-xs text-slate-500 text-center">No matching countries.</div>
+            )}
+          </div>
+        </aside>
+
+        {/* Active Dossier */}
+        {selected && (
+          <section className="lg:col-span-9 bg-white border border-[#E2E6EA] rounded-lg overflow-hidden">
+            <div className="p-5 border-b border-[#E2E6EA] space-y-4">
+              <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h2 className="font-display text-xl font-bold text-slate-900">
+                      {selected.name}
+                    </h2>
+                    <span className="font-mono text-xs text-slate-500">
+                      {selected.isoCode} · {selected.region} · Capital: {selected.capital}
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-600 leading-relaxed max-w-3xl">
+                    {selected.overview}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateCountry(selected.id, { watched: !selected.watched })
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap ${
+                      selected.watched
+                        ? 'border-amber-300 bg-amber-50 text-amber-900'
+                        : 'border-[#E2E6EA] bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Star
+                      className={`h-3.5 w-3.5 ${
+                        selected.watched ? 'fill-amber-500 text-amber-600' : 'text-slate-400'
+                      }`}
+                    />
+                    {selected.watched ? 'Watching' : 'Watch'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onJumpToMap(selected.lat, selected.lng, selected.name)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#E2E6EA] bg-white hover:bg-slate-50 text-xs font-medium text-slate-800 whitespace-nowrap"
+                  >
+                    <Compass className="h-3.5 w-3.5 text-[#0F4C5C]" />
+                    Open in Atlas
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E2E6EA] text-xs">
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center gap-1.5 text-slate-500">
+                    Status
+                    <select
+                      value={selected.researchStatus}
+                      onChange={(e) =>
+                        onUpdateCountry(selected.id, {
+                          researchStatus: e.target.value as CountryProfile['researchStatus'],
+                        })
+                      }
+                      className="text-xs text-slate-900 bg-[#F8F9FA] border border-[#E2E6EA] rounded px-2 py-1"
+                    >
+                      <option value="Active">Active</option>
+                      <option value="Completed">Completed</option>
+                      <option value="Queued">Queued</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-1.5 text-slate-500">
+                    Confidence
+                    <select
+                      value={selected.confidenceRating}
+                      onChange={(e) =>
+                        onUpdateCountry(selected.id, {
+                          confidenceRating: e.target.value as ConfidenceRating,
+                        })
+                      }
+                      className="text-xs text-slate-900 bg-[#F8F9FA] border border-[#E2E6EA] rounded px-2 py-1"
+                    >
+                      <option value="High">High</option>
+                      <option value="Moderate">Moderate</option>
+                      <option value="Low">Low</option>
+                    </select>
+                  </label>
+                </div>
+
+                <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                  Updated {selected.updatedAt}
+                </span>
+              </div>
+
+              <div
+                role="tablist"
+                aria-label="Country dossier sections"
+                className="inline-flex flex-wrap items-center gap-1 bg-[#F1F3F5] p-1 rounded-lg"
+              >
+                {(
+                  [
+                    { id: 'parameters', label: '15 Research Parameters' },
+                    { id: 'indicators', label: `Indicators (${selected.indicators.length})` },
+                    { id: 'timeline', label: `Timeline (${countryEvents.length})` },
+                    { id: 'assessment', label: 'Analyst Assessment' },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={dossierTab === t.id}
+                    onClick={() => setDossierTab(t.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      dossierTab === t.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Tab Content */}
+            {dossierTab === 'parameters' && (
+              <div className="divide-y divide-[#E2E6EA]">
+                <div className="px-5 py-3 bg-[#F8F9FA] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                  <span>
+                    Evidence summary:{' '}
+                    <span className="font-mono tabular-nums text-slate-900">
+                      {paramEvidenceCounts?.['Verified fact'] ?? 0} verified ·{' '}
+                      {paramEvidenceCounts?.['Multiple-source corroboration'] ?? 0} corroborated ·{' '}
+                      {paramEvidenceCounts?.['Single-source reporting'] ?? 0} single-source
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedParam('all')}
+                      className="text-[#0F4C5C] hover:underline font-medium"
+                    >
+                      Show all 15
+                    </button>
+                  </div>
+                </div>
+
+                {COUNTRY_PARAMETERS.filter(
+                  (p) => expandedParam === 'all' || expandedParam === p.key
+                ).map((meta) => {
+                  const entry = selected.parameters[meta.key];
+                  return (
+                    <div key={meta.key} className="p-5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-slate-900">
+                          <span className="font-mono text-xs text-[#0F4C5C] mr-2 tabular-nums">
+                            {String(meta.index).padStart(2, '0')}
+                          </span>
+                          {meta.label}
+                        </h3>
+                        <select
+                          aria-label={`Evidence classification for ${meta.label}`}
+                          value={entry.evidenceClass}
+                          onChange={(e) =>
+                            onUpdateParameter(selected.id, meta.key, {
+                              evidenceClass: e.target.value as EvidenceClass,
+                            })
+                          }
+                          className="text-xs border border-[#E2E6EA] bg-[#F8F9FA] rounded px-2.5 py-1 text-slate-700 self-start sm:self-auto"
+                        >
+                          {EVIDENCE_CLASSES.map((cls) => (
+                            <option key={cls} value={cls}>
+                              {cls}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <textarea
+                        rows={2}
+                        value={entry.notes}
+                        onChange={(e) =>
+                          onUpdateParameter(selected.id, meta.key, {
+                            notes: e.target.value,
+                          })
+                        }
+                        placeholder={`Record structured notes for ${meta.label.toLowerCase()}...`}
+                        aria-label={`Notes for ${meta.label}`}
+                        className="w-full text-sm text-slate-800 bg-white border border-[#E2E6EA] rounded-md px-3 py-2 leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0F4C5C] resize-y"
+                      />
+
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-slate-400 shrink-0">Sources:</span>
+                        <input
+                          type="text"
+                          value={entry.sources}
+                          onChange={(e) =>
+                            onUpdateParameter(selected.id, meta.key, {
+                              sources: e.target.value,
+                            })
+                          }
+                          placeholder="World Bank, UN Data, OpenStreetMap, report title..."
+                          aria-label={`Sources for ${meta.label}`}
+                          className="flex-1 text-xs text-slate-600 bg-[#F8F9FA] border border-[#E2E6EA] rounded px-2.5 py-1 focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {dossierTab === 'indicators' && (
+              <div className="p-5 space-y-5">
+                <div className="overflow-x-auto border border-[#E2E6EA] rounded-lg">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[#F8F9FA] border-b border-[#E2E6EA] text-xs font-medium text-slate-500">
+                        <th className="py-2.5 px-4">Category</th>
+                        <th className="py-2.5 px-4">Indicator</th>
+                        <th className="py-2.5 px-4">Value</th>
+                        <th className="py-2.5 px-4">Year</th>
+                        <th className="py-2.5 px-4">Source</th>
+                        <th className="py-2.5 px-4 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E2E6EA] text-sm">
+                      {selected.indicators.map((ind) => (
+                        <tr key={ind.id}>
+                          <td className="py-2.5 px-4 text-xs text-slate-500">{ind.category}</td>
+                          <td className="py-2.5 px-4 font-medium text-slate-900">{ind.label}</td>
+                          <td className="py-2.5 px-4 font-mono text-xs text-slate-900 tabular-nums">
+                            {ind.value}
+                            {ind.unit ? <span className="text-slate-500"> · {ind.unit}</span> : null}
+                          </td>
+                          <td className="py-2.5 px-4 font-mono text-xs text-slate-600 tabular-nums">
+                            {ind.year}
+                          </td>
+                          <td className="py-2.5 px-4 text-xs text-slate-600">{ind.source}</td>
+                          <td className="py-2.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => onDeleteIndicator(selected.id, ind.id)}
+                              aria-label={`Delete indicator ${ind.label}`}
+                              className="p-1 text-slate-400 hover:text-red-600 rounded"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                      {selected.indicators.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="py-6 text-center text-xs text-slate-500">
+                            No indicators recorded yet for {selected.name}.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <form
+                  onSubmit={handleAddIndicator}
+                  className="bg-[#F8F9FA] border border-[#E2E6EA] rounded-lg p-4 space-y-3"
+                >
+                  <h3 className="text-xs font-semibold text-slate-900">Add Statistical Indicator</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    <select
+                      value={indCat}
+                      onChange={(e) => setIndCat(e.target.value as StatisticalIndicator['category'])}
+                      aria-label="Indicator category"
+                      className="text-xs bg-white border border-[#E2E6EA] rounded px-2.5 py-2"
+                    >
+                      {INDICATOR_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      required
+                      value={indLabel}
+                      onChange={(e) => setIndLabel(e.target.value)}
+                      placeholder="Label (e.g. Electricity Access)"
+                      aria-label="Indicator label"
+                      className="text-xs bg-white border border-[#E2E6EA] rounded px-2.5 py-2"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={indValue}
+                      onChange={(e) => setIndValue(e.target.value)}
+                      placeholder="Value (e.g. 99.8%)"
+                      aria-label="Indicator value"
+                      className="text-xs font-mono bg-white border border-[#E2E6EA] rounded px-2.5 py-2"
+                    />
+                    <input
+                      type="text"
+                      value={indUnit}
+                      onChange={(e) => setIndUnit(e.target.value)}
+                      placeholder="Unit / qualifier (optional)"
+                      aria-label="Indicator unit"
+                      className="text-xs bg-white border border-[#E2E6EA] rounded px-2.5 py-2"
+                    />
+                    <input
+                      type="text"
+                      value={indYear}
+                      onChange={(e) => setIndYear(e.target.value)}
+                      placeholder="Year (e.g. 2025)"
+                      aria-label="Indicator year"
+                      className="text-xs font-mono bg-white border border-[#E2E6EA] rounded px-2.5 py-2"
+                    />
+                    <input
+                      type="text"
+                      value={indSource}
+                      onChange={(e) => setIndSource(e.target.value)}
+                      placeholder="Source citation"
+                      aria-label="Indicator source"
+                      className="text-xs bg-white border border-[#E2E6EA] rounded px-2.5 py-2"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-3.5 py-2 rounded bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium"
+                  >
+                    Add Indicator
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {dossierTab === 'timeline' && (
+              <div className="p-5 space-y-3">
+                {countryEvents.length === 0 ? (
+                  <p className="text-sm text-slate-500">
+                    No historical timeline events linked to {selected.name} yet. Add events in the
+                    Timeline Engine.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#E2E6EA] border border-[#E2E6EA] rounded-lg">
+                    {countryEvents.map((ev) => (
+                      <div key={ev.id} className="p-4 flex flex-col sm:flex-row sm:items-start gap-3">
+                        <span className="font-mono text-xs text-[#0F4C5C] tabular-nums shrink-0 w-24">
+                          {ev.date}
+                        </span>
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-sm font-semibold text-slate-900">{ev.title}</p>
+                          <p className="text-xs text-slate-600 leading-relaxed">{ev.description}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {ev.category} · {ev.evidenceClass} · Source: {ev.sourceRef}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {dossierTab === 'assessment' && (
+              <div className="p-5 space-y-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-900" htmlFor="country-overview-ed">
+                    Country Overview
+                  </label>
+                  <textarea
+                    id="country-overview-ed"
+                    rows={3}
+                    value={selected.overview}
+                    onChange={(e) =>
+                      onUpdateCountry(selected.id, { overview: e.target.value })
+                    }
+                    className="w-full text-sm border border-[#E2E6EA] rounded-md px-3 py-2 leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-900" htmlFor="country-assess-ed">
+                    Analyst Assessment &amp; Strategic Outlook
+                  </label>
+                  <textarea
+                    id="country-assess-ed"
+                    rows={5}
+                    value={selected.analystAssessment}
+                    onChange={(e) =>
+                      onUpdateCountry(selected.id, { analystAssessment: e.target.value })
+                    }
+                    className="w-full text-sm border border-[#E2E6EA] rounded-md px-3 py-2 leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+                  />
+                </div>
+                <div className="p-4 bg-[#F8F9FA] border border-[#E2E6EA] rounded-lg grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                  {EVIDENCE_CLASSES.map((cls) => (
+                    <div key={cls}>
+                      <p className="text-slate-500">{cls}</p>
+                      <p className="font-mono text-base font-semibold text-slate-900 tabular-nums">
+                        {paramEvidenceCounts?.[cls] ?? 0}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}
