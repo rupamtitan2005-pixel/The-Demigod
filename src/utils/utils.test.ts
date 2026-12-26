@@ -544,3 +544,138 @@ test('audioRecorder normalizes MIME types cleanly for server transcription', asy
   assert.equal(normalizeAudioMimeType(''), 'audio/webm');
 });
 
+test('governance enforces verified owner email rupamtitan2005@gmail.com and sanitizes requests', async () => {
+  const {
+    buildOwnerMailtoUrl,
+    getAccessIdentityLabel,
+    isOwnerUser,
+    OWNER_DISPLAY_NAME,
+    OWNER_EMAIL,
+    parseRequestPayload,
+    sanitizeRequestDraft,
+  } = await import('./governance');
+
+  assert.equal(OWNER_EMAIL, 'rupamtitan2005@gmail.com');
+  assert.equal(OWNER_DISPLAY_NAME, 'The Demigod');
+  assert.equal(isOwnerUser(null), false);
+  assert.equal(isOwnerUser({ email: 'rupamtitan2005@gmail.com', emailVerified: false }), false);
+  assert.equal(isOwnerUser({ email: 'other@example.com', emailVerified: true }), false);
+  assert.equal(isOwnerUser({ email: 'RupamTitan2005@GMAIL.com', emailVerified: true }), true);
+  assert.match(
+    getAccessIdentityLabel({ email: 'rupamtitan2005@gmail.com', emailVerified: true }),
+    /The Demigod/
+  );
+
+  const clean = sanitizeRequestDraft({
+    actionType: 'delete',
+    entityType: 'Case',
+    targetLabel: 'MD-2026-024',
+    summary: 'Delete case',
+    operation: 'delete-case;$1',
+    payload: { caseId: 'case-1' },
+  });
+  assert.equal(clean.operation, 'deletecase1');
+  assert.deepEqual(parseRequestPayload(clean.payloadJson), { caseId: 'case-1' });
+  assert.deepEqual(parseRequestPayload('not-json'), {});
+  assert.deepEqual(parseRequestPayload('[1,2,3]'), {});
+
+  assert.throws(() =>
+    sanitizeRequestDraft({
+      actionType: 'add',
+      entityType: 'Bulk',
+      targetLabel: 'Huge',
+      summary: 'Oversized payload',
+      operation: 'addBulk',
+      payload: { blob: 'x'.repeat(35000) },
+    })
+  );
+
+  const mailto = buildOwnerMailtoUrl({
+    requesterName: 'Alice',
+    requesterEmail: 'alice@example.com',
+    actionType: 'edit',
+    entityType: 'Country',
+    targetLabel: 'Japan',
+    summary: 'Update overview',
+  });
+  assert.ok(mailto.startsWith('mailto:rupamtitan2005@gmail.com?'));
+  assert.match(mailto, /EDIT/);
+});
+
+test('intelEngines covers advanced country assessment, semantic passage search, CSV parsing, warnings, graph path, and HTML publication export', async () => {
+  const {
+    buildPublicationHtml,
+    computeAdvancedCountryAssessment,
+    findShortestEntityPath,
+    inferWarningCategory,
+    parseCsvTable,
+    semanticPassageSearch,
+  } = await import('./intelEngines');
+  const { INITIAL_WORKSPACE_STATE } = await import('../data/seedData');
+
+  const country = INITIAL_WORKSPACE_STATE.countries[0];
+  const assessment = computeAdvancedCountryAssessment(
+    country,
+    INITIAL_WORKSPACE_STATE.countries,
+    INITIAL_WORKSPACE_STATE.timelineEvents,
+    INITIAL_WORKSPACE_STATE.riskDependencies,
+    INITIAL_WORKSPACE_STATE.alerts,
+    INITIAL_WORKSPACE_STATE.pins
+  );
+  assert.ok(assessment.economicDependency.score >= 18 && assessment.economicDependency.score <= 95);
+  assert.ok(assessment.forecastsWithRanges.length === 3);
+  assert.ok(
+    assessment.forecastsWithRanges.every(
+      (f) => f.lowBound <= f.baseCase && f.baseCase <= f.highBound
+    )
+  );
+  assert.ok(assessment.tradePartners.length >= 1);
+
+  const hits = semanticPassageSearch(
+    'hydropower exports energy dependency India Bhutan',
+    INITIAL_WORKSPACE_STATE.researchItems
+  );
+  assert.ok(hits.length >= 1, 'Expected at least one ranked passage hit');
+  assert.ok(hits[0].passage.length > 10);
+
+  const table = parseCsvTable('Country,Export,Year\nBhutan,"Hydro, Power",2026\nSingapore,LNG,2026');
+  assert.ok(table !== null);
+  assert.deepEqual(table.headers, ['Country', 'Export', 'Year']);
+  assert.equal(table.rows[0][1], 'Hydro, Power');
+
+  assert.equal(inferWarningCategory('Energy grid', 'Hydropower output dip'), 'Energy disruption');
+  assert.equal(inferWarningCategory('Port berth', 'Shipping lane delay'), 'Maritime disruption');
+  assert.equal(inferWarningCategory('Policy update', 'Export tariff ban'), 'Government policy change');
+
+  const path = findShortestEntityPath(
+    'a',
+    'c',
+    [
+      { id: 'a', caseId: 'c1', name: 'A', type: 'Country', notes: '', x: 0, y: 0 },
+      { id: 'b', caseId: 'c1', name: 'B', type: 'Infrastructure', notes: '', x: 0, y: 0 },
+      { id: 'c', caseId: 'c1', name: 'C', type: 'Company', notes: '', x: 0, y: 0 },
+    ],
+    [
+      { id: 'l1', caseId: 'c1', fromId: 'a', toId: 'b', relationship: 'owns', confidence: 'Confirmed' },
+      { id: 'l2', caseId: 'c1', fromId: 'b', toId: 'c', relationship: 'supplies', confidence: 'Assessed' },
+    ]
+  );
+  assert.deepEqual(path, ['a', 'b', 'c']);
+
+  const html = buildPublicationHtml(
+    'Executive Brief <Test>',
+    'Subtitle',
+    [{ heading: '01. Summary', body: 'Line A\nLine B' }],
+    {
+      chartBars: [{ label: 'Risk Index', value: 62, maxValue: 100 }],
+      bibliography: ['World Bank (2026). Open Data.'],
+      statusLabel: 'Approved',
+      reviewerLabel: 'The Demigod',
+    }
+  );
+  assert.match(html, /Executive Brief &lt;Test&gt;/);
+  assert.match(html, /<svg/);
+  assert.match(html, /Source Bibliography/);
+  assert.match(html, /The Demigod/);
+});
+

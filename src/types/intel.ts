@@ -12,6 +12,9 @@ export type NavSection =
   | 'video'
   | 'translate'
   | 'chat'
+  | 'warnings'
+  | 'directorate'
+  | 'approvals'
   | 'guide';
 
 export type OsintTab =
@@ -43,14 +46,19 @@ export type SourceReliability = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
 export type InfoCredibility = '1' | '2' | '3' | '4' | '5' | '6';
 
 export type EntityType =
-  | 'Person'
-  | 'Organization'
-  | 'Vessel'
-  | 'Location'
-  | 'Domain'
-  | 'Event'
   | 'Country'
-  | 'Document';
+  | 'Organization'
+  | 'Public Institution'
+  | 'Company'
+  | 'Person'
+  | 'Event'
+  | 'Location'
+  | 'Infrastructure'
+  | 'Document'
+  | 'Research Claim'
+  | 'Source'
+  | 'Vessel'
+  | 'Domain';
 
 export type MessagePriority = 'Routine' | 'Priority' | 'Flash';
 
@@ -172,6 +180,11 @@ export interface ResearchItem {
   citationAuthor: string;
   citationYear: string;
   tags: string[];
+  extractedEntities?: Array<{ name: string; type: string }>;
+  extractedDates?: string[];
+  extractedLocations?: string[];
+  extractedTables?: Array<{ title: string; headers: string[]; rows: string[][] }>;
+  rawExcerpt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -204,6 +217,29 @@ export interface AuditEntry {
   detail: string;
 }
 
+export type WarningCategory =
+  | 'Economic deterioration'
+  | 'Trade flow shift'
+  | 'Natural disaster'
+  | 'Political development'
+  | 'Energy disruption'
+  | 'Maritime disruption'
+  | 'Government policy change'
+  | 'Diplomatic tension';
+
+export const WARNING_CATEGORIES: WarningCategory[] = [
+  'Economic deterioration',
+  'Trade flow shift',
+  'Natural disaster',
+  'Political development',
+  'Energy disruption',
+  'Maritime disruption',
+  'Government policy change',
+  'Diplomatic tension',
+];
+
+export type WarningStatus = 'Open' | 'Acknowledged' | 'Escalated' | 'Resolved';
+
 export interface IndicatorAlert {
   id: string;
   countryId: string;
@@ -213,6 +249,12 @@ export interface IndicatorAlert {
   severity: 'High' | 'Elevated' | 'Info';
   date: string;
   acknowledged: boolean;
+  category?: WarningCategory;
+  sourceReported?: string;
+  sourceReliability?: SourceReliability;
+  previousBaseline?: string;
+  currentReading?: string;
+  status?: WarningStatus;
 }
 
 export interface CalendarTask {
@@ -360,6 +402,9 @@ export interface EntityLink {
   toId: string;
   relationship: string;
   confidence: 'Confirmed' | 'Assessed' | 'Possible';
+  source?: string;
+  date?: string;
+  explanation?: string;
 }
 
 export interface NewsSourceLink {
@@ -414,6 +459,69 @@ export interface BriefAnalysis {
   suggestedAdmiraltyNotes: string;
 }
 
+export type ReportReviewStatus = 'Draft' | 'In Review' | 'Approved';
+
+export interface ReportVersionRecord {
+  id: string;
+  reportKey: string;
+  versionNumber: number;
+  title: string;
+  templateType: string;
+  status: ReportReviewStatus;
+  savedAt: string;
+  savedBy: string;
+  reviewedBy?: string;
+  reviewNote?: string;
+  sections: Array<{ heading: string; body: string }>;
+}
+
+export interface HistoricalObservation {
+  id: string;
+  caseId: string;
+  title: string;
+  locationLabel: string;
+  lat: number;
+  lng: number;
+  baselineDate: string;
+  currentDate: string;
+  baselineSummary: string;
+  currentSummary: string;
+  detectedChange: string;
+  changeSeverity: 'Major' | 'Moderate' | 'Minor';
+}
+
+export type DirectorateRoleId =
+  | 'strategic'
+  | 'osint'
+  | 'geoint'
+  | 'economic'
+  | 'risk'
+  | 'redteam'
+  | 'document'
+  | 'editorial';
+
+export interface DirectorateCitation {
+  refId: string;
+  refType: string;
+  title: string;
+  evidenceNote: string;
+}
+
+export interface DirectorateRunRecord {
+  id: string;
+  roleId: DirectorateRoleId;
+  roleLabel: string;
+  question: string;
+  scopeLabel: string;
+  summary: string;
+  findings: Array<{ heading: string; detail: string; confidence: ConfidenceRating }>;
+  citations: DirectorateCitation[];
+  gapsAndUncertainties: string[];
+  recommendedActions: string[];
+  confidenceRating: ConfidenceRating;
+  createdAt: string;
+}
+
 export interface WorkspaceState {
   activeCaseId: string;
   activeCountryId: string;
@@ -439,4 +547,7 @@ export interface WorkspaceState {
   channels: CommsChannel[];
   messages: CommsMessage[];
   completedGuideSteps: string[];
+  reportVersions?: ReportVersionRecord[];
+  historicalObservations?: HistoricalObservation[];
+  directorateRuns?: DirectorateRunRecord[];
 }

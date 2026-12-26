@@ -34,6 +34,13 @@ import {
   SLICE_KEYS,
   type SliceKey,
 } from './cloudSlices';
+import {
+  CHANGE_REQUEST_LIMITS,
+  isOwnerUser,
+  sanitizeRequestDraft,
+  type ChangeRequestDraft,
+  type ChangeRequestRecord,
+} from './governance';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -417,6 +424,136 @@ export async function deleteAgentChatMessage(msgId: string): Promise<void> {
   const path = `agentChat/${msgId}`;
   try {
     await deleteDoc(doc(db, 'agentChat', msgId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function submitChangeRequest(
+  user: User,
+  draft: ChangeRequestDraft
+): Promise<string> {
+  if (!user.emailVerified || !user.email) {
+    throw new Error('Please sign in with a verified Google account to request owner approval.');
+  }
+  const clean = sanitizeRequestDraft(draft);
+  const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `changeRequests/${reqId}`;
+  const docData = {
+    requesterId: user.uid,
+    requesterName: (user.displayName || user.email.split('@')[0] || 'Collaborator').slice(
+      0,
+      CHANGE_REQUEST_LIMITS.maxRequesterName
+    ),
+    requesterEmail: user.email.slice(0, CHANGE_REQUEST_LIMITS.maxEmail),
+    actionType: clean.actionType,
+    entityType: clean.entityType,
+    targetLabel: clean.targetLabel,
+    summary: clean.summary,
+    operation: clean.operation,
+    payloadJson: clean.payloadJson,
+    status: 'pending',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, 'changeRequests', reqId), docData);
+    return reqId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeToChangeRequests(
+  user: User,
+  onRequests: (requests: ChangeRequestRecord[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const owner = isOwnerUser(user);
+  const path = 'changeRequests';
+  // Avoid composite index requirement by ordering or filtering cleanly and sorting client-side
+  const q = owner
+    ? query(collection(db, 'changeRequests'), orderBy('createdAt', 'desc'), limit(120))
+    : query(collection(db, 'changeRequests'), where('requesterId', '==', user.uid), limit(80));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: ChangeRequestRecord[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        const createdTs = d.createdAt as Timestamp | null | undefined;
+        const updatedTs = d.updatedAt as Timestamp | null | undefined;
+        const reviewedTs = d.reviewedAt as Timestamp | null | undefined;
+        items.push({
+          id: docSnap.id,
+          requesterId: typeof d.requesterId === 'string' ? d.requesterId : '',
+          requesterName: typeof d.requesterName === 'string' ? d.requesterName : 'Collaborator',
+          requesterEmail: typeof d.requesterEmail === 'string' ? d.requesterEmail : '',
+          actionType:
+            d.actionType === 'add' || d.actionType === 'edit' || d.actionType === 'delete'
+              ? d.actionType
+              : 'edit',
+          entityType: typeof d.entityType === 'string' ? d.entityType : 'Item',
+          targetLabel: typeof d.targetLabel === 'string' ? d.targetLabel : '',
+          summary: typeof d.summary === 'string' ? d.summary : '',
+          operation: typeof d.operation === 'string' ? d.operation : '',
+          payloadJson: typeof d.payloadJson === 'string' ? d.payloadJson : '{}',
+          status:
+            d.status === 'approved' || d.status === 'rejected' || d.status === 'pending'
+              ? d.status
+              : 'pending',
+          reviewNote: typeof d.reviewNote === 'string' ? d.reviewNote : undefined,
+          reviewedBy: typeof d.reviewedBy === 'string' ? d.reviewedBy : undefined,
+          reviewedAtIso: reviewedTs?.toDate ? reviewedTs.toDate().toISOString() : undefined,
+          createdAtIso: createdTs?.toDate ? createdTs.toDate().toISOString() : new Date().toISOString(),
+          updatedAtIso: updatedTs?.toDate ? updatedTs.toDate().toISOString() : new Date().toISOString(),
+        });
+      });
+      items.sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+      onRequests(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function decideChangeRequest(
+  user: User,
+  requestId: string,
+  status: 'approved' | 'rejected',
+  reviewNote?: string
+): Promise<void> {
+  if (!isOwnerUser(user) || !user.email) {
+    throw new Error('Only The Demigod (rupamtitan2005@gmail.com) can approve or reject requests.');
+  }
+  const path = `changeRequests/${requestId}`;
+  const patch: Record<string, unknown> = {
+    status,
+    reviewedBy: user.email,
+    reviewedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  const trimmedNote = reviewNote?.trim().slice(0, CHANGE_REQUEST_LIMITS.maxReviewNote);
+  if (trimmedNote) {
+    patch.reviewNote = trimmedNote;
+  }
+  try {
+    await updateDoc(doc(db, 'changeRequests', requestId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteChangeRequest(requestId: string): Promise<void> {
+  const path = `changeRequests/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'changeRequests', requestId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

@@ -127,6 +127,136 @@
         }
       },
       "required": ["ownerId", "action", "target", "detail", "createdAt"]
+    },
+    "AgentChatMessage": {
+      "title": "AgentChatMessage",
+      "description": "Real-time multi-agent live chat message shared across verified Meridian Desk agents.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "senderPhotoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "channel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["senderId", "senderName", "channel", "text", "createdAt"]
+    },
+    "ChangeRequest": {
+      "title": "ChangeRequest",
+      "description": "Owner-verified permission request submitted when a non-owner attempts to add, edit, or delete workspace data. Only The Demigod (rupamtitan2005@gmail.com) can approve or reject.",
+      "type": "object",
+      "properties": {
+        "requesterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "requesterEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "actionType": {
+          "type": "string",
+          "enum": ["add", "edit", "delete"]
+        },
+        "entityType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "targetLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_]+$"
+        },
+        "payloadJson": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "reviewedBy": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "requesterId",
+        "requesterName",
+        "requesterEmail",
+        "actionType",
+        "entityType",
+        "targetLabel",
+        "summary",
+        "operation",
+        "payloadJson",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -145,6 +275,14 @@
     "/users/{userId}/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/CloudAuditLog" },
       "description": "Append-only immutable cloud audit trail entries per user."
+    },
+    "/agentChat/{msgId}": {
+      "schema": { "$ref": "#/entities/AgentChatMessage" },
+      "description": "Real-time multi-agent live chat messages for verified desk agents."
+    },
+    "/changeRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ChangeRequest" },
+      "description": "Permission approval queue reviewed strictly by owner rupamtitan2005@gmail.com (The Demigod)."
     }
   }
 }

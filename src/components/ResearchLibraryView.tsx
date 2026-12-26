@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useState, type ChangeEvent } from 'react';
 import {
   ExternalLink,
+  FileUp,
   History,
   Loader2,
   Plus,
   Search,
   Sparkles,
+  Table2,
   Trash2,
   X,
 } from 'lucide-react';
@@ -31,6 +33,11 @@ import {
   detectContradictions,
   formatProvenanceCitation,
 } from '../utils/analytics';
+import {
+  parseCsvTable,
+  semanticPassageSearch,
+  type SemanticSearchHit,
+} from '../utils/intelEngines';
 import { InlineTranslateButton } from './InlineTranslateButton';
 import { AiAutofillBar } from './AiAutofillBar';
 
@@ -44,7 +51,7 @@ interface ResearchLibraryViewProps {
   onNotify: (msg: string) => void;
 }
 
-type LibraryTab = 'archive' | 'assistant' | 'audit' | 'opendata';
+type LibraryTab = 'archive' | 'ingest' | 'assistant' | 'audit' | 'opendata';
 
 const ITEM_TYPES: ResearchItemType[] = [
   'Note',
@@ -97,6 +104,36 @@ export function ResearchLibraryView({
   const [cardAiLoadingId, setCardAiLoadingId] = useState<string | null>(null);
   const [cardAiErrorById, setCardAiErrorById] = useState<Record<string, string>>({});
   const [cardAiById, setCardAiById] = useState<Record<string, AssumptionsAnalysisResponse>>({});
+
+  // Document Ingestion & OCR state
+  const [ingestFileName, setIngestFileName] = useState('');
+  const [ingestMimeType, setIngestMimeType] = useState('');
+  const [ingestText, setIngestText] = useState('');
+  const [ingestBase64, setIngestBase64] = useState('');
+  const [ingestLoading, setIngestLoading] = useState(false);
+  const [ingestError, setIngestError] = useState<string | null>(null);
+  const [ingestCountryId, setIngestCountryId] = useState(countries[0]?.id ?? '');
+  const [ingestResult, setIngestResult] = useState<{
+    title: string;
+    extractedText: string;
+    summaryFacts: string;
+    assumptions: string;
+    entities: Array<{ name: string; type: string }>;
+    dates: string[];
+    locations: string[];
+    tables: Array<{ title: string; headers: string[]; rows: string[][] }>;
+    tags: string[];
+    suggestedEvidenceClass: EvidenceClass;
+  } | null>(null);
+
+  // Semantic Passage Search state
+  const [semQuery, setSemQuery] = useState('');
+  const [semLoading, setSemLoading] = useState(false);
+  const [semError, setSemError] = useState<string | null>(null);
+  const [semLocalHits, setSemLocalHits] = useState<SemanticSearchHit[]>([]);
+  const [semAiHits, setSemAiHits] = useState<
+    Array<{ itemId: string; title: string; relevanceScore: number; passage: string; reason: string }>
+  >([]);
 
   const evidenceCounts = countByEvidenceClass(items);
 
@@ -264,6 +301,158 @@ export function ResearchLibraryView({
     }
   };
 
+  const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIngestError(null);
+    setIngestResult(null);
+    setIngestFileName(file.name);
+    setIngestMimeType(file.type || 'application/octet-stream');
+
+    const lowerName = file.name.toLowerCase();
+    const isTextLike =
+      file.type.startsWith('text/') ||
+      /\.(txt|md|csv|tsv|json|xml|log)$/i.test(lowerName);
+
+    const reader = new FileReader();
+    if (isTextLike) {
+      reader.onload = () => {
+        const text = String(reader.result || '');
+        setIngestText(text.slice(0, 30000));
+        setIngestBase64('');
+        if (/\.(csv|tsv)$/i.test(lowerName)) {
+          const parsed = parseCsvTable(text, 25);
+          if (parsed) {
+            setIngestResult({
+              title: file.name,
+              extractedText: text.slice(0, 2000),
+              summaryFacts: `Imported CSV/TSV dataset "${file.name}" with ${parsed.headers.length} columns and ${parsed.rows.length} preview rows.`,
+              assumptions: 'Verify source provenance and units before citing in final assessments.',
+              entities: [],
+              dates: [],
+              locations: [],
+              tables: [{ title: file.name, headers: parsed.headers, rows: parsed.rows }],
+              tags: ['dataset', 'csv'],
+              suggestedEvidenceClass: 'Verified fact',
+            });
+          }
+        }
+      };
+      reader.readAsText(file);
+    } else {
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+        setIngestBase64(b64);
+        setIngestText('');
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleRunIngest = async () => {
+    if (!ingestText.trim() && !ingestBase64) {
+      setIngestError('Upload a PDF, image, CSV, or text document — or paste raw text below first.');
+      return;
+    }
+    setIngestLoading(true);
+    setIngestError(null);
+    try {
+      const resp = await fetch('/api/ai/ingest-document', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: ingestFileName || 'Uploaded Note',
+          mimeType: ingestMimeType || 'text/plain',
+          textContent: ingestText.trim() || undefined,
+          fileBase64: ingestBase64 || undefined,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setIngestError(data.error || 'Document extraction failed.');
+      } else {
+        setIngestResult(data);
+        onNotify(`Extracted structured metadata from "${ingestFileName || 'document'}".`);
+      }
+    } catch {
+      setIngestError('Network error calling the document ingestion endpoint.');
+    } finally {
+      setIngestLoading(false);
+    }
+  };
+
+  const handleSaveIngestedItem = () => {
+    if (!ingestResult) return;
+    const isPdf = ingestMimeType.includes('pdf') || ingestFileName.toLowerCase().endsWith('.pdf');
+    const isImg = ingestMimeType.startsWith('image/');
+    onAddItem({
+      title: ingestResult.title || ingestFileName || 'Ingested Document',
+      countryId: ingestCountryId || undefined,
+      projectTag: 'Document Ingestion',
+      itemType: isPdf ? 'PDF Ref' : isImg ? 'Image Ref' : 'Document',
+      evidenceClass: EVIDENCE_CLASSES.includes(ingestResult.suggestedEvidenceClass)
+        ? ingestResult.suggestedEvidenceClass
+        : 'Single-source reporting',
+      facts: ingestResult.summaryFacts || ingestResult.extractedText.slice(0, 600) || 'Extracted document record.',
+      assumptions: ingestResult.assumptions || '',
+      competingExplanations: [],
+      unansweredQuestion: '',
+      sourceUrl: '',
+      citationAuthor: ingestFileName || 'Uploaded Document',
+      citationYear: String(new Date().getFullYear()),
+      tags: ingestResult.tags.length > 0 ? ingestResult.tags : ['ingested'],
+      extractedEntities: ingestResult.entities,
+      extractedDates: ingestResult.dates,
+      extractedLocations: ingestResult.locations,
+      extractedTables: ingestResult.tables,
+      rawExcerpt: ingestResult.extractedText.slice(0, 1200),
+    });
+    onNotify(`Saved "${ingestResult.title}" with extracted entities & tables to archive.`);
+    setTab('archive');
+  };
+
+  const handleRunSemanticSearch = async (useDeepAi: boolean) => {
+    const q = semQuery.trim();
+    if (q.length < 3) {
+      setSemError('Enter at least 3 characters for semantic passage search.');
+      return;
+    }
+    setSemError(null);
+    const local = semanticPassageSearch(q, items, 10);
+    setSemLocalHits(local);
+    if (!useDeepAi) return;
+
+    setSemLoading(true);
+    try {
+      const resp = await fetch('/api/ai/semantic-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: q,
+          items: items.slice(0, 40).map((it) => ({
+            id: it.id,
+            title: it.title,
+            facts: it.facts,
+            assumptions: it.assumptions,
+            tags: it.tags,
+            rawExcerpt: it.rawExcerpt,
+          })),
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setSemError(data.error || 'Semantic search failed.');
+      } else {
+        setSemAiHits(Array.isArray(data.results) ? data.results : []);
+      }
+    } catch {
+      setSemError('Network error running deep semantic search.');
+    } finally {
+      setSemLoading(false);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E2E6EA]">
@@ -296,7 +485,8 @@ export function ResearchLibraryView({
         {(
           [
             { id: 'archive', label: `Archive & Notes (${items.length})` },
-            { id: 'assistant', label: 'AI Research Assistant' },
+            { id: 'ingest', label: 'Ingest & OCR' },
+            { id: 'assistant', label: 'Semantic Search & Assistant' },
             { id: 'audit', label: `Audit Trail (${auditLog.length})` },
             { id: 'opendata', label: 'Open Data Sources' },
           ] as const
@@ -720,6 +910,75 @@ export function ResearchLibraryView({
                   </p>
                 )}
 
+                {((item.extractedEntities && item.extractedEntities.length > 0) ||
+                  (item.extractedDates && item.extractedDates.length > 0) ||
+                  (item.extractedLocations && item.extractedLocations.length > 0)) && (
+                  <div className="bg-[#F8FAFC] border border-[#E2E6EA] rounded-md p-3 space-y-2 text-[11px]">
+                    <p className="font-semibold text-slate-700">Extracted Document Metadata</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(item.extractedEntities ?? []).slice(0, 8).map((ent, idx) => (
+                        <span
+                          key={`ent-${idx}`}
+                          className="px-2 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-900"
+                        >
+                          {ent.name} <span className="opacity-70">({ent.type})</span>
+                        </span>
+                      ))}
+                      {(item.extractedDates ?? []).slice(0, 6).map((dt, idx) => (
+                        <span
+                          key={`dt-${idx}`}
+                          className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 font-mono"
+                        >
+                          {dt}
+                        </span>
+                      ))}
+                      {(item.extractedLocations ?? []).slice(0, 6).map((loc, idx) => (
+                        <span
+                          key={`loc-${idx}`}
+                          className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700"
+                        >
+                          {loc}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {item.extractedTables && item.extractedTables.length > 0 && (
+                  <div className="space-y-2">
+                    {item.extractedTables.slice(0, 2).map((tbl, tidx) => (
+                      <div key={tidx} className="border border-[#E2E6EA] rounded-md overflow-x-auto">
+                        <p className="px-3 py-1.5 bg-[#F8FAFC] border-b border-[#E2E6EA] text-[11px] font-semibold text-slate-700 flex items-center gap-1.5">
+                          <Table2 className="h-3.5 w-3.5 text-[#0F4C5C]" />
+                          {tbl.title}
+                        </p>
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-slate-50 border-b border-[#E2E6EA]">
+                            <tr>
+                              {tbl.headers.map((h, hi) => (
+                                <th key={hi} className="py-1.5 px-2.5 font-semibold text-slate-600">
+                                  {h}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {tbl.rows.slice(0, 6).map((row, ri) => (
+                              <tr key={ri}>
+                                {row.map((cell, ci) => (
+                                  <td key={ci} className="py-1.5 px-2.5 text-slate-700 font-mono">
+                                    {cell}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {cardAiErrorById[item.id] && (
                   <div role="alert" className="p-2.5 rounded-md bg-red-50 border border-red-200 text-xs text-red-800">
                     {cardAiErrorById[item.id]}
@@ -815,65 +1074,343 @@ export function ResearchLibraryView({
         </div>
       )}
 
-      {tab === 'assistant' && (
-        <div className="bg-white border border-[#E2E6EA] rounded-lg p-6 space-y-5 max-w-4xl">
+      {tab === 'ingest' && (
+        <div className="bg-white border border-[#E2E6EA] rounded-lg p-6 space-y-5 max-w-5xl">
           <div className="space-y-1">
             <h2 className="font-display text-lg font-semibold text-slate-900 flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-[#0F4C5C]" />
-              Workspace Research Assistant
+              <FileUp className="h-4 w-4 text-[#0F4C5C]" />
+              Document Ingestion, OCR &amp; Structured Extraction
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Query your collected country dossiers ({countries.length}), research records (
-              {items.length}), and active cases ({cases.length}). Identifies contradictions,
-              separates verified facts from assumptions, and suggests follow-up research.
+              Upload PDF reports, DOCX/TXT/Markdown notes, CSV/TSV datasets, or scanned images
+              (PNG/JPG/WEBP). Extracts OCR text, tables, named entities, dates, locations, and
+              source-ready facts directly into your Research Archive.
             </p>
           </div>
 
-          <form onSubmit={handleAskAssistant} className="space-y-3">
-            <textarea
-              rows={3}
-              value={aiQuestion}
-              onChange={(e) => setAiQuestion(e.target.value)}
-              placeholder="e.g. Compare energy vulnerabilities across Bhutan, Seychelles, and Singapore and highlight single-source claims."
-              aria-label="Research assistant question"
-              className="w-full text-sm border border-[#E2E6EA] rounded-lg px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
-            />
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <label className="md:col-span-2 flex flex-col items-center justify-center border-2 border-dashed border-[#CBD5E1] hover:border-[#0F4C5C] rounded-lg p-6 bg-[#F8FAFC] cursor-pointer transition-colors">
+              <FileUp className="h-6 w-6 text-[#0F4C5C] mb-2" />
+              <span className="text-xs font-semibold text-slate-800">
+                {ingestFileName || 'Click to upload PDF, CSV, TXT, MD, or scanned image'}
+              </span>
+              <span className="text-[11px] text-slate-500 mt-1">
+                {ingestMimeType ? `${ingestMimeType} ready` : 'Supports OCR & table extraction'}
+              </span>
+              <input
+                type="file"
+                accept=".pdf,.txt,.md,.csv,.tsv,.json,.doc,.docx,image/*"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+            </label>
+
+            <div className="space-y-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-slate-700">Link to Country</span>
+                <select
+                  value={ingestCountryId}
+                  onChange={(e) => setIngestCountryId(e.target.value)}
+                  className="w-full text-xs border border-[#E2E6EA] rounded-md px-2.5 py-2 bg-white"
+                >
+                  <option value="">Global / Multi-country</option>
+                  {countries.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <button
-                type="submit"
-                disabled={aiLoading}
-                className="px-4 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] disabled:opacity-60 text-white text-xs font-medium"
+                type="button"
+                disabled={ingestLoading}
+                onClick={handleRunIngest}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] disabled:opacity-60 text-white text-xs font-medium"
               >
-                {aiLoading ? 'Analyzing Workspace...' : 'Analyze Collected Records'}
+                {ingestLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                {ingestLoading ? 'Extracting & OCR...' : 'Extract Entities, Tables & Facts'}
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            rows={4}
+            value={ingestText}
+            onChange={(e) => setIngestText(e.target.value)}
+            placeholder="Or paste raw report text, news transcript, or CSV rows directly here..."
+            aria-label="Raw document text"
+            className="w-full text-xs font-mono border border-[#E2E6EA] rounded-lg px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+          />
+
+          {ingestError && (
+            <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+              {ingestError}
+            </div>
+          )}
+
+          {ingestResult && (
+            <div className="border border-[#0F4C5C]/25 bg-[#F8FAFC] rounded-lg p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-slate-900">
+                    {ingestResult.title}
+                  </h3>
+                  <p className="text-[11px] text-[#0F4C5C] font-medium">
+                    Suggested class: {ingestResult.suggestedEvidenceClass}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSaveIngestedItem}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0B1220] hover:bg-slate-800 text-white text-xs font-medium"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Save to Research Archive
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="bg-white border border-[#E2E6EA] rounded-md p-3">
+                  <p className="font-semibold text-slate-800 mb-1">Extracted Facts</p>
+                  <p className="text-slate-600 leading-relaxed">{ingestResult.summaryFacts}</p>
+                </div>
+                <div className="bg-white border border-[#E2E6EA] rounded-md p-3">
+                  <p className="font-semibold text-slate-800 mb-1">Assumptions / Notes</p>
+                  <p className="text-slate-600 leading-relaxed">{ingestResult.assumptions || 'None flagged.'}</p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {ingestResult.entities.map((ent, idx) => (
+                  <span key={`ie-${idx}`} className="px-2 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-900">
+                    {ent.name} ({ent.type})
+                  </span>
+                ))}
+                {ingestResult.dates.map((dt, idx) => (
+                  <span key={`id-${idx}`} className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 font-mono">
+                    {dt}
+                  </span>
+                ))}
+                {ingestResult.locations.map((loc, idx) => (
+                  <span key={`il-${idx}`} className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700">
+                    {loc}
+                  </span>
+                ))}
+              </div>
+
+              {ingestResult.tables.length > 0 && (
+                <div className="space-y-2">
+                  {ingestResult.tables.map((tbl, tidx) => (
+                    <div key={tidx} className="bg-white border border-[#E2E6EA] rounded-md overflow-x-auto">
+                      <p className="px-3 py-1.5 bg-slate-50 border-b border-[#E2E6EA] text-[11px] font-semibold text-slate-700">
+                        {tbl.title} ({tbl.rows.length} rows)
+                      </p>
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-slate-50 border-b border-[#E2E6EA]">
+                          <tr>
+                            {tbl.headers.map((h, hi) => (
+                              <th key={hi} className="py-1.5 px-2.5 font-semibold text-slate-600">
+                                {h}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {tbl.rows.slice(0, 10).map((row, ri) => (
+                            <tr key={ri}>
+                              {row.map((cell, ci) => (
+                                <td key={ci} className="py-1.5 px-2.5 text-slate-700 font-mono">
+                                  {cell}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'assistant' && (
+        <div className="space-y-5 max-w-5xl">
+          {/* Semantic Passage Search returning exact ranked cited passages */}
+          <div className="bg-white border border-[#E2E6EA] rounded-lg p-6 space-y-4">
+            <div className="space-y-1">
+              <h2 className="font-display text-lg font-semibold text-slate-900 flex items-center gap-2">
+                <Search className="h-4 w-4 text-[#0F4C5C]" />
+                Semantic Passage Search
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Search across {items.length} research record(s) and return exact ranked, cited
+                passages — not just summaries. Run instant local ranking or deep semantic ranking.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={semQuery}
+                onChange={(e) => setSemQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleRunSemanticSearch(false);
+                  }
+                }}
+                placeholder="e.g. hydropower export dependence seasonal shortage transmission"
+                aria-label="Semantic passage query"
+                className="flex-1 min-w-[240px] text-sm border border-[#E2E6EA] rounded-lg px-3.5 py-2 focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+              />
+              <button
+                type="button"
+                onClick={() => handleRunSemanticSearch(false)}
+                className="px-3.5 py-2 rounded-lg border border-[#E2E6EA] bg-white hover:bg-slate-50 text-xs font-medium text-slate-800 whitespace-nowrap"
+              >
+                Rank Passages
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  setAiQuestion(
-                    'Summarize all unverified or single-source claims across my dossiers and list the top next verification steps.'
-                  )
-                }
-                className="px-3 py-2 rounded-lg border border-[#E2E6EA] text-xs text-slate-700 hover:bg-slate-50"
+                disabled={semLoading}
+                onClick={() => handleRunSemanticSearch(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0B1220] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap"
               >
-                Load gap-check prompt
+                {semLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-[#6FD0DF]" />}
+                Deep Semantic Rank
               </button>
             </div>
-          </form>
 
-          {aiError && (
-            <div
-              role="alert"
-              className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800"
-            >
-              {aiError}
-            </div>
-          )}
+            {semError && (
+              <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+                {semError}
+              </div>
+            )}
 
-          {aiAnswer && (
-            <div className="p-5 bg-[#F8F9FA] border border-[#E2E6EA] rounded-lg text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
-              {aiAnswer}
+            {semAiHits.length > 0 && (
+              <div className="space-y-2.5 pt-2">
+                <p className="font-mono text-[11px] uppercase tracking-wider text-[#0F4C5C]">
+                  Deep Semantic Passages ({semAiHits.length})
+                </p>
+                {semAiHits.map((hit, idx) => (
+                  <div key={`${hit.itemId}-${idx}`} className="border border-[#0F4C5C]/25 bg-[#F8FAFC] rounded-md p-3.5 space-y-1.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">{hit.title}</span>
+                      <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0F4C5C] text-white">
+                        {hit.relevanceScore}/100
+                      </span>
+                    </div>
+                    <blockquote className="pl-3 border-l-2 border-[#0F4C5C] text-slate-700 italic leading-relaxed">
+                      &ldquo;{hit.passage}&rdquo;
+                    </blockquote>
+                    <p className="text-[11px] text-slate-500">{hit.reason}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {semLocalHits.length > 0 && (
+              <div className="space-y-2.5 pt-2">
+                <p className="font-mono text-[11px] uppercase tracking-wider text-slate-500">
+                  Ranked Cited Passages ({semLocalHits.length})
+                </p>
+                {semLocalHits.map((hit) => (
+                  <div key={hit.itemId} className="border border-[#E2E6EA] rounded-md p-3.5 space-y-1.5 text-xs bg-white">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-slate-900">{hit.title}</span>
+                        <span className="ml-2 text-[11px] text-[#0F4C5C]">{hit.evidenceClass}</span>
+                      </div>
+                      <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-800">
+                        Match {hit.score}%
+                      </span>
+                    </div>
+                    <blockquote className="pl-3 border-l-2 border-slate-300 text-slate-700 leading-relaxed">
+                      &ldquo;{hit.passage}&rdquo;
+                    </blockquote>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span>
+                        Citation: {hit.citationAuthor} ({hit.citationYear}) · Matched: {hit.matchedTerms.join(', ')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cit = `${hit.citationAuthor} (${hit.citationYear}). "${hit.title}" — "${hit.passage}"`;
+                          navigator.clipboard?.writeText(cit).catch(() => {});
+                          onNotify('Copied cited passage.');
+                        }}
+                        className="text-[#0F4C5C] hover:underline font-medium"
+                      >
+                        Copy Passage Citation
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-[#E2E6EA] rounded-lg p-6 space-y-5">
+            <div className="space-y-1">
+              <h2 className="font-display text-lg font-semibold text-slate-900 flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-[#0F4C5C]" />
+                Workspace Research Assistant
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Query your collected country dossiers ({countries.length}), research records (
+                {items.length}), and active cases ({cases.length}). Identifies contradictions,
+                separates verified facts from assumptions, and suggests follow-up research.
+              </p>
             </div>
-          )}
+
+            <form onSubmit={handleAskAssistant} className="space-y-3">
+              <textarea
+                rows={3}
+                value={aiQuestion}
+                onChange={(e) => setAiQuestion(e.target.value)}
+                placeholder="e.g. Compare energy vulnerabilities across Bhutan, Seychelles, and Singapore and highlight single-source claims."
+                aria-label="Research assistant question"
+                className="w-full text-sm border border-[#E2E6EA] rounded-lg px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={aiLoading}
+                  className="px-4 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] disabled:opacity-60 text-white text-xs font-medium"
+                >
+                  {aiLoading ? 'Analyzing Workspace...' : 'Analyze Collected Records'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAiQuestion(
+                      'Summarize all unverified or single-source claims across my dossiers and list the top next verification steps.'
+                    )
+                  }
+                  className="px-3 py-2 rounded-lg border border-[#E2E6EA] text-xs text-slate-700 hover:bg-slate-50"
+                >
+                  Load gap-check prompt
+                </button>
+              </div>
+            </form>
+
+            {aiError && (
+              <div
+                role="alert"
+                className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800"
+              >
+                {aiError}
+              </div>
+            )}
+
+            {aiAnswer && (
+              <div className="p-5 bg-[#F8F9FA] border border-[#E2E6EA] rounded-lg text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                {aiAnswer}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

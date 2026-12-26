@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import type { User } from 'firebase/auth';
+import { Mail, ShieldCheck, X } from 'lucide-react';
 import type {
   CaseNote,
   CasePriority,
   CaseStatus,
   CountryParameterKey,
   CountryProfile,
+  DirectorateRunRecord,
   EntityLink,
   EvidenceClass,
+  HistoricalObservation,
   HumintSource,
+  IndicatorAlert,
   IntelEntity,
   LabTab,
   MapOverlay,
@@ -18,12 +22,15 @@ import type {
   NewsDispatch,
   OsintTab,
   PestleBoard,
+  ReportReviewStatus,
+  ReportVersionRecord,
   ResearchItem,
   RiskDependencyItem,
   ScenarioModel,
   StatisticalIndicator,
   SwotBoard,
   TimelineEvent,
+  WarningStatus,
   WorkspaceState,
 } from './types/intel';
 import { CURRENT_AGENT_ID, makeEmptyParameters } from './data/seedData';
@@ -50,6 +57,9 @@ import { NewCaseModal } from './components/NewCaseModal';
 import { CommandPalette } from './components/CommandPalette';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { AgentChatDrawer } from './components/AgentChatDrawer';
+import { ApprovalCenterView } from './components/ApprovalCenterView';
+import { EarlyWarningView } from './components/EarlyWarningView';
+import { AiDirectorateView } from './components/AiDirectorateView';
 import {
   LiveCommsModal,
   type CommsHubContext,
@@ -65,6 +75,8 @@ import {
   type SliceKey,
 } from './utils/cloudSlices';
 import {
+  decideChangeRequest,
+  deleteChangeRequest,
   ensureUserProfileAndPii,
   getQuotaUpgradeUrl,
   isQuotaExceededError,
@@ -73,9 +85,20 @@ import {
   pushChangedSlicesToCloud,
   signInWithGoogle,
   signOutAnalyst,
+  submitChangeRequest,
   subscribeAuth,
+  subscribeToChangeRequests,
   subscribeToUserSlices,
 } from './utils/firebase';
+import {
+  buildOwnerMailtoUrl,
+  isOwnerUser,
+  OWNER_DISPLAY_NAME,
+  OWNER_EMAIL,
+  parseRequestPayload,
+  type ChangeRequestDraft,
+  type ChangeRequestRecord,
+} from './utils/governance';
 
 const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
 
@@ -129,6 +152,15 @@ export default function App() {
   const cloudInitializedRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [changeRequests, setChangeRequests] = useState<ChangeRequestRecord[]>([]);
+  const [submittedBanner, setSubmittedBanner] = useState<{
+    actionType: 'add' | 'edit' | 'delete';
+    entityType: string;
+    targetLabel: string;
+    summary: string;
+  } | null>(null);
+  const seenPendingIdsRef = useRef<Set<string>>(new Set());
+  const approvalsBootstrappedRef = useRef(false);
   const [mapFocusRequest, setMapFocusRequest] = useState<{
     lat: number;
     lng: number;
@@ -260,6 +292,42 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [authReady, uid, state]);
 
+  // Real-time owner approval queue listener
+  const isOwner = isOwnerUser(user);
+  const pendingApprovalCount = changeRequests.filter((r) => r.status === 'pending').length;
+
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) {
+      setChangeRequests([]);
+      seenPendingIdsRef.current = new Set();
+      approvalsBootstrappedRef.current = false;
+      return;
+    }
+    const unsub = subscribeToChangeRequests(
+      user,
+      (items) => {
+        if (isOwnerUser(user)) {
+          const pendingItems = items.filter((r) => r.status === 'pending');
+          if (approvalsBootstrappedRef.current) {
+            const fresh = pendingItems.find((r) => !seenPendingIdsRef.current.has(r.id));
+            if (fresh) {
+              setToast(
+                `Approval requested by ${fresh.requesterName}: ${fresh.actionType.toUpperCase()} ${fresh.entityType} (${fresh.targetLabel}).`
+              );
+            }
+          }
+          seenPendingIdsRef.current = new Set(pendingItems.map((r) => r.id));
+          approvalsBootstrappedRef.current = true;
+        }
+        setChangeRequests(items);
+      },
+      () => {
+        // Keep UI usable even if permissions listener encounters transient error
+      }
+    );
+    return unsub;
+  }, [authReady, uid, user]);
+
   // Listen for Google Maps Platform quota/auth events
   useEffect(() => {
     const onQuota = () => setQuotaExceeded(true);
@@ -312,7 +380,42 @@ export default function App() {
     handleNavigate(ctx.initialTab === 'translate' ? 'translate' : 'video');
   };
 
-  const handleCreateCase = (
+  const runOrRequest = (draft: ChangeRequestDraft, execute: () => void) => {
+    if (isOwnerUser(user)) {
+      execute();
+      return;
+    }
+    if (!user || !user.emailVerified) {
+      notify(
+        `Permission required: sign in with Google to ask ${OWNER_DISPLAY_NAME} (${OWNER_EMAIL}) before making changes.`
+      );
+      setActiveSection('approvals');
+      return;
+    }
+    void (async () => {
+      try {
+        await submitChangeRequest(user, draft);
+        setSubmittedBanner({
+          actionType: draft.actionType,
+          entityType: draft.entityType,
+          targetLabel: draft.targetLabel,
+          summary: draft.summary,
+        });
+        notify(
+          `Request sent to ${OWNER_DISPLAY_NAME} (${OWNER_EMAIL}) for approval before applying.`
+        );
+      } catch (err) {
+        notify(
+          err instanceof Error
+            ? err.message
+            : `Could not submit approval request to ${OWNER_EMAIL}.`
+        );
+      }
+    })();
+  };
+
+  // --- Direct workspace executors (invoked directly by Owner or after Owner approval) ---
+  const execCreateCase = (
     title: string,
     region: string,
     priority: CasePriority,
@@ -345,7 +448,7 @@ export default function App() {
     notify(`Created case ${code}: ${title}`);
   };
 
-  const handleUpdateCaseStatus = (caseId: string, status: CaseStatus) => {
+  const execUpdateCaseStatus = (caseId: string, status: CaseStatus) => {
     setState((prev) => ({
       ...prev,
       cases: prev.cases.map((c) =>
@@ -354,7 +457,7 @@ export default function App() {
     }));
   };
 
-  const handleAddCaseNote = (
+  const execAddCaseNote = (
     caseId: string,
     category: CaseNote['category'],
     text: string
@@ -382,7 +485,7 @@ export default function App() {
     }));
   };
 
-  const handleDeleteCaseNote = (caseId: string, noteId: string) => {
+  const execDeleteCaseNote = (caseId: string, noteId: string) => {
     setState((prev) => ({
       ...prev,
       cases: prev.cases.map((c) =>
@@ -397,7 +500,7 @@ export default function App() {
     }));
   };
 
-  const handleDeleteCase = (caseId: string) => {
+  const execDeleteCase = (caseId: string) => {
     setState((prev) => {
       const removed = prev.cases.find((c) => c.id === caseId);
       const remaining = prev.cases.filter((c) => c.id !== caseId);
@@ -413,8 +516,7 @@ export default function App() {
     });
   };
 
-  // Country Profiles handlers
-  const handleAddCountry = (data: {
+  const execAddCountry = (data: {
     name: string;
     isoCode: string;
     region: string;
@@ -443,7 +545,7 @@ export default function App() {
     }));
   };
 
-  const handleUpdateCountry = (id: string, patch: Partial<CountryProfile>) => {
+  const execUpdateCountry = (id: string, patch: Partial<CountryProfile>) => {
     setState((prev) => ({
       ...prev,
       countries: prev.countries.map((c) =>
@@ -452,7 +554,7 @@ export default function App() {
     }));
   };
 
-  const handleDeleteCountry = (countryId: string) => {
+  const execDeleteCountry = (countryId: string) => {
     setState((prev) => {
       const removed = prev.countries.find((c) => c.id === countryId);
       const remaining = prev.countries.filter((c) => c.id !== countryId);
@@ -476,7 +578,7 @@ export default function App() {
     });
   };
 
-  const handleUpdateParameter = (
+  const execUpdateParameter = (
     countryId: string,
     key: CountryParameterKey,
     patch: { notes?: string; evidenceClass?: EvidenceClass; sources?: string }
@@ -498,7 +600,7 @@ export default function App() {
     }));
   };
 
-  const handleAddIndicator = (countryId: string, ind: Omit<StatisticalIndicator, 'id'>) => {
+  const execAddIndicator = (countryId: string, ind: Omit<StatisticalIndicator, 'id'>) => {
     setState((prev) => ({
       ...prev,
       countries: prev.countries.map((c) =>
@@ -513,7 +615,7 @@ export default function App() {
     }));
   };
 
-  const handleMergeLiveIndicators = (
+  const execMergeLiveIndicators = (
     countryId: string,
     inds: Array<Omit<StatisticalIndicator, 'id'>>
   ) => {
@@ -539,7 +641,7 @@ export default function App() {
     }));
   };
 
-  const handleDeleteIndicator = (countryId: string, indId: string) => {
+  const execDeleteIndicator = (countryId: string, indId: string) => {
     setState((prev) => ({
       ...prev,
       countries: prev.countries.map((c) =>
@@ -553,8 +655,7 @@ export default function App() {
     }));
   };
 
-  // Research Library handlers
-  const handleAddResearchItem = (
+  const execAddResearchItem = (
     item: Omit<ResearchItem, 'id' | 'createdAt' | 'updatedAt'>
   ) => {
     const now = nowUtcLabel();
@@ -568,15 +669,14 @@ export default function App() {
     }));
   };
 
-  const handleDeleteResearchItem = (id: string) => {
+  const execDeleteResearchItem = (id: string) => {
     setState((prev) => ({
       ...prev,
       researchItems: prev.researchItems.filter((r) => r.id !== id),
     }));
   };
 
-  // Timeline handlers
-  const handleAddTimelineEvent = (ev: Omit<TimelineEvent, 'id'>) => {
+  const execAddTimelineEvent = (ev: Omit<TimelineEvent, 'id'>) => {
     setState((prev) => ({
       ...prev,
       auditLog: prependAudit(prev, 'Logged Event', ev.title, `${ev.date} · ${ev.category}`),
@@ -584,15 +684,14 @@ export default function App() {
     }));
   };
 
-  const handleDeleteTimelineEvent = (id: string) => {
+  const execDeleteTimelineEvent = (id: string) => {
     setState((prev) => ({
       ...prev,
       timelineEvents: prev.timelineEvents.filter((t) => t.id !== id),
     }));
   };
 
-  // Alerts & Calendar Tasks
-  const handleAckAlert = (alertId: string) => {
+  const execAckAlert = (alertId: string) => {
     setState((prev) => ({
       ...prev,
       alerts: prev.alerts.map((a) =>
@@ -601,7 +700,7 @@ export default function App() {
     }));
   };
 
-  const handleDeleteAlert = (alertId: string) => {
+  const execDeleteAlert = (alertId: string) => {
     setState((prev) => ({
       ...prev,
       alerts: prev.alerts.filter((a) => a.id !== alertId),
@@ -609,7 +708,116 @@ export default function App() {
     notify('Alert removed.');
   };
 
-  const handleToggleTask = (taskId: string) => {
+  const execAddAlert = (alert: Omit<IndicatorAlert, 'id'>) => {
+    const newAlert: IndicatorAlert = { ...alert, id: makeId('alt') };
+    setState((prev) => ({
+      ...prev,
+      alerts: [newAlert, ...prev.alerts],
+      auditLog: [
+        {
+          id: makeId('aud'),
+          timestamp: nowUtcLabel(),
+          actorId: CURRENT_AGENT_ID,
+          action: 'Added warning alert',
+          target: alert.title,
+          detail: `${alert.severity} · ${alert.category || alert.indicator}`,
+        },
+        ...prev.auditLog,
+      ].slice(0, 80),
+    }));
+    notify(`Logged early warning: "${alert.title}".`);
+  };
+
+  const execUpdateAlertStatus = (alertId: string, status: WarningStatus) => {
+    setState((prev) => ({
+      ...prev,
+      alerts: prev.alerts.map((a) =>
+        a.id === alertId
+          ? { ...a, status, acknowledged: status !== 'Open' }
+          : a
+      ),
+    }));
+    notify(`Warning status updated to ${status}.`);
+  };
+
+  const execSaveReportVersion = (version: Omit<ReportVersionRecord, 'id'>) => {
+    const record: ReportVersionRecord = { ...version, id: makeId('repv') };
+    setState((prev) => ({
+      ...prev,
+      reportVersions: [record, ...(prev.reportVersions ?? [])].slice(0, 30),
+      auditLog: [
+        {
+          id: makeId('aud'),
+          timestamp: nowUtcLabel(),
+          actorId: CURRENT_AGENT_ID,
+          action: 'Saved report version',
+          target: `${version.title} (v${version.versionNumber})`,
+          detail: `Status: ${version.status}`,
+        },
+        ...prev.auditLog,
+      ].slice(0, 80),
+    }));
+  };
+
+  const execUpdateReportVersionStatus = (id: string, status: ReportReviewStatus, note?: string) => {
+    setState((prev) => ({
+      ...prev,
+      reportVersions: (prev.reportVersions ?? []).map((v) =>
+        v.id === id
+          ? {
+              ...v,
+              status,
+              reviewedBy: status === 'Approved' ? OWNER_DISPLAY_NAME : v.reviewedBy,
+              reviewNote: note ?? v.reviewNote,
+            }
+          : v
+      ),
+    }));
+    notify(`Report version marked ${status}.`);
+  };
+
+  const execDeleteReportVersion = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      reportVersions: (prev.reportVersions ?? []).filter((v) => v.id !== id),
+    }));
+    notify('Report version removed.');
+  };
+
+  const execAddObservation = (obs: Omit<HistoricalObservation, 'id'>) => {
+    const record: HistoricalObservation = { ...obs, id: makeId('obs') };
+    setState((prev) => ({
+      ...prev,
+      historicalObservations: [record, ...(prev.historicalObservations ?? [])].slice(0, 40),
+    }));
+    notify(`Saved historical observation "${obs.title}".`);
+  };
+
+  const execDeleteObservation = (obsId: string) => {
+    setState((prev) => ({
+      ...prev,
+      historicalObservations: (prev.historicalObservations ?? []).filter((o) => o.id !== obsId),
+    }));
+    notify('Historical observation removed.');
+  };
+
+  const execSaveDirectorateRun = (run: Omit<DirectorateRunRecord, 'id'>) => {
+    const record: DirectorateRunRecord = { ...run, id: makeId('dir') };
+    setState((prev) => ({
+      ...prev,
+      directorateRuns: [record, ...(prev.directorateRuns ?? [])].slice(0, 24),
+    }));
+  };
+
+  const execDeleteDirectorateRun = (runId: string) => {
+    setState((prev) => ({
+      ...prev,
+      directorateRuns: (prev.directorateRuns ?? []).filter((r) => r.id !== runId),
+    }));
+    notify('Directorate run removed.');
+  };
+
+  const execToggleTask = (taskId: string) => {
     setState((prev) => ({
       ...prev,
       calendarTasks: prev.calendarTasks.map((t) =>
@@ -618,7 +826,7 @@ export default function App() {
     }));
   };
 
-  const handleAddTask = (title: string, dueDate: string) => {
+  const execAddTask = (title: string, dueDate: string) => {
     setState((prev) => ({
       ...prev,
       calendarTasks: [
@@ -634,7 +842,7 @@ export default function App() {
     }));
   };
 
-  const handleDeleteTask = (taskId: string) => {
+  const execDeleteTask = (taskId: string) => {
     setState((prev) => ({
       ...prev,
       calendarTasks: prev.calendarTasks.filter((t) => t.id !== taskId),
@@ -642,50 +850,49 @@ export default function App() {
     notify('Task deleted.');
   };
 
-  // Analysis Lab handlers
-  const handleUpdateSwot = (countryId: string, board: SwotBoard) => {
+  const execUpdateSwot = (countryId: string, board: SwotBoard) => {
     setState((prev) => ({
       ...prev,
       swotByCountry: { ...prev.swotByCountry, [countryId]: board },
     }));
   };
 
-  const handleUpdatePestle = (countryId: string, board: PestleBoard) => {
+  const execUpdatePestle = (countryId: string, board: PestleBoard) => {
     setState((prev) => ({
       ...prev,
       pestleByCountry: { ...prev.pestleByCountry, [countryId]: board },
     }));
   };
 
-  const handleAddRisk = (item: Omit<RiskDependencyItem, 'id'>) => {
+  const execAddRisk = (item: Omit<RiskDependencyItem, 'id'>) => {
     setState((prev) => ({
       ...prev,
       riskDependencies: [{ ...item, id: makeId('rk') }, ...prev.riskDependencies],
     }));
   };
 
-  const handleDeleteRisk = (id: string) => {
+  const execDeleteRisk = (id: string) => {
     setState((prev) => ({
       ...prev,
       riskDependencies: prev.riskDependencies.filter((r) => r.id !== id),
     }));
   };
 
-  const handleAddScenario = (item: Omit<ScenarioModel, 'id'>) => {
+  const execAddScenario = (item: Omit<ScenarioModel, 'id'>) => {
     setState((prev) => ({
       ...prev,
       scenarios: [{ ...item, id: makeId('scn') }, ...prev.scenarios],
     }));
   };
 
-  const handleDeleteScenario = (id: string) => {
+  const execDeleteScenario = (id: string) => {
     setState((prev) => ({
       ...prev,
       scenarios: prev.scenarios.filter((s) => s.id !== id),
     }));
   };
 
-  const handleUpdateCriterionWeight = (id: string, weight: number) => {
+  const execUpdateCriterionWeight = (id: string, weight: number) => {
     setState((prev) => ({
       ...prev,
       frameworkCriteria: prev.frameworkCriteria.map((c) =>
@@ -694,7 +901,7 @@ export default function App() {
     }));
   };
 
-  const handleUpdateFrameworkScore = (
+  const execUpdateFrameworkScore = (
     countryId: string,
     criterionId: string,
     score: number
@@ -715,7 +922,7 @@ export default function App() {
     });
   };
 
-  const handleAddCriterion = (label: string, weight: number) => {
+  const execAddCriterion = (label: string, weight: number) => {
     setState((prev) => ({
       ...prev,
       frameworkCriteria: [
@@ -725,7 +932,7 @@ export default function App() {
     }));
   };
 
-  const handleDeleteCriterion = (criterionId: string) => {
+  const execDeleteCriterion = (criterionId: string) => {
     setState((prev) => ({
       ...prev,
       frameworkCriteria: prev.frameworkCriteria.filter((c) => c.id !== criterionId),
@@ -738,8 +945,7 @@ export default function App() {
     notify('Removed scoring criterion.');
   };
 
-  // Map handlers
-  const handleAddPin = (pin: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>) => {
+  const execAddPin = (pin: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>) => {
     setState((prev) => ({
       ...prev,
       auditLog: prependAudit(prev, 'Added Pin', pin.title, `${pin.category} (${pin.lat.toFixed(3)}, ${pin.lng.toFixed(3)})`),
@@ -755,28 +961,28 @@ export default function App() {
     }));
   };
 
-  const handleDeletePin = (pinId: string) => {
+  const execDeletePin = (pinId: string) => {
     setState((prev) => ({
       ...prev,
       pins: prev.pins.filter((p) => p.id !== pinId),
     }));
   };
 
-  const handleAddOverlay = (overlay: Omit<MapOverlay, 'id'>) => {
+  const execAddOverlay = (overlay: Omit<MapOverlay, 'id'>) => {
     setState((prev) => ({
       ...prev,
       overlays: [{ ...overlay, id: makeId('ov') }, ...prev.overlays],
     }));
   };
 
-  const handleDeleteOverlay = (overlayId: string) => {
+  const execDeleteOverlay = (overlayId: string) => {
     setState((prev) => ({
       ...prev,
       overlays: prev.overlays.filter((o) => o.id !== overlayId),
     }));
   };
 
-  const handleAddSource = (src: Omit<HumintSource, 'id' | 'handlerId'>) => {
+  const execAddSource = (src: Omit<HumintSource, 'id' | 'handlerId'>) => {
     setState((prev) => ({
       ...prev,
       auditLog: prependAudit(prev, 'Logged HUMINT', src.codename, `Admiralty ${src.reliability}${src.credibility}`),
@@ -787,21 +993,21 @@ export default function App() {
     }));
   };
 
-  const handleDeleteSource = (id: string) => {
+  const execDeleteSource = (id: string) => {
     setState((prev) => ({
       ...prev,
       humintSources: prev.humintSources.filter((s) => s.id !== id),
     }));
   };
 
-  const handleAddEntity = (entity: Omit<IntelEntity, 'id'>) => {
+  const execAddEntity = (entity: Omit<IntelEntity, 'id'>) => {
     setState((prev) => ({
       ...prev,
       entities: [...prev.entities, { ...entity, id: makeId('ent') }],
     }));
   };
 
-  const handleDeleteEntity = (id: string) => {
+  const execDeleteEntity = (id: string) => {
     setState((prev) => ({
       ...prev,
       entities: prev.entities.filter((e) => e.id !== id),
@@ -809,21 +1015,21 @@ export default function App() {
     }));
   };
 
-  const handleAddLink = (link: Omit<EntityLink, 'id'>) => {
+  const execAddLink = (link: Omit<EntityLink, 'id'>) => {
     setState((prev) => ({
       ...prev,
       links: [...prev.links, { ...link, id: makeId('lnk') }],
     }));
   };
 
-  const handleDeleteLink = (id: string) => {
+  const execDeleteLink = (id: string) => {
     setState((prev) => ({
       ...prev,
       links: prev.links.filter((l) => l.id !== id),
     }));
   };
 
-  const handleSaveDispatch = (dispatch: Omit<NewsDispatch, 'id' | 'savedById'>) => {
+  const execSaveDispatch = (dispatch: Omit<NewsDispatch, 'id' | 'savedById'>) => {
     setState((prev) => ({
       ...prev,
       newsDispatches: [
@@ -833,11 +1039,807 @@ export default function App() {
     }));
   };
 
-  const handleDeleteDispatch = (id: string) => {
+  const execDeleteDispatch = (id: string) => {
     setState((prev) => ({
       ...prev,
       newsDispatches: prev.newsDispatches.filter((d) => d.id !== id),
     }));
+  };
+
+  // --- Owner-gated public handlers ---
+  const handleCreateCase = (
+    title: string,
+    region: string,
+    priority: CasePriority,
+    summary: string
+  ) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Case',
+        targetLabel: title,
+        summary: `Create ${priority}-priority case "${title}" in ${region}.`,
+        operation: 'createCase',
+        payload: { title, region, priority, summary },
+      },
+      () => execCreateCase(title, region, priority, summary)
+    );
+  };
+
+  const handleUpdateCaseStatus = (caseId: string, status: CaseStatus) => {
+    const target = state.cases.find((c) => c.id === caseId);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'Case Status',
+        targetLabel: target?.code || caseId,
+        summary: `Change status of ${target?.title || caseId} to ${status}.`,
+        operation: 'updateCaseStatus',
+        payload: { caseId, status },
+      },
+      () => execUpdateCaseStatus(caseId, status)
+    );
+  };
+
+  const handleAddCaseNote = (
+    caseId: string,
+    category: CaseNote['category'],
+    text: string
+  ) => {
+    const target = state.cases.find((c) => c.id === caseId);
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Case Note',
+        targetLabel: target?.code || caseId,
+        summary: `Add ${category}: ${text.slice(0, 120)}`,
+        operation: 'addCaseNote',
+        payload: { caseId, category, text },
+      },
+      () => execAddCaseNote(caseId, category, text)
+    );
+  };
+
+  const handleDeleteCaseNote = (caseId: string, noteId: string) => {
+    const target = state.cases.find((c) => c.id === caseId);
+    const note = target?.notes.find((n) => n.id === noteId);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Case Note',
+        targetLabel: target?.code || caseId,
+        summary: `Delete ${note?.category || 'note'}: ${(note?.text || '').slice(0, 120)}`,
+        operation: 'deleteCaseNote',
+        payload: { caseId, noteId },
+      },
+      () => execDeleteCaseNote(caseId, noteId)
+    );
+  };
+
+  const handleDeleteCase = (caseId: string) => {
+    const target = state.cases.find((c) => c.id === caseId);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Case',
+        targetLabel: target ? `${target.code} ${target.title}` : caseId,
+        summary: `Delete investigation case ${target?.title || caseId}.`,
+        operation: 'deleteCase',
+        payload: { caseId },
+      },
+      () => execDeleteCase(caseId)
+    );
+  };
+
+  const handleAddCountry = (data: {
+    name: string;
+    isoCode: string;
+    region: string;
+    capital: string;
+    lat: number;
+    lng: number;
+    overview: string;
+  }) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Country Profile',
+        targetLabel: `${data.name} (${data.isoCode})`,
+        summary: `Add country profile for ${data.name} in ${data.region}.`,
+        operation: 'addCountry',
+        payload: { data },
+      },
+      () => execAddCountry(data)
+    );
+  };
+
+  const handleUpdateCountry = (id: string, patch: Partial<CountryProfile>) => {
+    const target = state.countries.find((c) => c.id === id);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'Country Profile',
+        targetLabel: target?.name || id,
+        summary: `Update ${Object.keys(patch).join(', ')} on ${target?.name || id}.`,
+        operation: 'updateCountry',
+        payload: { id, patch },
+      },
+      () => execUpdateCountry(id, patch)
+    );
+  };
+
+  const handleDeleteCountry = (countryId: string) => {
+    const target = state.countries.find((c) => c.id === countryId);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Country Profile',
+        targetLabel: target?.name || countryId,
+        summary: `Delete country profile for ${target?.name || countryId} and linked scores/risks.`,
+        operation: 'deleteCountry',
+        payload: { countryId },
+      },
+      () => execDeleteCountry(countryId)
+    );
+  };
+
+  const handleUpdateParameter = (
+    countryId: string,
+    key: CountryParameterKey,
+    patch: { notes?: string; evidenceClass?: EvidenceClass; sources?: string }
+  ) => {
+    const target = state.countries.find((c) => c.id === countryId);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'Country Parameter',
+        targetLabel: `${target?.name || countryId} · ${key}`,
+        summary: `Update parameter "${key}" for ${target?.name || countryId}.`,
+        operation: 'updateParameter',
+        payload: { countryId, key, patch },
+      },
+      () => execUpdateParameter(countryId, key, patch)
+    );
+  };
+
+  const handleAddIndicator = (countryId: string, ind: Omit<StatisticalIndicator, 'id'>) => {
+    const target = state.countries.find((c) => c.id === countryId);
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Country Indicator',
+        targetLabel: `${target?.name || countryId} · ${ind.label}`,
+        summary: `Add indicator ${ind.label} = ${ind.value} (${ind.year}).`,
+        operation: 'addIndicator',
+        payload: { countryId, ind },
+      },
+      () => execAddIndicator(countryId, ind)
+    );
+  };
+
+  const handleMergeLiveIndicators = (
+    countryId: string,
+    inds: Array<Omit<StatisticalIndicator, 'id'>>
+  ) => {
+    const target = state.countries.find((c) => c.id === countryId);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'Live Indicators',
+        targetLabel: target?.name || countryId,
+        summary: `Merge ${inds.length} World Bank indicators into ${target?.name || countryId}.`,
+        operation: 'mergeLiveIndicators',
+        payload: { countryId, inds },
+      },
+      () => execMergeLiveIndicators(countryId, inds)
+    );
+  };
+
+  const handleDeleteIndicator = (countryId: string, indId: string) => {
+    const target = state.countries.find((c) => c.id === countryId);
+    const ind = target?.indicators.find((i) => i.id === indId);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Country Indicator',
+        targetLabel: `${target?.name || countryId} · ${ind?.label || indId}`,
+        summary: `Delete indicator "${ind?.label || indId}" from ${target?.name || countryId}.`,
+        operation: 'deleteIndicator',
+        payload: { countryId, indId },
+      },
+      () => execDeleteIndicator(countryId, indId)
+    );
+  };
+
+  const handleAddResearchItem = (
+    item: Omit<ResearchItem, 'id' | 'createdAt' | 'updatedAt'>
+  ) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Research Item',
+        targetLabel: item.title,
+        summary: `Add ${item.itemType} (${item.evidenceClass}): ${item.title}.`,
+        operation: 'addResearchItem',
+        payload: { item },
+      },
+      () => execAddResearchItem(item)
+    );
+  };
+
+  const handleDeleteResearchItem = (id: string) => {
+    const target = state.researchItems.find((r) => r.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Research Item',
+        targetLabel: target?.title || id,
+        summary: `Delete research item "${target?.title || id}".`,
+        operation: 'deleteResearchItem',
+        payload: { id },
+      },
+      () => execDeleteResearchItem(id)
+    );
+  };
+
+  const handleAddTimelineEvent = (ev: Omit<TimelineEvent, 'id'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Timeline Event',
+        targetLabel: ev.title,
+        summary: `Add ${ev.category} event on ${ev.date}: ${ev.title}.`,
+        operation: 'addTimelineEvent',
+        payload: { ev },
+      },
+      () => execAddTimelineEvent(ev)
+    );
+  };
+
+  const handleDeleteTimelineEvent = (id: string) => {
+    const target = state.timelineEvents.find((t) => t.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Timeline Event',
+        targetLabel: target?.title || id,
+        summary: `Delete timeline event "${target?.title || id}".`,
+        operation: 'deleteTimelineEvent',
+        payload: { id },
+      },
+      () => execDeleteTimelineEvent(id)
+    );
+  };
+
+  const handleAckAlert = (alertId: string) => {
+    const target = state.alerts.find((a) => a.id === alertId);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'Alert',
+        targetLabel: target?.title || alertId,
+        summary: `${target?.acknowledged ? 'Reopen' : 'Acknowledge'} alert "${target?.title || alertId}".`,
+        operation: 'ackAlert',
+        payload: { alertId },
+      },
+      () => execAckAlert(alertId)
+    );
+  };
+
+  const handleDeleteAlert = (alertId: string) => {
+    const target = state.alerts.find((a) => a.id === alertId);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Alert',
+        targetLabel: target?.title || alertId,
+        summary: `Delete alert "${target?.title || alertId}".`,
+        operation: 'deleteAlert',
+        payload: { alertId },
+      },
+      () => execDeleteAlert(alertId)
+    );
+  };
+
+  const handleAddAlert = (alert: Omit<IndicatorAlert, 'id'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Early Warning Alert',
+        targetLabel: alert.title,
+        summary: `Add ${alert.severity} warning "${alert.title}" (${alert.category || alert.indicator}).`,
+        operation: 'addAlert',
+        payload: { alert },
+      },
+      () => execAddAlert(alert)
+    );
+  };
+
+  const handleUpdateAlertStatus = (alertId: string, status: WarningStatus) => {
+    const target = state.alerts.find((a) => a.id === alertId);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'Early Warning Alert',
+        targetLabel: target?.title || alertId,
+        summary: `Update warning "${target?.title || alertId}" status to ${status}.`,
+        operation: 'updateAlertStatus',
+        payload: { alertId, status },
+      },
+      () => execUpdateAlertStatus(alertId, status)
+    );
+  };
+
+  const handleSaveReportVersion = (version: Omit<ReportVersionRecord, 'id'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Report Version',
+        targetLabel: `${version.title} v${version.versionNumber}`,
+        summary: `Save report snapshot "${version.title}" v${version.versionNumber} (${version.status}).`,
+        operation: 'saveReportVersion',
+        payload: { version },
+      },
+      () => execSaveReportVersion(version)
+    );
+  };
+
+  const handleUpdateReportVersionStatus = (id: string, status: ReportReviewStatus, note?: string) => {
+    const target = (state.reportVersions ?? []).find((v) => v.id === id);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'Report Version',
+        targetLabel: target ? `${target.title} v${target.versionNumber}` : id,
+        summary: `Update report version status to ${status}.`,
+        operation: 'updateReportVersionStatus',
+        payload: { id, status, note },
+      },
+      () => execUpdateReportVersionStatus(id, status, note)
+    );
+  };
+
+  const handleDeleteReportVersion = (id: string) => {
+    const target = (state.reportVersions ?? []).find((v) => v.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Report Version',
+        targetLabel: target ? `${target.title} v${target.versionNumber}` : id,
+        summary: `Delete report version snapshot.`,
+        operation: 'deleteReportVersion',
+        payload: { id },
+      },
+      () => execDeleteReportVersion(id)
+    );
+  };
+
+  const handleAddObservation = (obs: Omit<HistoricalObservation, 'id'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Historical Observation',
+        targetLabel: obs.title,
+        summary: `Log historical imagery comparison "${obs.title}".`,
+        operation: 'addObservation',
+        payload: { obs },
+      },
+      () => execAddObservation(obs)
+    );
+  };
+
+  const handleDeleteObservation = (obsId: string) => {
+    const target = (state.historicalObservations ?? []).find((o) => o.id === obsId);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Historical Observation',
+        targetLabel: target?.title || obsId,
+        summary: `Delete historical observation "${target?.title || obsId}".`,
+        operation: 'deleteObservation',
+        payload: { obsId },
+      },
+      () => execDeleteObservation(obsId)
+    );
+  };
+
+  const handleSaveDirectorateRun = (run: Omit<DirectorateRunRecord, 'id'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'AI Directorate Run',
+        targetLabel: run.roleLabel,
+        summary: `Save ${run.roleLabel} analysis run.`,
+        operation: 'saveDirectorateRun',
+        payload: { run },
+      },
+      () => execSaveDirectorateRun(run)
+    );
+  };
+
+  const handleDeleteDirectorateRun = (runId: string) => {
+    const target = (state.directorateRuns ?? []).find((r) => r.id === runId);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'AI Directorate Run',
+        targetLabel: target?.roleLabel || runId,
+        summary: `Delete AI Directorate run.`,
+        operation: 'deleteDirectorateRun',
+        payload: { runId },
+      },
+      () => execDeleteDirectorateRun(runId)
+    );
+  };
+
+  const handleToggleTask = (taskId: string) => {
+    const target = state.calendarTasks.find((t) => t.id === taskId);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'Calendar Task',
+        targetLabel: target?.title || taskId,
+        summary: `Mark task "${target?.title || taskId}" as ${target?.completed ? 'open' : 'completed'}.`,
+        operation: 'toggleTask',
+        payload: { taskId },
+      },
+      () => execToggleTask(taskId)
+    );
+  };
+
+  const handleAddTask = (title: string, dueDate: string) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Calendar Task',
+        targetLabel: title,
+        summary: `Add task "${title}" due ${dueDate}.`,
+        operation: 'addTask',
+        payload: { title, dueDate },
+      },
+      () => execAddTask(title, dueDate)
+    );
+  };
+
+  const handleDeleteTask = (taskId: string) => {
+    const target = state.calendarTasks.find((t) => t.id === taskId);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Calendar Task',
+        targetLabel: target?.title || taskId,
+        summary: `Delete task "${target?.title || taskId}".`,
+        operation: 'deleteTask',
+        payload: { taskId },
+      },
+      () => execDeleteTask(taskId)
+    );
+  };
+
+  const handleUpdateSwot = (countryId: string, board: SwotBoard) => {
+    const target = state.countries.find((c) => c.id === countryId);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'SWOT Board',
+        targetLabel: target?.name || countryId,
+        summary: `Update SWOT board for ${target?.name || countryId}.`,
+        operation: 'updateSwot',
+        payload: { countryId, board },
+      },
+      () => execUpdateSwot(countryId, board)
+    );
+  };
+
+  const handleUpdatePestle = (countryId: string, board: PestleBoard) => {
+    const target = state.countries.find((c) => c.id === countryId);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'PESTLE Board',
+        targetLabel: target?.name || countryId,
+        summary: `Update PESTLE board for ${target?.name || countryId}.`,
+        operation: 'updatePestle',
+        payload: { countryId, board },
+      },
+      () => execUpdatePestle(countryId, board)
+    );
+  };
+
+  const handleAddRisk = (item: Omit<RiskDependencyItem, 'id'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Risk Item',
+        targetLabel: item.subject,
+        summary: `Add ${item.domain} risk "${item.subject}" (${item.exposure} exposure).`,
+        operation: 'addRisk',
+        payload: { item },
+      },
+      () => execAddRisk(item)
+    );
+  };
+
+  const handleDeleteRisk = (id: string) => {
+    const target = state.riskDependencies.find((r) => r.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Risk Item',
+        targetLabel: target?.subject || id,
+        summary: `Delete risk "${target?.subject || id}".`,
+        operation: 'deleteRisk',
+        payload: { id },
+      },
+      () => execDeleteRisk(id)
+    );
+  };
+
+  const handleAddScenario = (item: Omit<ScenarioModel, 'id'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Scenario Model',
+        targetLabel: item.title,
+        summary: `Add scenario "${item.title}" (${item.horizon}).`,
+        operation: 'addScenario',
+        payload: { item },
+      },
+      () => execAddScenario(item)
+    );
+  };
+
+  const handleDeleteScenario = (id: string) => {
+    const target = state.scenarios.find((s) => s.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Scenario Model',
+        targetLabel: target?.title || id,
+        summary: `Delete scenario "${target?.title || id}".`,
+        operation: 'deleteScenario',
+        payload: { id },
+      },
+      () => execDeleteScenario(id)
+    );
+  };
+
+  const handleUpdateCriterionWeight = (id: string, weight: number) => {
+    const target = state.frameworkCriteria.find((c) => c.id === id);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'Scoring Criterion',
+        targetLabel: target?.label || id,
+        summary: `Change weight of "${target?.label || id}" to ${weight}.`,
+        operation: 'updateCriterionWeight',
+        payload: { id, weight },
+      },
+      () => execUpdateCriterionWeight(id, weight)
+    );
+  };
+
+  const handleUpdateFrameworkScore = (
+    countryId: string,
+    criterionId: string,
+    score: number
+  ) => {
+    const country = state.countries.find((c) => c.id === countryId);
+    const crit = state.frameworkCriteria.find((c) => c.id === criterionId);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'Framework Score',
+        targetLabel: `${country?.name || countryId} · ${crit?.label || criterionId}`,
+        summary: `Set ${country?.name || countryId} score for "${crit?.label || criterionId}" to ${score}.`,
+        operation: 'updateFrameworkScore',
+        payload: { countryId, criterionId, score },
+      },
+      () => execUpdateFrameworkScore(countryId, criterionId, score)
+    );
+  };
+
+  const handleAddCriterion = (label: string, weight: number) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Scoring Criterion',
+        targetLabel: label,
+        summary: `Add scoring criterion "${label}" with weight ${weight}.`,
+        operation: 'addCriterion',
+        payload: { label, weight },
+      },
+      () => execAddCriterion(label, weight)
+    );
+  };
+
+  const handleDeleteCriterion = (criterionId: string) => {
+    const target = state.frameworkCriteria.find((c) => c.id === criterionId);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Scoring Criterion',
+        targetLabel: target?.label || criterionId,
+        summary: `Delete scoring criterion "${target?.label || criterionId}".`,
+        operation: 'deleteCriterion',
+        payload: { criterionId },
+      },
+      () => execDeleteCriterion(criterionId)
+    );
+  };
+
+  const handleAddPin = (pin: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Map Pin',
+        targetLabel: pin.title,
+        summary: `Add ${pin.category} pin "${pin.title}" (${pin.lat.toFixed(3)}, ${pin.lng.toFixed(3)}).`,
+        operation: 'addPin',
+        payload: { pin },
+      },
+      () => execAddPin(pin)
+    );
+  };
+
+  const handleDeletePin = (pinId: string) => {
+    const target = state.pins.find((p) => p.id === pinId);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Map Pin',
+        targetLabel: target?.title || pinId,
+        summary: `Delete map pin "${target?.title || pinId}".`,
+        operation: 'deletePin',
+        payload: { pinId },
+      },
+      () => execDeletePin(pinId)
+    );
+  };
+
+  const handleAddOverlay = (overlay: Omit<MapOverlay, 'id'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Map Overlay',
+        targetLabel: overlay.title,
+        summary: `Add ${overlay.type} overlay "${overlay.title}".`,
+        operation: 'addOverlay',
+        payload: { overlay },
+      },
+      () => execAddOverlay(overlay)
+    );
+  };
+
+  const handleDeleteOverlay = (overlayId: string) => {
+    const target = state.overlays.find((o) => o.id === overlayId);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Map Overlay',
+        targetLabel: target?.title || overlayId,
+        summary: `Delete map overlay "${target?.title || overlayId}".`,
+        operation: 'deleteOverlay',
+        payload: { overlayId },
+      },
+      () => execDeleteOverlay(overlayId)
+    );
+  };
+
+  const handleAddSource = (src: Omit<HumintSource, 'id' | 'handlerId'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'HUMINT Source',
+        targetLabel: src.codename,
+        summary: `Add source ${src.codename} (${src.reliability}${src.credibility}).`,
+        operation: 'addSource',
+        payload: { src },
+      },
+      () => execAddSource(src)
+    );
+  };
+
+  const handleDeleteSource = (id: string) => {
+    const target = state.humintSources.find((s) => s.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'HUMINT Source',
+        targetLabel: target?.codename || id,
+        summary: `Delete HUMINT source "${target?.codename || id}".`,
+        operation: 'deleteSource',
+        payload: { id },
+      },
+      () => execDeleteSource(id)
+    );
+  };
+
+  const handleAddEntity = (entity: Omit<IntelEntity, 'id'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Graph Entity',
+        targetLabel: entity.name,
+        summary: `Add ${entity.type} entity "${entity.name}".`,
+        operation: 'addEntity',
+        payload: { entity },
+      },
+      () => execAddEntity(entity)
+    );
+  };
+
+  const handleDeleteEntity = (id: string) => {
+    const target = state.entities.find((e) => e.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Graph Entity',
+        targetLabel: target?.name || id,
+        summary: `Delete entity "${target?.name || id}" and linked edges.`,
+        operation: 'deleteEntity',
+        payload: { id },
+      },
+      () => execDeleteEntity(id)
+    );
+  };
+
+  const handleAddLink = (link: Omit<EntityLink, 'id'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Graph Link',
+        targetLabel: link.relationship,
+        summary: `Add relationship link "${link.relationship}".`,
+        operation: 'addLink',
+        payload: { link },
+      },
+      () => execAddLink(link)
+    );
+  };
+
+  const handleDeleteLink = (id: string) => {
+    const target = state.links.find((l) => l.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Graph Link',
+        targetLabel: target?.relationship || id,
+        summary: `Delete relationship link "${target?.relationship || id}".`,
+        operation: 'deleteLink',
+        payload: { id },
+      },
+      () => execDeleteLink(id)
+    );
+  };
+
+  const handleSaveDispatch = (dispatch: Omit<NewsDispatch, 'id' | 'savedById'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'News Dispatch',
+        targetLabel: dispatch.query,
+        summary: `Save news dispatch "${dispatch.query}" (${dispatch.region}).`,
+        operation: 'saveDispatch',
+        payload: { dispatch },
+      },
+      () => execSaveDispatch(dispatch)
+    );
+  };
+
+  const handleDeleteDispatch = (id: string) => {
+    const target = state.newsDispatches.find((d) => d.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'News Dispatch',
+        targetLabel: target?.query || id,
+        summary: `Delete saved dispatch "${target?.query || id}".`,
+        operation: 'deleteDispatch',
+        payload: { id },
+      },
+      () => execDeleteDispatch(id)
+    );
   };
 
   const handleToggleGuideStep = (stepId: string) => {
@@ -862,6 +1864,12 @@ export default function App() {
   };
 
   const handleImportBackup = (rawJson: string) => {
+    if (!isOwnerUser(user)) {
+      notify(
+        `Only ${OWNER_DISPLAY_NAME} (${OWNER_EMAIL}) can restore full workspace backups.`
+      );
+      return;
+    }
     try {
       const parsed = JSON.parse(rawJson) as Partial<WorkspaceState>;
       if (!parsed || !Array.isArray(parsed.cases) || !Array.isArray(parsed.countries)) {
@@ -880,9 +1888,313 @@ export default function App() {
   };
 
   const handleResetWorkspace = () => {
-    const fresh = resetWorkspaceState();
-    setState(fresh);
-    notify('Workspace reset to default sample dossiers and cases.');
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Workspace',
+        targetLabel: 'Reset to Defaults',
+        summary: 'Reset the entire workspace back to default sample dossiers and cases.',
+        operation: 'resetWorkspace',
+        payload: {},
+      },
+      () => {
+        const fresh = resetWorkspaceState();
+        setState(fresh);
+        notify('Workspace reset to default sample dossiers and cases.');
+      }
+    );
+  };
+
+  // --- Owner approval execution ---
+  const applyApprovedOperation = (req: ChangeRequestRecord) => {
+    const p = parseRequestPayload(req.payloadJson);
+    switch (req.operation) {
+      case 'createCase':
+        execCreateCase(
+          String(p.title ?? 'Untitled Case'),
+          String(p.region ?? 'Global'),
+          (p.priority as CasePriority) ?? 'Routine',
+          String(p.summary ?? '')
+        );
+        break;
+      case 'updateCaseStatus':
+        execUpdateCaseStatus(String(p.caseId ?? ''), (p.status as CaseStatus) ?? 'Active');
+        break;
+      case 'addCaseNote':
+        execAddCaseNote(
+          String(p.caseId ?? ''),
+          (p.category as CaseNote['category']) ?? 'Field Note',
+          String(p.text ?? '')
+        );
+        break;
+      case 'deleteCaseNote':
+        execDeleteCaseNote(String(p.caseId ?? ''), String(p.noteId ?? ''));
+        break;
+      case 'deleteCase':
+        execDeleteCase(String(p.caseId ?? ''));
+        break;
+      case 'addCountry':
+        if (p.data && typeof p.data === 'object') {
+          execAddCountry(
+            p.data as {
+              name: string;
+              isoCode: string;
+              region: string;
+              capital: string;
+              lat: number;
+              lng: number;
+              overview: string;
+            }
+          );
+        }
+        break;
+      case 'updateCountry':
+        if (p.patch && typeof p.patch === 'object') {
+          execUpdateCountry(String(p.id ?? ''), p.patch as Partial<CountryProfile>);
+        }
+        break;
+      case 'deleteCountry':
+        execDeleteCountry(String(p.countryId ?? ''));
+        break;
+      case 'updateParameter':
+        if (p.patch && typeof p.patch === 'object') {
+          execUpdateParameter(
+            String(p.countryId ?? ''),
+            p.key as CountryParameterKey,
+            p.patch as { notes?: string; evidenceClass?: EvidenceClass; sources?: string }
+          );
+        }
+        break;
+      case 'addIndicator':
+        if (p.ind && typeof p.ind === 'object') {
+          execAddIndicator(String(p.countryId ?? ''), p.ind as Omit<StatisticalIndicator, 'id'>);
+        }
+        break;
+      case 'mergeLiveIndicators':
+        if (Array.isArray(p.inds)) {
+          execMergeLiveIndicators(
+            String(p.countryId ?? ''),
+            p.inds as Array<Omit<StatisticalIndicator, 'id'>>
+          );
+        }
+        break;
+      case 'deleteIndicator':
+        execDeleteIndicator(String(p.countryId ?? ''), String(p.indId ?? ''));
+        break;
+      case 'addResearchItem':
+        if (p.item && typeof p.item === 'object') {
+          execAddResearchItem(p.item as Omit<ResearchItem, 'id' | 'createdAt' | 'updatedAt'>);
+        }
+        break;
+      case 'deleteResearchItem':
+        execDeleteResearchItem(String(p.id ?? ''));
+        break;
+      case 'addTimelineEvent':
+        if (p.ev && typeof p.ev === 'object') {
+          execAddTimelineEvent(p.ev as Omit<TimelineEvent, 'id'>);
+        }
+        break;
+      case 'deleteTimelineEvent':
+        execDeleteTimelineEvent(String(p.id ?? ''));
+        break;
+      case 'ackAlert':
+        execAckAlert(String(p.alertId ?? ''));
+        break;
+      case 'deleteAlert':
+        execDeleteAlert(String(p.alertId ?? ''));
+        break;
+      case 'addAlert':
+        if (p.alert && typeof p.alert === 'object') {
+          execAddAlert(p.alert as Omit<IndicatorAlert, 'id'>);
+        }
+        break;
+      case 'updateAlertStatus':
+        execUpdateAlertStatus(String(p.alertId ?? ''), (String(p.status ?? 'Open') as WarningStatus));
+        break;
+      case 'saveReportVersion':
+        if (p.version && typeof p.version === 'object') {
+          execSaveReportVersion(p.version as Omit<ReportVersionRecord, 'id'>);
+        }
+        break;
+      case 'updateReportVersionStatus':
+        execUpdateReportVersionStatus(
+          String(p.id ?? ''),
+          String(p.status ?? 'Draft') as ReportReviewStatus,
+          typeof p.note === 'string' ? p.note : undefined
+        );
+        break;
+      case 'deleteReportVersion':
+        execDeleteReportVersion(String(p.id ?? ''));
+        break;
+      case 'addObservation':
+        if (p.obs && typeof p.obs === 'object') {
+          execAddObservation(p.obs as Omit<HistoricalObservation, 'id'>);
+        }
+        break;
+      case 'deleteObservation':
+        execDeleteObservation(String(p.obsId ?? ''));
+        break;
+      case 'saveDirectorateRun':
+        if (p.run && typeof p.run === 'object') {
+          execSaveDirectorateRun(p.run as Omit<DirectorateRunRecord, 'id'>);
+        }
+        break;
+      case 'deleteDirectorateRun':
+        execDeleteDirectorateRun(String(p.runId ?? ''));
+        break;
+      case 'toggleTask':
+        execToggleTask(String(p.taskId ?? ''));
+        break;
+      case 'addTask':
+        execAddTask(String(p.title ?? ''), String(p.dueDate ?? '2026-12-31'));
+        break;
+      case 'deleteTask':
+        execDeleteTask(String(p.taskId ?? ''));
+        break;
+      case 'updateSwot':
+        if (p.board && typeof p.board === 'object') {
+          execUpdateSwot(String(p.countryId ?? ''), p.board as SwotBoard);
+        }
+        break;
+      case 'updatePestle':
+        if (p.board && typeof p.board === 'object') {
+          execUpdatePestle(String(p.countryId ?? ''), p.board as PestleBoard);
+        }
+        break;
+      case 'addRisk':
+        if (p.item && typeof p.item === 'object') {
+          execAddRisk(p.item as Omit<RiskDependencyItem, 'id'>);
+        }
+        break;
+      case 'deleteRisk':
+        execDeleteRisk(String(p.id ?? ''));
+        break;
+      case 'addScenario':
+        if (p.item && typeof p.item === 'object') {
+          execAddScenario(p.item as Omit<ScenarioModel, 'id'>);
+        }
+        break;
+      case 'deleteScenario':
+        execDeleteScenario(String(p.id ?? ''));
+        break;
+      case 'updateCriterionWeight':
+        execUpdateCriterionWeight(String(p.id ?? ''), Number(p.weight) || 0);
+        break;
+      case 'updateFrameworkScore':
+        execUpdateFrameworkScore(
+          String(p.countryId ?? ''),
+          String(p.criterionId ?? ''),
+          Number(p.score) || 0
+        );
+        break;
+      case 'addCriterion':
+        execAddCriterion(String(p.label ?? ''), Number(p.weight) || 10);
+        break;
+      case 'deleteCriterion':
+        execDeleteCriterion(String(p.criterionId ?? ''));
+        break;
+      case 'addPin':
+        if (p.pin && typeof p.pin === 'object') {
+          execAddPin(p.pin as Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>);
+        }
+        break;
+      case 'deletePin':
+        execDeletePin(String(p.pinId ?? ''));
+        break;
+      case 'addOverlay':
+        if (p.overlay && typeof p.overlay === 'object') {
+          execAddOverlay(p.overlay as Omit<MapOverlay, 'id'>);
+        }
+        break;
+      case 'deleteOverlay':
+        execDeleteOverlay(String(p.overlayId ?? ''));
+        break;
+      case 'addSource':
+        if (p.src && typeof p.src === 'object') {
+          execAddSource(p.src as Omit<HumintSource, 'id' | 'handlerId'>);
+        }
+        break;
+      case 'deleteSource':
+        execDeleteSource(String(p.id ?? ''));
+        break;
+      case 'addEntity':
+        if (p.entity && typeof p.entity === 'object') {
+          execAddEntity(p.entity as Omit<IntelEntity, 'id'>);
+        }
+        break;
+      case 'deleteEntity':
+        execDeleteEntity(String(p.id ?? ''));
+        break;
+      case 'addLink':
+        if (p.link && typeof p.link === 'object') {
+          execAddLink(p.link as Omit<EntityLink, 'id'>);
+        }
+        break;
+      case 'deleteLink':
+        execDeleteLink(String(p.id ?? ''));
+        break;
+      case 'saveDispatch':
+        if (p.dispatch && typeof p.dispatch === 'object') {
+          execSaveDispatch(p.dispatch as Omit<NewsDispatch, 'id' | 'savedById'>);
+        }
+        break;
+      case 'deleteDispatch':
+        execDeleteDispatch(String(p.id ?? ''));
+        break;
+      case 'resetWorkspace':
+        setState(resetWorkspaceState());
+        break;
+      default:
+        break;
+    }
+  };
+
+  const handleApproveRequest = async (req: ChangeRequestRecord, note: string) => {
+    if (!user || !isOwnerUser(user)) return;
+    try {
+      await decideChangeRequest(user, req.id, 'approved', note);
+      applyApprovedOperation(req);
+      setState((prev) => ({
+        ...prev,
+        auditLog: prependAudit(
+          prev,
+          `Approved ${req.actionType.toUpperCase()}`,
+          req.targetLabel,
+          `Owner ${OWNER_EMAIL} approved request from ${req.requesterName} (${req.requesterEmail}).`
+        ),
+      }));
+      notify(`Approved and applied ${req.actionType.toUpperCase()} on ${req.targetLabel}.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to approve request.');
+    }
+  };
+
+  const handleRejectRequest = async (req: ChangeRequestRecord, note: string) => {
+    if (!user || !isOwnerUser(user)) return;
+    try {
+      await decideChangeRequest(user, req.id, 'rejected', note);
+      setState((prev) => ({
+        ...prev,
+        auditLog: prependAudit(
+          prev,
+          `Rejected ${req.actionType.toUpperCase()}`,
+          req.targetLabel,
+          `Owner ${OWNER_EMAIL} rejected request from ${req.requesterName} (${req.requesterEmail}).`
+        ),
+      }));
+      notify(`Rejected ${req.actionType.toUpperCase()} request from ${req.requesterName}.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to reject request.');
+    }
+  };
+
+  const handleDeleteApprovalRequest = async (req: ChangeRequestRecord) => {
+    try {
+      await deleteChangeRequest(req.id);
+      notify('Removed approval request.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to remove request.');
+    }
   };
 
   return (
@@ -913,6 +2225,10 @@ export default function App() {
           activeCaseCount={state.cases.filter((c) => c.status !== 'Archived').length}
           countryCount={state.countries.length}
           pinCount={state.pins.length}
+          pendingApprovalCount={pendingApprovalCount}
+          activeWarningCount={state.alerts.filter((a) => a.status !== 'Resolved' && (a.severity === 'High' || a.status === 'Escalated')).length}
+          isOwner={isOwner}
+          ownerEmail={OWNER_EMAIL}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
         />
@@ -1012,6 +2328,69 @@ export default function App() {
             onGoToSection={(sec) => handleNavigate(sec)}
           />
 
+          {isOwner && pendingApprovalCount > 0 && activeSection !== 'approvals' && (
+            <div className="no-print bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="h-4 w-4 text-amber-700 shrink-0" />
+                <span className="truncate">
+                  <strong>{pendingApprovalCount}</strong> permission{' '}
+                  {pendingApprovalCount === 1 ? 'request' : 'requests'} waiting for your approval (
+                  {OWNER_DISPLAY_NAME}).
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleNavigate('approvals')}
+                className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap shrink-0"
+              >
+                Review Requests
+              </button>
+            </div>
+          )}
+
+          {!isOwner && submittedBanner && (
+            <div className="no-print bg-teal-50 border-b border-teal-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0A3642] shrink-0">
+              <span className="min-w-0">
+                Sent <strong>{submittedBanner.actionType.toUpperCase()}</strong> request for{' '}
+                <strong>{submittedBanner.entityType}</strong> ({submittedBanner.targetLabel}) to{' '}
+                <span className="font-mono">{OWNER_EMAIL}</span>.
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {user && (
+                  <a
+                    href={buildOwnerMailtoUrl({
+                      requesterName: user.displayName || user.email || 'Collaborator',
+                      requesterEmail: user.email || '',
+                      actionType: submittedBanner.actionType,
+                      entityType: submittedBanner.entityType,
+                      targetLabel: submittedBanner.targetLabel,
+                      summary: submittedBanner.summary,
+                    })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#0F4C5C]/30 bg-white hover:bg-[#0F4C5C]/5 text-[#0F4C5C] font-medium"
+                  >
+                    <Mail className="h-3 w-3" />
+                    Email Owner
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('approvals')}
+                  className="px-2.5 py-1 rounded bg-[#0F4C5C] text-white font-medium"
+                >
+                  Track
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss notification"
+                  onClick={() => setSubmittedBanner(null)}
+                  className="p-1 text-slate-500 hover:text-slate-800"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           <main className="flex-1 min-h-0 overflow-y-auto desk-scroll">
             {activeSection === 'overview' && (
               <OverviewView
@@ -1035,6 +2414,8 @@ export default function App() {
                 activeCountryId={state.activeCountryId}
                 timelineEvents={state.timelineEvents}
                 riskDependencies={state.riskDependencies}
+                alerts={state.alerts}
+                pins={state.pins}
                 onSelectCountry={(id) => setState((prev) => ({ ...prev, activeCountryId: id }))}
                 onAddCountry={handleAddCountry}
                 onUpdateCountry={handleUpdateCountry}
@@ -1069,12 +2450,15 @@ export default function App() {
                   activeCaseId={activeCase?.id ?? ''}
                   pins={state.pins}
                   overlays={state.overlays}
+                  historicalObservations={state.historicalObservations ?? []}
                   apiKeyAvailable={Boolean(MAPS_API_KEY)}
                   focusRequest={mapFocusRequest}
                   onAddPin={handleAddPin}
                   onDeletePin={handleDeletePin}
                   onAddOverlay={handleAddOverlay}
                   onDeleteOverlay={handleDeleteOverlay}
+                  onAddObservation={handleAddObservation}
+                  onDeleteObservation={handleDeleteObservation}
                   onSelectCase={(id) => setState((prev) => ({ ...prev, activeCaseId: id }))}
                   onOpenComms={handleOpenComms}
                   onNotify={notify}
@@ -1121,6 +2505,35 @@ export default function App() {
               <ReportStudioView
                 state={state}
                 onOpenComms={handleOpenComms}
+                onNotify={notify}
+                onSaveVersion={handleSaveReportVersion}
+                onUpdateVersionStatus={handleUpdateReportVersionStatus}
+                onDeleteVersion={handleDeleteReportVersion}
+                isOwner={isOwner}
+                currentUserLabel={isOwner ? OWNER_DISPLAY_NAME : (user?.displayName || user?.email || 'Analyst')}
+              />
+            )}
+
+            {activeSection === 'warnings' && (
+              <EarlyWarningView
+                alerts={state.alerts}
+                countries={state.countries}
+                onAddAlert={handleAddAlert}
+                onUpdateAlertStatus={handleUpdateAlertStatus}
+                onDeleteAlert={handleDeleteAlert}
+                onSelectCountry={(id) => {
+                  setState((prev) => ({ ...prev, activeCountryId: id }));
+                  handleNavigate('countries');
+                }}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'directorate' && (
+              <AiDirectorateView
+                state={state}
+                onSaveRun={handleSaveDirectorateRun}
+                onDeleteRun={handleDeleteDirectorateRun}
                 onNotify={notify}
               />
             )}
@@ -1221,12 +2634,40 @@ export default function App() {
               />
             )}
 
+            {activeSection === 'approvals' && (
+              <ApprovalCenterView
+                user={user}
+                requests={changeRequests}
+                onSignIn={() => {
+                  void (async () => {
+                    try {
+                      const signedUser = await signInWithGoogle();
+                      notify(
+                        isOwnerUser(signedUser)
+                          ? `Welcome back, ${OWNER_DISPLAY_NAME}. Verified owner access active.`
+                          : `Signed in as ${signedUser.displayName || signedUser.email}. Changes require owner approval.`
+                      );
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : 'Google Sign-In cancelled or blocked.');
+                    }
+                  })();
+                }}
+                onApprove={handleApproveRequest}
+                onReject={handleRejectRequest}
+                onDeleteRequest={handleDeleteApprovalRequest}
+              />
+            )}
+
             {activeSection === 'guide' && (
               <AgentGuideView
                 completedSteps={state.completedGuideSteps}
                 workspaceState={state}
                 accessRole={accessRole}
                 onChangeAccessRole={(role) => {
+                  if (!isOwnerUser(user) && role !== 'Viewer') {
+                    notify(`Only ${OWNER_DISPLAY_NAME} (${OWNER_EMAIL}) has direct edit access.`);
+                    return;
+                  }
                   setAccessRole(role);
                   notify(`Switched workspace access mode to ${role}.`);
                 }}

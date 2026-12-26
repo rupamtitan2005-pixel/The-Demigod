@@ -63,10 +63,12 @@ export function partitionWorkspaceSlices(
     researchItems: stripUndefinedDeep({
       researchItems: state.researchItems,
       timelineEvents: state.timelineEvents,
+      reportVersions: (state.reportVersions ?? []).slice(0, 30),
     }),
     geo: stripUndefinedDeep({
       pins: state.pins,
       overlays: state.overlays,
+      historicalObservations: (state.historicalObservations ?? []).slice(0, 40),
     }),
     analysis: stripUndefinedDeep({
       swotByCountry: state.swotByCountry,
@@ -75,6 +77,7 @@ export function partitionWorkspaceSlices(
       scenarios: state.scenarios,
       frameworkCriteria: state.frameworkCriteria,
       frameworkScores: state.frameworkScores,
+      directorateRuns: (state.directorateRuns ?? []).slice(0, 24),
     }),
     intel: stripUndefinedDeep({
       humintSources: state.humintSources,
@@ -120,12 +123,18 @@ export function mergeSlicesIntoWorkspace(
     if (Array.isArray(slices.researchItems.timelineEvents)) {
       next.timelineEvents = slices.researchItems.timelineEvents as WorkspaceState['timelineEvents'];
     }
+    if (Array.isArray(slices.researchItems.reportVersions)) {
+      next.reportVersions = slices.researchItems.reportVersions as WorkspaceState['reportVersions'];
+    }
   }
 
   if (slices.geo) {
     if (Array.isArray(slices.geo.pins)) next.pins = slices.geo.pins as WorkspaceState['pins'];
     if (Array.isArray(slices.geo.overlays)) {
       next.overlays = slices.geo.overlays as WorkspaceState['overlays'];
+    }
+    if (Array.isArray(slices.geo.historicalObservations)) {
+      next.historicalObservations = slices.geo.historicalObservations as WorkspaceState['historicalObservations'];
     }
   }
 
@@ -146,6 +155,9 @@ export function mergeSlicesIntoWorkspace(
     }
     if (Array.isArray(a.frameworkScores)) {
       next.frameworkScores = a.frameworkScores as WorkspaceState['frameworkScores'];
+    }
+    if (Array.isArray(a.directorateRuns)) {
+      next.directorateRuns = a.directorateRuns as WorkspaceState['directorateRuns'];
     }
   }
 

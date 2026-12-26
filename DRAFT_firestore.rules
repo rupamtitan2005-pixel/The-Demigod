@@ -31,6 +31,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    // Verified identity gate for The Demigod (workspace owner)
+    function isDemigodOwner() {
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'rupamtitan2005@gmail.com';
+    }
+
     // --- Validation Blueprints ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
@@ -83,6 +90,51 @@ service cloud.firestore {
         && data.target is string && data.target.size() >= 1 && data.target.size() <= 160
         && data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 500
         && data.createdAt is timestamp;
+    }
+
+    function isValidAgentChatMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'channel', 'text', 'createdAt'])
+        && data.keys().hasOnly(['senderId', 'senderName', 'senderPhotoUrl', 'channel', 'text', 'createdAt'])
+        && data.senderId is string && data.senderId == request.auth.uid
+        && data.senderId.size() >= 1 && data.senderId.size() <= 128
+        && data.senderId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && (!('senderPhotoUrl' in data) || (data.senderPhotoUrl is string && data.senderPhotoUrl.size() <= 500))
+        && data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 64
+        && data.channel.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidChangeRequestBase(data) {
+      return data.keys().hasAll([
+          'requesterId', 'requesterName', 'requesterEmail',
+          'actionType', 'entityType', 'targetLabel', 'summary',
+          'operation', 'payloadJson', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requesterId', 'requesterName', 'requesterEmail',
+          'actionType', 'entityType', 'targetLabel', 'summary',
+          'operation', 'payloadJson', 'status', 'reviewNote',
+          'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.requesterId is string && data.requesterId.size() >= 1 && data.requesterId.size() <= 128
+        && data.requesterId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120
+        && data.requesterEmail is string && data.requesterEmail.size() >= 3 && data.requesterEmail.size() <= 254
+        && data.actionType is string && data.actionType in ['add', 'edit', 'delete']
+        && data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 60
+        && data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 160
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400
+        && data.operation is string && data.operation.size() >= 1 && data.operation.size() <= 64
+        && data.operation.matches('^[a-zA-Z0-9_]+$')
+        && data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 32000
+        && data.status is string && data.status in ['pending', 'approved', 'rejected']
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 400))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() >= 3 && data.reviewedBy.size() <= 254))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -174,6 +226,62 @@ service cloud.firestore {
           && incoming().createdAt == request.time;
         allow update, delete: if false;
       }
+    }
+
+    // Real-time multi-agent live chat (shared across verified desk agents)
+    match /agentChat/{msgId} {
+      allow get: if isValidId(msgId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(msgId)
+        && isVerified()
+        && isValidAgentChatMessage(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(msgId)
+        && isVerified()
+        && (existing().senderId == request.auth.uid || isDemigodOwner());
+    }
+
+    // Owner approval queue: non-owners submit pending requests; only The Demigod approves/rejects
+    match /changeRequests/{requestId} {
+      allow get: if isValidId(requestId)
+        && isVerified()
+        && (isDemigodOwner() || existing().requesterId == request.auth.uid);
+      allow list: if isVerified()
+        && (isDemigodOwner() || existing().requesterId == request.auth.uid);
+      allow create: if isValidId(requestId)
+        && isVerified()
+        && isValidChangeRequestBase(incoming())
+        && incoming().requesterId == request.auth.uid
+        && incoming().requesterEmail == request.auth.token.email
+        && incoming().status == 'pending'
+        && !('reviewedBy' in incoming())
+        && !('reviewedAt' in incoming())
+        && !('reviewNote' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId)
+        && isDemigodOwner()
+        && isValidChangeRequestBase(incoming())
+        && existing().status == 'pending'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewNote', 'reviewedBy', 'reviewedAt', 'updatedAt'])
+        && incoming().requesterId == existing().requesterId
+        && incoming().requesterName == existing().requesterName
+        && incoming().requesterEmail == existing().requesterEmail
+        && incoming().actionType == existing().actionType
+        && incoming().entityType == existing().entityType
+        && incoming().targetLabel == existing().targetLabel
+        && incoming().summary == existing().summary
+        && incoming().operation == existing().operation
+        && incoming().payloadJson == existing().payloadJson
+        && incoming().createdAt == existing().createdAt
+        && incoming().reviewedBy == request.auth.token.email
+        && incoming().reviewedAt == request.time
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(requestId)
+        && isVerified()
+        && (isDemigodOwner() || (existing().requesterId == request.auth.uid && existing().status == 'pending'));
     }
   }
 }

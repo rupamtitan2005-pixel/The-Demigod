@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Archive,
   BookOpen,
   CalendarClock,
@@ -14,6 +15,8 @@ import {
   Newspaper,
   Radar,
   Scale,
+  ShieldCheck,
+  Sparkles,
   TrendingUp,
   Video,
   X,
@@ -30,6 +33,10 @@ interface SidebarProps {
   activeCaseCount: number;
   countryCount: number;
   pinCount: number;
+  pendingApprovalCount: number;
+  activeWarningCount?: number;
+  isOwner: boolean;
+  ownerEmail: string;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -63,6 +70,8 @@ const NAV_GROUPS: NavGroup[] = [
       { key: '08', code: '08', section: 'osint', osintTab: 'graph', label: 'Knowledge Graph', icon: GitFork },
       { key: '09', code: '09', section: 'library', label: 'Research Archive', icon: Archive },
       { key: '10', code: '10', section: 'reports', label: 'Report Studio', icon: FileBarChart2 },
+      { key: '11', code: '11', section: 'warnings', label: 'Early Warning', icon: AlertTriangle },
+      { key: '12', code: '12', section: 'directorate', label: 'AI Directorate', icon: Sparkles },
     ],
   },
   {
@@ -79,6 +88,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: 'news', section: 'news', label: 'Live News', icon: Newspaper },
       { key: 'timeline', section: 'timeline', label: 'Timeline Engine', icon: CalendarClock },
       { key: 'cases', section: 'cases', label: 'Cases', icon: FolderOpen },
+      { key: 'approvals', section: 'approvals', label: 'Owner Approvals', icon: ShieldCheck },
       { key: 'guide', section: 'guide', label: 'Agent Guide', icon: BookOpen },
     ],
   },
@@ -111,6 +121,10 @@ export function Sidebar({
   activeCaseCount,
   countryCount,
   pinCount,
+  pendingApprovalCount,
+  activeWarningCount = 0,
+  isOwner,
+  ownerEmail,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
@@ -165,7 +179,14 @@ export function Sidebar({
                   ? pinCount
                   : item.section === 'countries'
                   ? countryCount
+                  : item.section === 'approvals'
+                  ? pendingApprovalCount
+                  : item.section === 'warnings'
+                  ? activeWarningCount
                   : null;
+              const isAlertBadge =
+                (item.section === 'approvals' && pendingApprovalCount > 0) ||
+                (item.section === 'warnings' && activeWarningCount > 0);
 
               return (
                 <button
@@ -196,7 +217,11 @@ export function Sidebar({
                   {count !== null && (
                     <span
                       className={`text-[11px] font-mono tabular-nums ${
-                        active ? 'text-teal-200' : 'text-slate-500'
+                        isAlertBadge
+                          ? 'px-1.5 py-0.5 rounded-full bg-amber-500 text-[#0B1220] font-bold leading-none'
+                          : active
+                          ? 'text-teal-200'
+                          : 'text-slate-500'
                       }`}
                     >
                       {count}
@@ -214,7 +239,9 @@ export function Sidebar({
           <Avatar agent={currentAgent} size="md" darkSurface />
           <div className="min-w-0">
             <p className="text-xs font-semibold text-white truncate">{currentAgent.name}</p>
-            <p className="text-[11px] text-slate-400 truncate">{currentAgent.unit}</p>
+            <p className="text-[11px] text-slate-400 truncate">
+              {isOwner ? `Owner · ${ownerEmail}` : currentAgent.unit}
+            </p>
           </div>
         </div>
       </div>

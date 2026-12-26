@@ -17,6 +17,7 @@ import {
   Download,
   ExternalLink,
   Globe2,
+  History,
   Layers,
   MapPin as MapPinIcon,
   PhoneCall,
@@ -31,6 +32,7 @@ import {
 } from 'lucide-react';
 import type {
   CountryProfile,
+  HistoricalObservation,
   IntelCase,
   MapOverlay,
   MapPin,
@@ -60,12 +62,15 @@ interface MapWorkspaceProps {
   activeCaseId: string;
   pins: MapPin[];
   overlays: MapOverlay[];
+  historicalObservations?: HistoricalObservation[];
   apiKeyAvailable: boolean;
   focusRequest?: { lat: number; lng: number; label: string; nonce: number } | null;
   onAddPin: (pin: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>) => void;
   onDeletePin: (pinId: string) => void;
   onAddOverlay: (overlay: Omit<MapOverlay, 'id'>) => void;
   onDeleteOverlay: (overlayId: string) => void;
+  onAddObservation?: (obs: Omit<HistoricalObservation, 'id'>) => void;
+  onDeleteObservation?: (obsId: string) => void;
   onSelectCase: (caseId: string) => void;
   onOpenComms?: (ctx: CommsHubContext) => void;
   onNotify: (msg: string) => void;
@@ -97,6 +102,33 @@ const CATEGORIES: MapPinCategory[] = [
   'Facility',
   'Observation',
   'Meeting Point',
+];
+
+interface GisLayerDef {
+  id: string;
+  label: string;
+  group: 'Base' | 'Transport & Maritime' | 'Infrastructure & Water' | 'Terrain & Boundaries';
+  mapCategory?: MapPinCategory;
+  description: string;
+}
+
+const GIS_LAYERS: GisLayerDef[] = [
+  { id: 'sat_base', label: 'Satellite Imagery', group: 'Base', description: 'High-resolution optical imagery layer.' },
+  { id: 'admin_country', label: 'Country Boundaries', group: 'Terrain & Boundaries', description: 'International administrative borders.' },
+  { id: 'admin_state', label: 'State / District Lines', group: 'Terrain & Boundaries', description: 'Sub-national administrative comparison.' },
+  { id: 'terrain_elev', label: 'Elevation & Terrain', group: 'Terrain & Boundaries', description: 'Relief, slope, and elevation context.' },
+  { id: 'roads_net', label: 'Road & Highway Network', group: 'Transport & Maritime', description: 'Major arterial highways & freight routes.' },
+  { id: 'rail_net', label: 'Railway Corridors', group: 'Transport & Maritime', description: 'Publicly documented rail networks.' },
+  { id: 'airports', label: 'Airports & Runways', group: 'Transport & Maritime', mapCategory: 'Aviation', description: 'Airfields and cargo aviation hubs.' },
+  { id: 'maritime_ports', label: 'Ports & Harbors', group: 'Transport & Maritime', mapCategory: 'Maritime', description: 'Commercial seaports and terminals.' },
+  { id: 'shipping_lanes', label: 'Shipping Corridors', group: 'Transport & Maritime', mapCategory: 'Trade Route', description: 'Public maritime trade routes.' },
+  { id: 'infra_public', label: 'Critical Infrastructure', group: 'Infrastructure & Water', mapCategory: 'Infrastructure', description: 'Publicly documented facilities.' },
+  { id: 'energy_grid', label: 'Energy & Power Grid', group: 'Infrastructure & Water', mapCategory: 'Energy', description: 'Plants, substations, pipelines.' },
+  { id: 'rivers_water', label: 'Rivers & Watersheds', group: 'Infrastructure & Water', description: 'Surface water-resource drainage.' },
+  { id: 'dams_reservoirs', label: 'Dams & Reservoirs', group: 'Infrastructure & Water', mapCategory: 'Environment', description: 'Hydropower and storage reservoirs.' },
+  { id: 'diplomatic', label: 'Diplomatic & Missions', group: 'Base', mapCategory: 'Diplomatic', description: 'Embassies, consulates, summits.' },
+  { id: 'facilities', label: 'Industrial & Tech Sites', group: 'Infrastructure & Water', mapCategory: 'Facility', description: 'Key logistics & manufacturing hubs.' },
+  { id: 'change_detect', label: 'Change Detection Markers', group: 'Base', mapCategory: 'Observation', description: 'Multi-date comparison observations.' },
 ];
 
 function VectorOverlaysLayer({ overlays }: { overlays: MapOverlay[] }) {
@@ -275,12 +307,15 @@ export function MapWorkspace({
   activeCaseId,
   pins,
   overlays,
+  historicalObservations = [],
   apiKeyAvailable,
   focusRequest,
   onAddPin,
   onDeletePin,
   onAddOverlay,
   onDeleteOverlay,
+  onAddObservation,
+  onDeleteObservation,
   onSelectCase,
   onOpenComms,
   onNotify,
@@ -291,6 +326,24 @@ export function MapWorkspace({
   const [mapType, setMapType] = useState<MapTypeId>('hybrid');
   const [caseFilter, setCaseFilter] = useState<string>('all');
   const [layerFilter, setLayerFilter] = useState<string>('all');
+  const [activeGisLayers, setActiveGisLayers] = useState<string[]>([
+    'sat_base',
+    'admin_country',
+    'maritime_ports',
+    'shipping_lanes',
+    'infra_public',
+    'energy_grid',
+    'change_detect',
+  ]);
+  const [showLayerMatrix, setShowLayerMatrix] = useState(false);
+  const [showChangeDrawer, setShowChangeDrawer] = useState(false);
+  const [obsTitle, setObsTitle] = useState('');
+  const [obsBaseDate, setObsBaseDate] = useState('2024-06-01');
+  const [obsCurrDate, setObsCurrDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [obsBaseSum, setObsBaseSum] = useState('');
+  const [obsCurrSum, setObsCurrSum] = useState('');
+  const [obsChange, setObsChange] = useState('');
+  const [obsSeverity, setObsSeverity] = useState<'Major' | 'Moderate' | 'Minor'>('Moderate');
   const [dropMode, setDropMode] = useState(false);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const [cameraCenter, setCameraCenter] = useState({ lat: 51.9542, lng: 4.0226 });
@@ -334,9 +387,27 @@ export function MapWorkspace({
     setCameraZoom(11);
   }, [focusRequest]);
 
+  const toggleGisLayer = (id: string) => {
+    setActiveGisLayers((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+    if (id === 'terrain_elev') {
+      setMapType('terrain');
+    } else if (id === 'sat_base') {
+      setMapType('hybrid');
+    }
+  };
+
+  const disabledCategories = new Set(
+    GIS_LAYERS.filter((l) => l.mapCategory && !activeGisLayers.includes(l.id)).map(
+      (l) => l.mapCategory as MapPinCategory
+    )
+  );
+
   const visiblePins = pins.filter((p) => {
     if (caseFilter !== 'all' && p.caseId !== caseFilter) return false;
     if (layerFilter !== 'all' && p.category !== layerFilter) return false;
+    if (layerFilter === 'all' && disabledCategories.has(p.category)) return false;
     return true;
   });
   const visibleOverlays =
@@ -1070,6 +1141,38 @@ export function MapWorkspace({
             <button
               type="button"
               onClick={() => {
+                setShowLayerMatrix((v) => !v);
+                setShowChangeDrawer(false);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+                showLayerMatrix
+                  ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
+                  : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              GIS Layers ({activeGisLayers.length}/{GIS_LAYERS.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowChangeDrawer((v) => !v);
+                setShowLayerMatrix(false);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+                showChangeDrawer
+                  ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
+                  : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
+              }`}
+            >
+              <History className="h-3.5 w-3.5" />
+              Compare ({historicalObservations.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
                 setDropMode((d) => !d);
                 onNotify(
                   !dropMode
@@ -1088,6 +1191,232 @@ export function MapWorkspace({
             </button>
           </div>
         </div>
+
+        {/* 16-Layer Multi-Layer GIS Matrix Panel */}
+        {showLayerMatrix && (
+          <div className="absolute top-14 right-3 z-30 w-[330px] max-w-[92vw] max-h-[70vh] overflow-y-auto desk-scroll bg-white/97 backdrop-blur-sm border border-[#DFE4EA] rounded-xl shadow-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between border-b border-[#E2E6EA] pb-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900">
+                  Multi-Layer GIS Stack ({activeGisLayers.length}/{GIS_LAYERS.length} active)
+                </h3>
+                <p className="text-[10px] text-slate-500">
+                  Toggle analytical datasets independently for QGIS / GeoJSON work.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLayerMatrix(false)}
+                aria-label="Close GIS layers panel"
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5">
+              {GIS_LAYERS.map((layer) => {
+                const enabled = activeGisLayers.includes(layer.id);
+                return (
+                  <label
+                    key={layer.id}
+                    className={`flex items-start gap-2.5 p-2 rounded-lg border cursor-pointer text-xs transition-colors ${
+                      enabled
+                        ? 'border-[#0F4C5C]/40 bg-[#0F4C5C]/[0.06]'
+                        : 'border-[#E2E6EA] bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      onChange={() => toggleGisLayer(layer.id)}
+                      className="mt-0.5 accent-[#0F4C5C]"
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-medium text-slate-900 leading-tight">
+                        {layer.label}
+                      </span>
+                      <span className="block text-[10px] text-slate-500">{layer.description}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Historical Imagery Comparison & Change Detection Drawer */}
+        {showChangeDrawer && (
+          <div className="absolute top-14 right-3 z-30 w-[360px] max-w-[92vw] max-h-[72vh] overflow-y-auto desk-scroll bg-white/97 backdrop-blur-sm border border-[#DFE4EA] rounded-xl shadow-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between border-b border-[#E2E6EA] pb-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900">
+                  Historical Comparison &amp; Change Detection
+                </h3>
+                <p className="text-[10px] text-slate-500">
+                  Log baseline vs current imagery observations at current map center.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowChangeDrawer(false)}
+                aria-label="Close comparison drawer"
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {onAddObservation && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!obsTitle.trim() || !obsChange.trim()) return;
+                  onAddObservation({
+                    caseId: caseFilter === 'all' ? activeCaseId : caseFilter,
+                    title: obsTitle.trim(),
+                    locationLabel: `${cameraCenter.lat.toFixed(4)}, ${cameraCenter.lng.toFixed(4)}`,
+                    lat: cameraCenter.lat,
+                    lng: cameraCenter.lng,
+                    baselineDate: obsBaseDate,
+                    currentDate: obsCurrDate,
+                    baselineSummary: obsBaseSum.trim() || 'Baseline imagery archived.',
+                    currentSummary: obsCurrSum.trim() || 'Current pass observation logged.',
+                    detectedChange: obsChange.trim(),
+                    changeSeverity: obsSeverity,
+                  });
+                  setObsTitle('');
+                  setObsBaseSum('');
+                  setObsCurrSum('');
+                  setObsChange('');
+                  onNotify('Logged historical change-detection comparison.');
+                }}
+                className="space-y-2 bg-[#F8F9FA] border border-[#E2E6EA] rounded-lg p-3"
+              >
+                <input
+                  type="text"
+                  required
+                  value={obsTitle}
+                  onChange={(e) => setObsTitle(e.target.value)}
+                  placeholder="Site comparison title (e.g. Berth 4 expansion)"
+                  className="w-full text-xs bg-white border border-[#E2E6EA] rounded px-2 py-1.5"
+                />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="date"
+                    value={obsBaseDate}
+                    onChange={(e) => setObsBaseDate(e.target.value)}
+                    aria-label="Baseline imagery date"
+                    className="text-[11px] font-mono bg-white border border-[#E2E6EA] rounded px-2 py-1"
+                  />
+                  <input
+                    type="date"
+                    value={obsCurrDate}
+                    onChange={(e) => setObsCurrDate(e.target.value)}
+                    aria-label="Current imagery date"
+                    className="text-[11px] font-mono bg-white border border-[#E2E6EA] rounded px-2 py-1"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={obsBaseSum}
+                  onChange={(e) => setObsBaseSum(e.target.value)}
+                  placeholder="Baseline observation (before)"
+                  className="w-full text-xs bg-white border border-[#E2E6EA] rounded px-2 py-1.5"
+                />
+                <input
+                  type="text"
+                  value={obsCurrSum}
+                  onChange={(e) => setObsCurrSum(e.target.value)}
+                  placeholder="Current observation (after)"
+                  className="w-full text-xs bg-white border border-[#E2E6EA] rounded px-2 py-1.5"
+                />
+                <div className="grid grid-cols-3 gap-1.5">
+                  <input
+                    type="text"
+                    required
+                    value={obsChange}
+                    onChange={(e) => setObsChange(e.target.value)}
+                    placeholder="Detected visible change..."
+                    className="col-span-2 text-xs bg-white border border-[#E2E6EA] rounded px-2 py-1.5"
+                  />
+                  <select
+                    value={obsSeverity}
+                    onChange={(e) => setObsSeverity(e.target.value as 'Major' | 'Moderate' | 'Minor')}
+                    className="text-xs bg-white border border-[#E2E6EA] rounded px-1.5 py-1.5"
+                  >
+                    <option value="Major">Major</option>
+                    <option value="Moderate">Moderate</option>
+                    <option value="Minor">Minor</option>
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-1.5 rounded bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium"
+                >
+                  Save Change Comparison
+                </button>
+              </form>
+            )}
+
+            <div className="space-y-2">
+              {historicalObservations.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-4">
+                  No historical imagery comparisons logged yet.
+                </p>
+              ) : (
+                historicalObservations.map((obs) => (
+                  <div key={obs.id} className="border border-[#E2E6EA] rounded-lg p-3 space-y-1.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => focusCoords(obs.lat, obs.lng, 15)}
+                        className="text-left font-semibold text-slate-900 hover:text-[#0F4C5C]"
+                      >
+                        {obs.title}
+                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span
+                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                            obs.changeSeverity === 'Major'
+                              ? 'bg-red-50 text-red-700'
+                              : obs.changeSeverity === 'Moderate'
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {obs.changeSeverity}
+                        </span>
+                        {onDeleteObservation && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteObservation(obs.id)}
+                            aria-label={`Delete observation ${obs.title}`}
+                            className="p-0.5 text-slate-400 hover:text-red-600"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-[11px] bg-[#F8F9FA] rounded p-2">
+                      <div>
+                        <p className="font-mono text-[10px] text-slate-400">Baseline {obs.baselineDate}</p>
+                        <p className="text-slate-700">{obs.baselineSummary}</p>
+                      </div>
+                      <div>
+                        <p className="font-mono text-[10px] text-slate-400">Current {obs.currentDate}</p>
+                        <p className="text-slate-700">{obs.currentSummary}</p>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-[#0F4C5C] font-medium">
+                      Change: {obs.detectedChange}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Map Component or Graceful Fallback */}
         {mapUnavailable ? (

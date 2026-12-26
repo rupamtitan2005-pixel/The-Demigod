@@ -1163,6 +1163,309 @@ async function startServer() {
     });
   });
 
+  // Meridian AI Directorate — 8 Specialized Evidence-Linked Analyst Workflows
+  app.post('/api/ai/directorate', async (req: Request, res: Response) => {
+    const roleId = typeof req.body?.roleId === 'string' ? req.body.roleId.trim() : '';
+    const question = typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 1200) : '';
+    const scopeLabel = typeof req.body?.scopeLabel === 'string' ? req.body.scopeLabel.trim().slice(0, 140) : 'Full Workspace';
+    const evidenceContext =
+      typeof req.body?.evidenceContext === 'string' ? req.body.evidenceContext.trim().slice(0, 22000) : '';
+
+    const roleSpecs: Record<string, { label: string; sys: string }> = {
+      strategic: {
+        label: 'Strategic Analyst',
+        sys: 'You are the Strategic Analyst in an institutional intelligence directorate. Synthesize geopolitical, diplomatic, and long-horizon strategic assessments strictly grounded in the provided workspace records. Separate facts, inferences, and unknowns.',
+      },
+      osint: {
+        label: 'OSINT Researcher',
+        sys: 'You are the OSINT Researcher in an institutional intelligence directorate. Organize, evaluate, and corroborate public open-source records using Admiralty reliability logic. Flag single-source claims, missing provenance, and verification leads.',
+      },
+      geoint: {
+        label: 'GEOINT Analyst',
+        sys: 'You are the GEOINT Analyst in an institutional intelligence directorate. Interpret geographic coordinates, ports, corridors, infrastructure nodes, terrain context, and spatial dependencies strictly from the provided records.',
+      },
+      economic: {
+        label: 'Economic Analyst',
+        sys: 'You are the Economic Analyst in an institutional intelligence directorate. Examine trade relationships, macro indicators, energy/fiscal dependencies, and supply concentration strictly grounded in the supplied workspace data.',
+      },
+      risk: {
+        label: 'Risk Analyst',
+        sys: 'You are the Risk Analyst in an institutional intelligence directorate. Evaluate structural vulnerabilities, chokepoint exposure, cascading disruption risks, and uncertainty bands (low/base/high).',
+      },
+      redteam: {
+        label: 'Red-Team Analyst',
+        sys: 'You are the Red-Team Analyst in an institutional intelligence directorate. Rigorously challenge core assumptions, expose confirmation bias, flag contradictions, and construct plausible alternative explanations grounded in the supplied evidence.',
+      },
+      document: {
+        label: 'Document Analyst',
+        sys: 'You are the Document Analyst in an institutional intelligence directorate. Cross-reference research documents, extracted facts, tables, dates, and entities. Highlight cross-document corroboration and direct contradictions.',
+      },
+      editorial: {
+        label: 'Editorial Analyst',
+        sys: 'You are the Editorial Analyst in an institutional intelligence directorate. Audit analytical consistency, citation traceability, evidence grading accuracy, clarity, and decision-maker readiness.',
+      },
+    };
+
+    const spec = roleSpecs[roleId];
+    if (!spec) {
+      res.status(400).json({ error: 'Select one of the 8 valid directorate workflows.' });
+      return;
+    }
+    if (question.length < 5) {
+      res.status(400).json({ error: 'Enter a focused task or question (at least 5 characters).' });
+      return;
+    }
+
+    const prompt = [
+      `Workflow Role: ${spec.label}`,
+      `Scope: ${scopeLabel}`,
+      `Task / Analytical Question:\n${question}`,
+      '',
+      'Shared Workspace Evidence Repository (cite exact refId, refType, and title from these entries only):',
+      evidenceContext || 'No workspace records supplied.',
+      '',
+      'Return a structured, evidence-linked assessment. Every citation MUST correspond to a real record from the supplied repository. Never fabricate URLs, refIds, or classified claims.',
+    ].join('\n');
+
+    const result = await runStructuredAi(spec.sys, prompt, {
+      type: 'object',
+      properties: {
+        summary: { type: 'string', description: 'Crisp 2-4 sentence executive takeaway.' },
+        confidenceRating: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+        findings: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              heading: { type: 'string' },
+              detail: { type: 'string' },
+              confidence: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+            },
+            required: ['heading', 'detail', 'confidence'],
+          },
+        },
+        citations: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              refId: { type: 'string' },
+              refType: { type: 'string' },
+              title: { type: 'string' },
+              evidenceNote: { type: 'string' },
+            },
+            required: ['refId', 'refType', 'title', 'evidenceNote'],
+          },
+        },
+        gapsAndUncertainties: { type: 'array', items: { type: 'string' } },
+        recommendedActions: { type: 'array', items: { type: 'string' } },
+      },
+      required: [
+        'summary',
+        'confidenceRating',
+        'findings',
+        'citations',
+        'gapsAndUncertainties',
+        'recommendedActions',
+      ],
+    });
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    res.json({
+      roleId,
+      roleLabel: spec.label,
+      scopeLabel,
+      ...result.data,
+      generatedAt: new Date().toISOString(),
+    });
+  });
+
+  // Advanced Research & Document Intelligence — Ingestion, OCR, Table & Entity Extraction
+  app.post('/api/ai/ingest-document', async (req: Request, res: Response) => {
+    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim().slice(0, 180) : 'Uploaded Document';
+    const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : 'text/plain';
+    const textContent = typeof req.body?.textContent === 'string' ? req.body.textContent.trim().slice(0, 20000) : '';
+    const fileBase64 = typeof req.body?.fileBase64 === 'string' ? req.body.fileBase64.trim() : '';
+
+    if (!textContent && !fileBase64) {
+      res.status(400).json({ error: 'Provide document text or an uploaded file to analyze.' });
+      return;
+    }
+    if (fileBase64.length > 10_000_000) {
+      res.status(400).json({ error: 'Uploaded file is too large. Please keep files under 7 MB.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Document intelligence requires a configured GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    try {
+      const instructions = [
+        `Analyze this uploaded research document titled "${fileName}".`,
+        'Extract accurately:',
+        '- concise title and summary of verified factual claims',
+        '- key assumptions or analytical caveats',
+        '- named entities (Person, Organization, Public Institution, Company, Country, Infrastructure, Vessel, Event)',
+        '- important dates or reporting timeframes',
+        '- geographic locations mentioned',
+        '- any structured tables found (with headers and row arrays, empty array if none)',
+        '- a clean plain-text excerpt/OCR reading (max 1500 chars)',
+        '- suggestedEvidenceClass strictly from: "Verified fact", "Multiple-source corroboration", "Single-source reporting", "Analytical inference", "Unverified claim", or "Hypothesis"',
+        '- suggested tags (3-6 lowercase keywords)',
+      ].join('\n');
+
+      const inputContent = fileBase64
+        ? [
+            rawMime.startsWith('image/')
+              ? {
+                  type: 'image' as const,
+                  mime_type: rawMime,
+                  data: fileBase64,
+                }
+              : {
+                  type: 'document' as const,
+                  mime_type: rawMime === 'application/pdf' ? 'application/pdf' : rawMime,
+                  data: fileBase64,
+                },
+            { type: 'text' as const, text: instructions },
+          ]
+        : `${instructions}\n\nDocument Content:\n${textContent}`;
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        input: inputContent,
+        system_instruction:
+          'You are a precision document intelligence and OCR extraction analyst. Extract strictly facts, tables, dates, locations, and entities visible in the supplied document. Never invent missing figures or URLs.',
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              summaryFacts: { type: 'string' },
+              assumptions: { type: 'string' },
+              unansweredQuestion: { type: 'string' },
+              suggestedEvidenceClass: { type: 'string' },
+              tags: { type: 'array', items: { type: 'string' } },
+              rawExcerpt: { type: 'string' },
+              entities: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string' },
+                    type: { type: 'string' },
+                  },
+                  required: ['name', 'type'],
+                },
+              },
+              dates: { type: 'array', items: { type: 'string' } },
+              locations: { type: 'array', items: { type: 'string' } },
+              tables: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string' },
+                    headers: { type: 'array', items: { type: 'string' } },
+                    rows: {
+                      type: 'array',
+                      items: { type: 'array', items: { type: 'string' } },
+                    },
+                  },
+                  required: ['title', 'headers', 'rows'],
+                },
+              },
+            },
+            required: [
+              'title',
+              'summaryFacts',
+              'assumptions',
+              'unansweredQuestion',
+              'suggestedEvidenceClass',
+              'tags',
+              'rawExcerpt',
+              'entities',
+              'dates',
+              'locations',
+              'tables',
+            ],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+      res.json({ extracted: parsed, fileName, generatedAt: new Date().toISOString() });
+    } catch (err) {
+      const mapped = extractGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // Semantic Library Search returning ranked cited passages (not just a single summary)
+  app.post('/api/ai/semantic-search', async (req: Request, res: Response) => {
+    const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 500) : '';
+    const documents = Array.isArray(req.body?.documents) ? req.body.documents.slice(0, 40) : [];
+
+    if (query.length < 4) {
+      res.status(400).json({ error: 'Enter a search query of at least 4 characters.' });
+      return;
+    }
+    if (documents.length === 0) {
+      res.json({ hits: [], overview: 'No documents in the library to search.' });
+      return;
+    }
+
+    const digest = documents
+      .map((d: Record<string, unknown>, idx: number) =>
+        `[${idx + 1}] id=${String(d.id || '')} | title=${String(d.title || '')} | class=${String(d.evidenceClass || '')} | text=${String(d.text || '').slice(0, 550)}`
+      )
+      .join('\n');
+
+    const result = await runStructuredAi(
+      'You are a precision semantic retrieval engine for an intelligence research archive. Rank the most relevant documents and quote exact supporting passages from the provided text. Never fabricate document IDs or quotes.',
+      `Query: "${query}"\n\nLibrary Documents:\n${digest}\n\nReturn up to 8 ranked hits referencing only exact id and title values above, each with a concise supporting passage and why it matches.`,
+      {
+        type: 'object',
+        properties: {
+          overview: { type: 'string' },
+          hits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                itemId: { type: 'string' },
+                title: { type: 'string' },
+                relevanceScore: { type: 'number' },
+                passage: { type: 'string' },
+                reason: { type: 'string' },
+              },
+              required: ['itemId', 'title', 'relevanceScore', 'passage', 'reason'],
+            },
+          },
+        },
+        required: ['overview', 'hits'],
+      }
+    );
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ...result.data, generatedAt: new Date().toISOString() });
+  });
+
   // Live Public Data Service: World Bank Open Data Indicators
   app.get('/api/live/country', async (req: Request, res: Response) => {
     const rawIso = typeof req.query?.iso === 'string' ? req.query.iso.trim().toUpperCase() : '';

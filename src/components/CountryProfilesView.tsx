@@ -16,12 +16,15 @@ import {
   type CountryParameterKey,
   type CountryProfile,
   type EvidenceClass,
+  type IndicatorAlert,
+  type MapPin,
   type RiskDependencyItem,
   type StatisticalIndicator,
   type TimelineEvent,
 } from '../types/intel';
 import { countByEvidenceClass } from '../utils/research';
 import { computeCountryRiskProfile } from '../utils/analytics';
+import { computeAdvancedCountryAssessment } from '../utils/intelEngines';
 import { InlineTranslateButton } from './InlineTranslateButton';
 import { AiAutofillBar } from './AiAutofillBar';
 import type { CommsHubContext } from './LiveCommsModal';
@@ -31,6 +34,8 @@ interface CountryProfilesViewProps {
   activeCountryId: string;
   timelineEvents: TimelineEvent[];
   riskDependencies?: RiskDependencyItem[];
+  alerts?: IndicatorAlert[];
+  pins?: MapPin[];
   onSelectCountry: (id: string) => void;
   onAddCountry: (data: {
     name: string;
@@ -56,7 +61,7 @@ interface CountryProfilesViewProps {
   onNotify: (msg: string) => void;
 }
 
-type DossierTab = 'parameters' | 'indicators' | 'timeline' | 'risk' | 'compare' | 'assessment';
+type DossierTab = 'parameters' | 'indicators' | 'risk' | 'dependencies' | 'compare' | 'timeline' | 'assessment';
 
 const INDICATOR_CATEGORIES: StatisticalIndicator['category'][] = [
   'Economy',
@@ -72,6 +77,8 @@ export function CountryProfilesView({
   activeCountryId,
   timelineEvents,
   riskDependencies = [],
+  alerts = [],
+  pins = [],
   onSelectCountry,
   onAddCountry,
   onUpdateCountry,
@@ -139,6 +146,17 @@ export function CountryProfilesView({
 
   const selectedRisk = selected
     ? computeCountryRiskProfile(selected, timelineEvents, riskDependencies)
+    : null;
+
+  const selectedAdvanced = selected
+    ? computeAdvancedCountryAssessment(
+        selected,
+        countries,
+        timelineEvents,
+        riskDependencies,
+        alerts,
+        pins
+      )
     : null;
 
   const toggleCompareId = (id: string) => {
@@ -547,10 +565,11 @@ export function CountryProfilesView({
                   [
                     { id: 'parameters', label: '15 Research Parameters' },
                     { id: 'indicators', label: `Indicators (${selected.indicators.length})` },
-                    { id: 'risk', label: `Risk & Uncertainty${selectedRisk ? ` (${selectedRisk.compositeScore})` : ''}` },
+                    { id: 'risk', label: `Vulnerability${selectedRisk ? ` (${selectedRisk.compositeScore})` : ''}` },
+                    { id: 'dependencies', label: 'Dependencies & Forecast' },
                     { id: 'compare', label: 'Compare Countries' },
-                    { id: 'timeline', label: `Timeline (${countryEvents.length})` },
-                    { id: 'assessment', label: 'Analyst Assessment' },
+                    { id: 'timeline', label: `Trends (${countryEvents.length})` },
+                    { id: 'assessment', label: 'Assessment' },
                   ] as const
                 ).map((t) => (
                   <button
@@ -899,6 +918,178 @@ export function CountryProfilesView({
                     ))}
                   </ul>
                 </div>
+              </div>
+            )}
+
+            {dossierTab === 'dependencies' && selectedAdvanced && (
+              <div className="p-5 space-y-6">
+                {/* Dependency & Regional Influence Scores */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="p-4 rounded-lg border border-[#E2E6EA] bg-[#F8F9FA] space-y-2">
+                    <p className="text-[11px] font-medium text-slate-500">Economic Dependency</p>
+                    <p className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                      {selectedAdvanced.economicDependency.score}
+                      <span className="text-xs font-normal text-slate-500"> / 100</span>
+                    </p>
+                    <p className="text-[11px] font-semibold text-[#0F4C5C]">
+                      {selectedAdvanced.economicDependency.band} Reliance
+                    </p>
+                    <ul className="text-[11px] text-slate-600 list-disc pl-4 space-y-0.5">
+                      {selectedAdvanced.economicDependency.drivers.map((d, i) => (
+                        <li key={i}>{d}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="p-4 rounded-lg border border-[#E2E6EA] bg-[#F8F9FA] space-y-2">
+                    <p className="text-[11px] font-medium text-slate-500">Infrastructure Dependency</p>
+                    <p className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                      {selectedAdvanced.infrastructureDependency.score}
+                      <span className="text-xs font-normal text-slate-500"> / 100</span>
+                    </p>
+                    <p className="text-[11px] font-semibold text-amber-700">
+                      {selectedAdvanced.infrastructureDependency.band} Exposure
+                    </p>
+                    <ul className="text-[11px] text-slate-600 list-disc pl-4 space-y-0.5">
+                      {selectedAdvanced.infrastructureDependency.drivers.map((d, i) => (
+                        <li key={i}>{d}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="p-4 rounded-lg border border-[#E2E6EA] bg-[#F8F9FA] space-y-2">
+                    <p className="text-[11px] font-medium text-slate-500">Regional Influence</p>
+                    <p className="font-mono text-2xl font-bold text-[#0F4C5C] tabular-nums">
+                      {selectedAdvanced.regionalInfluence.score}
+                      <span className="text-xs font-normal text-slate-500"> / 100</span>
+                    </p>
+                    <p className="text-[11px] font-semibold text-emerald-700">
+                      {selectedAdvanced.regionalInfluence.tier} Tier
+                    </p>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      {selectedAdvanced.regionalInfluence.summary}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Trade Relationship Mapping & Strategic Chokepoints */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="border border-[#E2E6EA] rounded-lg overflow-hidden">
+                    <div className="px-4 py-2.5 bg-[#F8F9FA] border-b border-[#E2E6EA]">
+                      <h3 className="text-xs font-semibold text-slate-900">
+                        Trade Relationship Mapping
+                      </h3>
+                    </div>
+                    <div className="divide-y divide-[#E2E6EA]">
+                      {selectedAdvanced.tradePartners.map((tp, idx) => (
+                        <div key={idx} className="px-4 py-2.5 text-xs flex items-start justify-between gap-2">
+                          <div>
+                            <p className="font-semibold text-slate-900">{tp.partner}</p>
+                            <p className="text-slate-500">{tp.relationship} · {tp.sector}</p>
+                          </div>
+                          <span className="text-[10px] font-mono text-[#0F4C5C] shrink-0">
+                            {tp.evidence}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="border border-[#E2E6EA] rounded-lg overflow-hidden">
+                    <div className="px-4 py-2.5 bg-[#F8F9FA] border-b border-[#E2E6EA]">
+                      <h3 className="text-xs font-semibold text-slate-900">
+                        Strategic Chokepoint Analysis
+                      </h3>
+                    </div>
+                    <div className="divide-y divide-[#E2E6EA]">
+                      {selectedAdvanced.strategicChokepoints.map((cp, idx) => (
+                        <div key={idx} className="px-4 py-2.5 text-xs space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-semibold text-slate-900">{cp.name}</p>
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                cp.exposure === 'High'
+                                  ? 'bg-red-50 text-red-700'
+                                  : cp.exposure === 'Moderate'
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {cp.exposure}
+                            </span>
+                          </div>
+                          <p className="text-slate-600">{cp.note}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Forecasting with Uncertainty Ranges */}
+                <div className="space-y-3">
+                  <h3 className="font-display text-sm font-semibold text-slate-900">
+                    Forecasting with Uncertainty Ranges (Low / Base / High)
+                  </h3>
+                  <div className="space-y-3">
+                    {selectedAdvanced.forecastsWithRanges.map((fc, idx) => (
+                      <div key={idx} className="p-4 rounded-lg border border-[#E2E6EA] bg-white space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div>
+                            <span className="font-semibold text-slate-900">{fc.domain}</span>
+                            <span className="text-slate-400 ml-2 font-mono">{fc.horizon}</span>
+                          </div>
+                          <span className="font-mono text-slate-700 tabular-nums">
+                            Low <strong>{fc.lowBound}</strong> · Base <strong className="text-[#0F4C5C]">{fc.baseCase}</strong> · High <strong>{fc.highBound}</strong> {fc.unit} ({fc.confidence} conf.)
+                          </span>
+                        </div>
+                        <div className="relative h-3 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="absolute top-0 bottom-0 bg-[#0F4C5C]/25 rounded-full"
+                            style={{
+                              left: `${fc.lowBound}%`,
+                              width: `${Math.max(4, fc.highBound - fc.lowBound)}%`,
+                            }}
+                          />
+                          <div
+                            className="absolute top-0 bottom-0 w-1.5 bg-[#0F4C5C] rounded-full"
+                            style={{ left: `calc(${fc.baseCase}% - 3px)` }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-slate-500">{fc.rationale}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Historical Trajectory Summary */}
+                {selectedAdvanced.historicalTrends.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="font-display text-sm font-semibold text-slate-900">
+                      Historical Trend Signals
+                    </h3>
+                    <div className="border border-[#E2E6EA] rounded-lg divide-y divide-[#E2E6EA]">
+                      {selectedAdvanced.historicalTrends.map((ht, idx) => (
+                        <div key={idx} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="font-mono text-slate-500 shrink-0">{ht.date}</span>
+                            <span className="font-medium text-slate-900 truncate">{ht.title}</span>
+                          </div>
+                          <span
+                            className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                              ht.trajectory === 'Escalating'
+                                ? 'bg-red-50 text-red-700'
+                                : ht.trajectory === 'Constructive'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {ht.trajectory}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

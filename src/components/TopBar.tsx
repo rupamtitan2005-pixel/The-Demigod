@@ -23,12 +23,15 @@ const SECTION_TITLES: Record<NavSection, string> = {
   analysis: 'Analysis Centre',
   library: 'Research Archive',
   reports: 'Report Studio',
+  warnings: 'Early Warning',
+  directorate: 'AI Directorate',
   news: 'Live News',
   timeline: 'Timeline Engine',
   cases: 'Cases',
   video: 'Video & Voice',
   translate: 'Live Translator',
   chat: 'Agent Chat',
+  approvals: 'Owner Approvals',
   guide: 'Agent Guide',
 };
 
