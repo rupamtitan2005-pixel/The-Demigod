@@ -1,14 +1,29 @@
-import { useState } from 'react';
-import { Copy, Languages, Loader2, Volume2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  TRANSLATION_LANGUAGES,
-  translateTextAi,
-} from '../utils/ai';
+  Copy,
+  Languages,
+  Loader2,
+  Pause,
+  Play,
+  RotateCcw,
+  Square,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { TRANSLATION_LANGUAGES, translateTextAi } from '../utils/ai';
+import {
+  createSpeechPlayer,
+  PLAYBACK_RATES,
+  type PlaybackRate,
+  type SpeechPlayer,
+  type SpeechPlayerState,
+} from '../utils/speech';
 
 interface InlineTranslateButtonProps {
   text: string;
   label?: string;
   compact?: boolean;
+  defaultTargetCode?: string;
   onNotify?: (msg: string) => void;
 }
 
@@ -16,17 +31,50 @@ export function InlineTranslateButton({
   text,
   label = 'Translate',
   compact = false,
+  defaultTargetCode = 'hi',
   onNotify,
 }: InlineTranslateButtonProps) {
   const [open, setOpen] = useState(false);
-  const [targetCode, setTargetCode] = useState('hi');
+  const [targetCode, setTargetCode] = useState(defaultTargetCode);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rate, setRate] = useState<PlaybackRate>(1);
   const [result, setResult] = useState<{
     translatedText: string;
     detectedLanguage: string;
     targetLanguage: string;
+    targetLocale: string;
   } | null>(null);
+  const [speechState, setSpeechState] = useState<SpeechPlayerState>({
+    status: 'idle',
+    chunkIndex: 0,
+    totalChunks: 0,
+    activeId: null,
+    activeText: '',
+    usedFallbackVoice: false,
+    error: null,
+  });
+
+  const playerRef = useRef<SpeechPlayer | null>(null);
+
+  useEffect(() => {
+    setTargetCode(defaultTargetCode);
+  }, [defaultTargetCode]);
+
+  useEffect(() => {
+    const player = createSpeechPlayer((next) => setSpeechState(next));
+    playerRef.current = player;
+    return () => {
+      player.stop();
+      playerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      playerRef.current?.stop();
+    }
+  }, [open]);
 
   const selectedLang =
     TRANSLATION_LANGUAGES.find((l) => l.code === targetCode) ?? TRANSLATION_LANGUAGES[0];
@@ -39,6 +87,7 @@ export function InlineTranslateButton({
     }
     setLoading(true);
     setError(null);
+    playerRef.current?.stop();
     try {
       const res = await translateTextAi({
         text: clean.slice(0, 14000),
@@ -48,6 +97,7 @@ export function InlineTranslateButton({
         translatedText: res.translatedText,
         detectedLanguage: res.detectedLanguage,
         targetLanguage: res.targetLanguage,
+        targetLocale: selectedLang.speechLocale,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Translation failed.');
@@ -57,11 +107,18 @@ export function InlineTranslateButton({
   };
 
   const handleSpeak = () => {
-    if (!result || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(result.translatedText);
-    utter.lang = selectedLang.speechLocale;
-    window.speechSynthesis.speak(utter);
+    if (!result || !playerRef.current) return;
+    playerRef.current.play({
+      text: result.translatedText,
+      locale: result.targetLocale,
+      rate,
+      id: 'inline',
+    });
+  };
+
+  const handleChangeRate = (nextRate: PlaybackRate) => {
+    setRate(nextRate);
+    playerRef.current?.setRate(nextRate);
   };
 
   const handleCopy = async () => {
@@ -135,21 +192,81 @@ export function InlineTranslateButton({
         </div>
       )}
 
+      {speechState.error && (
+        <div role="alert" className="p-2 rounded bg-amber-50 border border-amber-200 text-amber-900">
+          {speechState.error}
+        </div>
+      )}
+
       {result && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
             <span>
-              {result.detectedLanguage} → <strong className="text-slate-800">{result.targetLanguage}</strong>
+              {result.detectedLanguage} →{' '}
+              <strong className="text-slate-800">{result.targetLanguage}</strong>
+              {speechState.status !== 'idle' && speechState.totalChunks > 1 && (
+                <span className="ml-1.5 font-mono text-[10px]">
+                  ({speechState.chunkIndex + 1}/{speechState.totalChunks})
+                </span>
+              )}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleSpeak}
                 className="inline-flex items-center gap-1 text-[#0F4C5C] hover:underline font-medium"
               >
-                <Volume2 className="h-3 w-3" />
-                Speak
+                {speechState.status !== 'idle' ? (
+                  <RotateCcw className="h-3 w-3" />
+                ) : (
+                  <Volume2 className="h-3 w-3" />
+                )}
+                {speechState.status !== 'idle' ? 'Replay' : 'Speak'}
               </button>
+              {speechState.status !== 'idle' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      speechState.status === 'paused'
+                        ? playerRef.current?.resume()
+                        : playerRef.current?.pause()
+                    }
+                    className="inline-flex items-center gap-1 text-slate-700 hover:underline font-medium"
+                  >
+                    {speechState.status === 'paused' ? (
+                      <Play className="h-3 w-3" />
+                    ) : (
+                      <Pause className="h-3 w-3" />
+                    )}
+                    {speechState.status === 'paused' ? 'Resume' : 'Pause'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => playerRef.current?.stop()}
+                    className="inline-flex items-center gap-1 text-red-700 hover:underline font-medium"
+                  >
+                    <Square className="h-3 w-3" />
+                    Stop
+                  </button>
+                </>
+              )}
+              <div className="inline-flex rounded border border-[#E2E6EA] overflow-hidden">
+                {PLAYBACK_RATES.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => handleChangeRate(r)}
+                    className={`px-1.5 py-0.5 font-mono text-[10px] ${
+                      rate === r
+                        ? 'bg-[#0F4C5C] text-white'
+                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {r}×
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 onClick={() => void handleCopy()}

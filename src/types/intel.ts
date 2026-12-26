@@ -9,6 +9,9 @@ export type NavSection =
   | 'news'
   | 'osint'
   | 'cases'
+  | 'video'
+  | 'translate'
+  | 'chat'
   | 'guide';
 
 export type OsintTab =

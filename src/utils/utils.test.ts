@@ -436,3 +436,111 @@ test('Web Crypto encrypted backup round-trips and rejects wrong passphrase', asy
     /Decryption failed/
   );
 });
+
+test('cloudSlices partitions, strips undefined deeply, and merges safely', async () => {
+  const {
+    computeSliceDigests,
+    mergeSlicesIntoWorkspace,
+    partitionWorkspaceSlices,
+    SLICE_KEYS,
+    stripUndefinedDeep,
+  } = await import('./cloudSlices');
+  const { INITIAL_WORKSPACE_STATE } = await import('../data/seedData');
+
+  const cleaned = stripUndefinedDeep({ a: 1, b: undefined, nested: { c: 'ok', d: undefined }, arr: [1, undefined, 2] });
+  assert.deepEqual(cleaned, { a: 1, nested: { c: 'ok' }, arr: [1, 2] });
+
+  const slices = partitionWorkspaceSlices(INITIAL_WORKSPACE_STATE);
+  assert.equal(Object.keys(slices).length, SLICE_KEYS.length);
+  const digests = computeSliceDigests(slices);
+  assert.ok(digests.cases.length > 10);
+
+  const modified = {
+    ...INITIAL_WORKSPACE_STATE,
+    activeCaseId: 'case-override',
+  };
+  const remote = partitionWorkspaceSlices(modified);
+  const merged = mergeSlicesIntoWorkspace(INITIAL_WORKSPACE_STATE, { meta: remote.meta });
+  assert.equal(merged.activeCaseId, 'case-override');
+  assert.equal(merged.countries.length, INITIAL_WORKSPACE_STATE.countries.length);
+});
+
+test('media utility builds HD constraints, classifies errors, and computes RMS level', async () => {
+  const {
+    buildAudioConstraints,
+    buildFallbackVideoConstraints,
+    buildVideoConstraints,
+    classifyMediaError,
+    computeRmsLevel,
+    formatTrackStats,
+  } = await import('./media');
+
+  const audio = buildAudioConstraints('mic-123');
+  assert.equal(audio.echoCancellation, true);
+  assert.equal(audio.noiseSuppression, true);
+  assert.equal(audio.autoGainControl, true);
+  assert.deepEqual(audio.deviceId, { exact: 'mic-123' });
+
+  const hd = buildVideoConstraints('1080p');
+  assert.deepEqual(hd.width, { ideal: 1920, max: 1920 });
+  assert.equal(hd.facingMode, 'user');
+
+  const fb = buildFallbackVideoConstraints('cam-1');
+  assert.deepEqual(fb.width, { ideal: 640 });
+
+  assert.equal(classifyMediaError({ name: 'NotAllowedError' }).retryWithFallback, false);
+  assert.equal(classifyMediaError({ name: 'OverconstrainedError' }).retryWithFallback, true);
+  assert.match(classifyMediaError({ name: 'NotReadableError' }).title, /busy/i);
+
+  assert.equal(computeRmsLevel(new Uint8Array([128, 128, 128, 128])), 0);
+  const loud = computeRmsLevel(new Uint8Array([200, 56, 200, 56]));
+  assert.ok(loud >= 80 && loud <= 100, `Expected high RMS level, got ${loud}`);
+
+  assert.equal(formatTrackStats({ width: 1280, height: 720, frameRate: 29.97 }), '1280×720 · 30 fps');
+});
+
+test('speech helpers chunk long text, pick best voice, resolve locales, and classify errors', async () => {
+  const {
+    findLocaleByLanguageLabel,
+    formatSpeechError,
+    isSpeechRecognitionFatal,
+    pickBestVoice,
+    resolveSpeechLocale,
+    splitIntoSpeechChunks,
+  } = await import('./speech');
+
+  const longText =
+    'First briefing sentence provides key maritime context. Second sentence describes transit delays across the southern corridor. Third sentence evaluates regional supply chain impact over the next two quarters.';
+  const chunks = splitIntoSpeechChunks(longText, 90);
+  assert.ok(chunks.length >= 2, 'Expected long text to split into multiple chunks');
+  assert.ok(chunks.every((c) => c.length <= 90), 'Expected each chunk to obey maxChars');
+  assert.deepEqual(splitIntoSpeechChunks('   '), []);
+
+  const voices = [
+    { name: 'System English', lang: 'en-US', localService: true } as SpeechSynthesisVoice,
+    { name: 'Google हिन्दी', lang: 'hi-IN', localService: false } as SpeechSynthesisVoice,
+    { name: 'Legacy Hindi', lang: 'hi-IN', localService: true } as SpeechSynthesisVoice,
+  ];
+  assert.equal(pickBestVoice(voices, 'hi-IN')?.name, 'Google हिन्दी');
+  assert.equal(pickBestVoice(voices, 'hi-IN', 'Legacy Hindi')?.name, 'Legacy Hindi');
+  assert.equal(pickBestVoice(voices, 'ja-JP'), null);
+
+  assert.equal(resolveSpeechLocale('hi', 'en-GB'), 'hi-IN');
+  assert.equal(resolveSpeechLocale('auto', 'fr-FR'), 'fr-FR');
+  assert.equal(findLocaleByLanguageLabel('Spanish'), 'es-ES');
+  assert.equal(findLocaleByLanguageLabel('UnknownLang', 'en-US'), 'en-US');
+
+  assert.equal(isSpeechRecognitionFatal('not-allowed'), true);
+  assert.equal(isSpeechRecognitionFatal('no-speech'), false);
+  assert.match(formatSpeechError('audio-capture'), /microphone/i);
+});
+
+test('audioRecorder normalizes MIME types cleanly for server transcription', async () => {
+  const { normalizeAudioMimeType } = await import('./audioRecorder');
+  assert.equal(normalizeAudioMimeType('audio/webm;codecs=opus'), 'audio/webm');
+  assert.equal(normalizeAudioMimeType('audio/mp4; codecs=mp4a.40.2'), 'audio/mp4');
+  assert.equal(normalizeAudioMimeType('audio/ogg;codecs=opus'), 'audio/ogg');
+  assert.equal(normalizeAudioMimeType('audio/x-m4a'), 'audio/mp4');
+  assert.equal(normalizeAudioMimeType(''), 'audio/webm');
+});
+

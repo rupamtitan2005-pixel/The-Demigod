@@ -5,14 +5,22 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FlipHorizontal2,
   Languages,
   Loader2,
   Mic,
   MicOff,
   MonitorUp,
+  Pause,
   Phone,
   PhoneOff,
+  Play,
   Radio,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Square,
+  Trash2,
   Video,
   VideoOff,
   Volume2,
@@ -24,7 +32,32 @@ import {
   TRANSLATION_LANGUAGES,
   translateTextAi,
 } from '../utils/ai';
+import {
+  buildAudioConstraints,
+  buildFallbackVideoConstraints,
+  buildScreenConstraints,
+  buildVideoConstraints,
+  classifyMediaError,
+  computeRmsLevel,
+  formatTrackStats,
+  VIDEO_QUALITY_PRESETS,
+  type MediaPermissionState,
+  type VideoQualityPreset,
+} from '../utils/media';
+import {
+  createSpeechPlayer,
+  findLocaleByLanguageLabel,
+  formatSpeechError,
+  getVoicesForLocale,
+  isSpeechRecognitionFatal,
+  PLAYBACK_RATES,
+  resolveSpeechLocale,
+  type PlaybackRate,
+  type SpeechPlayer,
+  type SpeechPlayerState,
+} from '../utils/speech';
 import { downloadTextFile } from '../utils/storage';
+import { VoiceRecorderButton } from './VoiceRecorderButton';
 
 export type CommsHubTab = 'call' | 'video' | 'translate';
 
@@ -37,6 +70,8 @@ export interface CommsHubContext {
 interface LiveCommsModalProps {
   open: boolean;
   context: CommsHubContext;
+  embedded?: boolean;
+  fixedMode?: 'video' | 'translate';
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
@@ -46,9 +81,13 @@ interface TranscriptEntry {
   timestamp: string;
   sourceLang: string;
   targetLang: string;
+  sourceLocale: string;
+  targetLocale: string;
   sourceText: string;
   translatedText: string;
 }
+
+type VoiceInputState = 'idle' | 'listening' | 'paused' | 'ducked';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -92,10 +131,14 @@ function formatDuration(sec: number): string {
 export function LiveCommsModal({
   open,
   context,
+  embedded = false,
+  fixedMode,
   onClose,
   onNotify,
 }: LiveCommsModalProps) {
-  const [tab, setTab] = useState<CommsHubTab>(context.initialTab ?? 'video');
+  const [tab, setTab] = useState<CommsHubTab>(
+    fixedMode === 'translate' ? 'translate' : context.initialTab ?? 'video'
+  );
   const [roomInput, setRoomInput] = useState(() => buildConferenceRoomId(context.roomLabel));
   const [conferenceMode, setConferenceMode] = useState<'studio' | 'room'>('room');
   const [copiedRoom, setCopiedRoom] = useState(false);
@@ -104,12 +147,28 @@ export function LiveCommsModal({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const meterRafRef = useRef<number | null>(null);
+  const meterBarRef = useRef<HTMLDivElement | null>(null);
+  const meterPeakRef = useRef(0);
+  const wantListeningRef = useRef(false);
+
   const [inLocalCall, setInLocalCall] = useState(false);
+  const [startingMedia, setStartingMedia] = useState(false);
   const [micEnabled, setMicEnabled] = useState(true);
   const [camEnabled, setCamEnabled] = useState(true);
   const [screenSharing, setScreenSharing] = useState(false);
+  const [mirrorCam, setMirrorCam] = useState(true);
   const [callSeconds, setCallSeconds] = useState(0);
-  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [mediaError, setMediaError] = useState<{ title: string; hint: string } | null>(null);
+  const [qualityPreset, setQualityPreset] = useState<VideoQualityPreset>('720p');
+  const [trackStats, setTrackStats] = useState('');
+  const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
+  const [videoInputs, setVideoInputs] = useState<MediaDeviceInfo[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState('default');
+  const [selectedCamId, setSelectedCamId] = useState('default');
+  const [camPerm, setCamPerm] = useState<MediaPermissionState>('prompt');
+  const [micPerm, setMicPerm] = useState<MediaPermissionState>('prompt');
 
   // Live translation & voice interpreter state
   const [sourceCode, setSourceCode] = useState('auto');
@@ -120,19 +179,138 @@ export function LiveCommsModal({
   const [latestTranslation, setLatestTranslation] = useState<TranscriptEntry | null>(null);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [autoSpeak, setAutoSpeak] = useState(true);
-  const [listening, setListening] = useState(false);
+  const [autoTranslate, setAutoTranslate] = useState(true);
+  const [voiceState, setVoiceState] = useState<VoiceInputState>('idle');
   const [interimText, setInterimText] = useState('');
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const [speechRate, setSpeechRate] = useState<PlaybackRate>(1);
+  const [selectedVoiceName, setSelectedVoiceName] = useState('');
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [speechState, setSpeechState] = useState<SpeechPlayerState>({
+    status: 'idle',
+    chunkIndex: 0,
+    totalChunks: 0,
+    activeId: null,
+    activeText: '',
+    usedFallbackVoice: false,
+    error: null,
+  });
 
-  // Sync context when re-opened for a different case/country/section
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
+  const restartBackoffRef = useRef(0);
+  const voiceStateRef = useRef<VoiceInputState>('idle');
+  const sourceCodeRef = useRef(sourceCode);
+  const targetCodeRef = useRef(targetCode);
+  const autoSpeakRef = useRef(autoSpeak);
+  const autoTranslateRef = useRef(autoTranslate);
+  const speechRateRef = useRef<PlaybackRate>(speechRate);
+  const selectedVoiceNameRef = useRef(selectedVoiceName);
+  const speechPlayerRef = useRef<SpeechPlayer | null>(null);
+
+  sourceCodeRef.current = sourceCode;
+  targetCodeRef.current = targetCode;
+  autoSpeakRef.current = autoSpeak;
+  autoTranslateRef.current = autoTranslate;
+  speechRateRef.current = speechRate;
+  selectedVoiceNameRef.current = selectedVoiceName;
+
+  const setVoiceMode = (next: VoiceInputState) => {
+    voiceStateRef.current = next;
+    setVoiceState(next);
+  };
+
+  // Initialize shared chunked speech player once
+  useEffect(() => {
+    const player = createSpeechPlayer((next) => setSpeechState(next));
+    speechPlayerRef.current = player;
+    const unsub = player.subscribeVoices((voices) => setAvailableVoices(voices));
+    return () => {
+      unsub();
+      player.stop();
+      speechPlayerRef.current = null;
+    };
+  }, []);
+
+  const refreshDevices = async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const mics = devices.filter((d) => d.kind === 'audioinput');
+      const cams = devices.filter((d) => d.kind === 'videoinput');
+      setAudioInputs(mics);
+      setVideoInputs(cams);
+    } catch {
+      // Ignore enumeration errors before permission grant
+    }
+  };
+
+  const refreshPermissions = async () => {
+    if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
+      setCamPerm('unsupported');
+      setMicPerm('unsupported');
+      return;
+    }
+    try {
+      const camStatus = await navigator.permissions.query({
+        name: 'camera' as PermissionName,
+      });
+      setCamPerm(camStatus.state as MediaPermissionState);
+      camStatus.onchange = () => setCamPerm(camStatus.state as MediaPermissionState);
+    } catch {
+      setCamPerm('unsupported');
+    }
+    try {
+      const micStatus = await navigator.permissions.query({
+        name: 'microphone' as PermissionName,
+      });
+      setMicPerm(micStatus.state as MediaPermissionState);
+      micStatus.onchange = () => setMicPerm(micStatus.state as MediaPermissionState);
+    } catch {
+      setMicPerm('unsupported');
+    }
+  };
+
+  // Sync context and probe device permissions when modal opens
   useEffect(() => {
     if (!open) return;
-    setTab(context.initialTab ?? 'video');
+    if (fixedMode === 'translate') {
+      setTab('translate');
+    } else if (fixedMode === 'video') {
+      setTab(context.initialTab === 'call' ? 'call' : 'video');
+    } else {
+      setTab(context.initialTab ?? 'video');
+    }
     setRoomInput(buildConferenceRoomId(context.roomLabel));
     if (context.initialText) {
       setDraftText(context.initialText);
     }
-  }, [open, context.roomLabel, context.initialTab, context.initialText]);
+    void refreshPermissions();
+    void refreshDevices();
+
+    const onDeviceChange = () => void refreshDevices();
+    navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
+    return () => {
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
+    };
+  }, [open, fixedMode, context.roomLabel, context.initialTab, context.initialText]);
+
+  // Attach active MediaStream reliably after <video> mounts or mode switches
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!videoEl || conferenceMode !== 'studio') return;
+    const activeStream = screenSharing ? screenStreamRef.current : mediaStreamRef.current;
+    if (activeStream) {
+      if (videoEl.srcObject !== activeStream) {
+        videoEl.srcObject = activeStream;
+      }
+      void videoEl.play().catch(() => {});
+      const vTrack = activeStream.getVideoTracks()[0];
+      setTrackStats(formatTrackStats(vTrack?.getSettings()));
+    } else {
+      videoEl.srcObject = null;
+      setTrackStats('');
+    }
+  }, [conferenceMode, inLocalCall, screenSharing, camEnabled]);
 
   // Call duration timer
   useEffect(() => {
@@ -141,19 +319,75 @@ export function LiveCommsModal({
     return () => window.clearInterval(id);
   }, [inLocalCall]);
 
-  // Cleanup media streams and speech recognition on close/unmount
+  // Cleanup media streams, audio analyser, speech playback, and speech recognition on close/unmount
   useEffect(() => {
     if (!open) {
       stopAllMedia();
       stopListening();
+      speechPlayerRef.current?.stop();
     }
     return () => {
       stopAllMedia();
       stopListening();
+      speechPlayerRef.current?.stop();
     };
   }, [open]);
 
+  function stopAudioMeter() {
+    if (meterRafRef.current !== null) {
+      cancelAnimationFrame(meterRafRef.current);
+      meterRafRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    meterPeakRef.current = 0;
+    if (meterBarRef.current) {
+      meterBarRef.current.style.width = '0%';
+    }
+  }
+
+  function startAudioMeter(stream: MediaStream) {
+    stopAudioMeter();
+    const audioTracks = stream.getAudioTracks();
+    if (audioTracks.length === 0) return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.6;
+      source.connect(analyser);
+      audioCtxRef.current = ctx;
+
+      const buffer = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        analyser.getByteTimeDomainData(buffer);
+        const raw = computeRmsLevel(buffer);
+        // Smooth rise & gentle fall so the bar never jitters
+        const smoothed = raw > meterPeakRef.current ? raw : meterPeakRef.current * 0.82;
+        meterPeakRef.current = smoothed < 1 ? 0 : smoothed;
+        if (meterBarRef.current) {
+          meterBarRef.current.style.width = `${Math.round(meterPeakRef.current)}%`;
+        }
+        meterRafRef.current = requestAnimationFrame(tick);
+      };
+      meterRafRef.current = requestAnimationFrame(tick);
+    } catch {
+      // Ignore AudioContext restriction errors
+    }
+  }
+
   function stopAllMedia() {
+    stopAudioMeter();
     mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
     mediaStreamRef.current = null;
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -164,11 +398,22 @@ export function LiveCommsModal({
     setInLocalCall(false);
     setScreenSharing(false);
     setCallSeconds(0);
+    setTrackStats('');
   }
 
-  function stopListening() {
+  function clearRestartTimer() {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+  }
+
+  function detachRecognition() {
+    clearRestartTimer();
     if (recognitionRef.current) {
       try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
         recognitionRef.current.onend = null;
         recognitionRef.current.stop();
       } catch {
@@ -176,7 +421,13 @@ export function LiveCommsModal({
       }
       recognitionRef.current = null;
     }
-    setListening(false);
+  }
+
+  function stopListening() {
+    wantListeningRef.current = false;
+    restartBackoffRef.current = 0;
+    detachRecognition();
+    setVoiceMode('idle');
     setInterimText('');
   }
 
@@ -189,44 +440,95 @@ export function LiveCommsModal({
     sourceCode === 'auto'
       ? 'Auto-detect'
       : TRANSLATION_LANGUAGES.find((l) => l.code === sourceCode)?.label ?? 'Auto-detect';
-  const sourceSpeechLocale =
-    sourceCode === 'auto'
-      ? 'en-US'
-      : TRANSLATION_LANGUAGES.find((l) => l.code === sourceCode)?.speechLocale ?? 'en-US';
+  const sourceSpeechLocale = resolveSpeechLocale(sourceCode);
   const targetLangObj =
     TRANSLATION_LANGUAGES.find((l) => l.code === targetCode) ?? TRANSLATION_LANGUAGES[0];
+  const matchingVoices = getVoicesForLocale(availableVoices, targetLangObj.speechLocale);
+  const isVoiceActive = voiceState === 'listening' || voiceState === 'paused' || voiceState === 'ducked';
 
-  const speakText = (text: string, locale: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = locale;
-    window.speechSynthesis.speak(utter);
+  const speakText = (
+    text: string,
+    locale: string,
+    options?: { id?: string; voiceName?: string; duckMic?: boolean }
+  ) => {
+    const clean = text.trim();
+    const player = speechPlayerRef.current;
+    if (!clean || !player) return;
+
+    const shouldResumeMic =
+      (options?.duckMic ?? true) && wantListeningRef.current && voiceStateRef.current === 'listening';
+    if (shouldResumeMic) {
+      detachRecognition();
+      setVoiceMode('ducked');
+      setInterimText('');
+    }
+
+    const started = player.play({
+      text: clean,
+      locale,
+      rate: speechRateRef.current,
+      voiceName: options?.voiceName ?? (selectedVoiceNameRef.current || undefined),
+      id: options?.id,
+      onFinish: () => {
+        if (wantListeningRef.current && voiceStateRef.current === 'ducked') {
+          window.setTimeout(() => {
+            if (wantListeningRef.current && voiceStateRef.current === 'ducked') {
+              startRecognitionInstance();
+            }
+          }, 220);
+        }
+      },
+    });
+
+    if (!started && shouldResumeMic) {
+      startRecognitionInstance();
+    }
+  };
+
+  const stopSpeechPlayback = () => {
+    speechPlayerRef.current?.stop();
+    if (wantListeningRef.current && voiceStateRef.current === 'ducked') {
+      startRecognitionInstance();
+    }
   };
 
   const runTranslation = async (textToTranslate: string, speakIfEnabled = false) => {
     const clean = textToTranslate.trim();
     if (!clean) return;
+    const activeSrcCode = sourceCodeRef.current;
+    const activeTgtCode = targetCodeRef.current;
+    const activeSrcLabel =
+      activeSrcCode === 'auto'
+        ? 'Auto-detect'
+        : TRANSLATION_LANGUAGES.find((l) => l.code === activeSrcCode)?.label ?? 'Auto-detect';
+    const activeTgtObj =
+      TRANSLATION_LANGUAGES.find((l) => l.code === activeTgtCode) ?? TRANSLATION_LANGUAGES[0];
+
     setTranslating(true);
     setTranslateError(null);
     try {
       const res = await translateTextAi({
         text: clean,
-        targetLanguage: targetLangObj.label,
-        sourceLanguage: sourceLangLabel,
+        targetLanguage: activeTgtObj.label,
+        sourceLanguage: activeSrcLabel,
       });
       const entry: TranscriptEntry = {
         id: `tr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         timestamp: new Date().toISOString().slice(11, 19) + 'Z',
         sourceLang: res.detectedLanguage,
         targetLang: res.targetLanguage,
+        sourceLocale:
+          activeSrcCode === 'auto'
+            ? findLocaleByLanguageLabel(res.detectedLanguage, resolveSpeechLocale('auto'))
+            : resolveSpeechLocale(activeSrcCode),
+        targetLocale: activeTgtObj.speechLocale,
         sourceText: clean,
         translatedText: res.translatedText,
       };
       setLatestTranslation(entry);
       setTranscript((prev) => [entry, ...prev].slice(0, 60));
-      if (speakIfEnabled && autoSpeak) {
-        speakText(res.translatedText, targetLangObj.speechLocale);
+      if (speakIfEnabled && autoSpeakRef.current) {
+        speakText(res.translatedText, entry.targetLocale, { id: entry.id, duckMic: true });
       }
     } catch (err) {
       setTranslateError(err instanceof Error ? err.message : 'Translation request failed.');
@@ -235,32 +537,168 @@ export function LiveCommsModal({
     }
   };
 
-  const startLocalMedia = async (withVideo: boolean) => {
-    setMediaError(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setMediaError(
-        'Camera/microphone API unavailable in this frame. Open the app in its own tab or use the HD Conference invite link.'
-      );
-      return;
+  const acquireLocalStream = async (
+    withVideo: boolean,
+    preset: VideoQualityPreset = qualityPreset,
+    micId: string = selectedMicId,
+    camId: string = selectedCamId
+  ): Promise<MediaStream> => {
+    const audioConstraints = buildAudioConstraints(micId);
+    if (!withVideo) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
+      } catch (err) {
+        const classified = classifyMediaError(err);
+        if (!classified.retryWithFallback) throw err;
+        // Fallback if the previously selected microphone was unplugged or busy
+        return navigator.mediaDevices.getUserMedia({
+          audio: buildAudioConstraints(),
+          video: false,
+        });
+      }
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: withVideo,
+      return await navigator.mediaDevices.getUserMedia({
+        audio: audioConstraints,
+        video: buildVideoConstraints(preset, camId),
       });
+    } catch (err) {
+      const classified = classifyMediaError(err);
+      if (!classified.retryWithFallback) throw err;
+      // Smooth fallback: drop exact device pins & try safe 480p, then bare defaults
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: buildAudioConstraints(),
+          video: buildFallbackVideoConstraints(),
+        });
+      } catch {
+        return navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      }
+    }
+  };
+
+  const applyStreamEnhancements = (stream: MediaStream, withVideo: boolean) => {
+    const vTrack = stream.getVideoTracks()[0];
+    if (vTrack && 'contentHint' in vTrack) {
+      try {
+        vTrack.contentHint = 'motion';
+      } catch {
+        // Ignore unsupported contentHint
+      }
+    }
+    const aTrack = stream.getAudioTracks()[0];
+    if (aTrack && 'contentHint' in aTrack) {
+      try {
+        aTrack.contentHint = 'speech';
+      } catch {
+        // Ignore unsupported contentHint
+      }
+    }
+    setTrackStats(withVideo ? formatTrackStats(vTrack?.getSettings()) : 'Voice HD · 48 kHz');
+    if (withVideo && vTrack?.getSettings().deviceId) {
+      setSelectedCamId(vTrack.getSettings().deviceId!);
+    }
+    if (aTrack?.getSettings().deviceId) {
+      setSelectedMicId(aTrack.getSettings().deviceId!);
+    }
+  };
+
+  const startLocalMedia = async (
+    withVideo: boolean,
+    opts?: { preset?: VideoQualityPreset; micId?: string; camId?: string; silent?: boolean }
+  ) => {
+    setMediaError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMediaError({
+        title: 'Camera & microphone unavailable in this view',
+        hint: 'Your browser blocked direct device access inside this frame. Click "Open Room Tab" for full HD access.',
+      });
+      return;
+    }
+    setStartingMedia(true);
+    try {
+      const prevStream = mediaStreamRef.current;
+      const stream = await acquireLocalStream(
+        withVideo,
+        opts?.preset ?? qualityPreset,
+        opts?.micId ?? selectedMicId,
+        opts?.camId ?? selectedCamId
+      );
+      // Cleanly replace old tracks only after new stream succeeds (prevents black flicker!)
+      prevStream?.getTracks().forEach((t) => t.stop());
       mediaStreamRef.current = stream;
+      applyStreamEnhancements(stream, withVideo);
       setMicEnabled(true);
       setCamEnabled(withVideo);
       setInLocalCall(true);
       setConferenceMode('studio');
-      if (videoRef.current) {
+      startAudioMeter(stream);
+      if (videoRef.current && !screenSharing) {
         videoRef.current.srcObject = stream;
+        void videoRef.current.play().catch(() => {});
       }
-      onNotify(withVideo ? 'Started local video briefing studio.' : 'Started local voice briefing.');
-    } catch {
-      setMediaError(
-        'Permission denied or blocked inside the preview frame. Use "Open Room in New Tab" for full camera & mic access.'
-      );
+      void refreshPermissions();
+      void refreshDevices();
+      if (!opts?.silent) {
+        onNotify(
+          withVideo
+            ? `Started ${VIDEO_QUALITY_PRESETS.find((p) => p.id === (opts?.preset ?? qualityPreset))?.label ?? 'HD'} video studio.`
+            : 'Started noise-suppressed voice session.'
+        );
+      }
+    } catch (err) {
+      const info = classifyMediaError(err);
+      setMediaError({ title: info.title, hint: info.hint });
+      void refreshPermissions();
+    } finally {
+      setStartingMedia(false);
+    }
+  };
+
+  const requestPermissionsTest = async () => {
+    setMediaError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMediaError({
+        title: 'Media API unavailable',
+        hint: 'Open the app in a standalone HTTPS browser tab to grant camera and microphone permissions.',
+      });
+      return;
+    }
+    try {
+      const probe = await navigator.mediaDevices.getUserMedia({
+        audio: buildAudioConstraints(),
+        video: buildFallbackVideoConstraints(),
+      });
+      probe.getTracks().forEach((t) => t.stop());
+      await refreshPermissions();
+      await refreshDevices();
+      onNotify('Camera and microphone permissions granted and ready.');
+    } catch (err) {
+      const info = classifyMediaError(err);
+      setMediaError({ title: info.title, hint: info.hint });
+      await refreshPermissions();
+    }
+  };
+
+  const handleChangeQuality = (nextPreset: VideoQualityPreset) => {
+    setQualityPreset(nextPreset);
+    if (inLocalCall && camEnabled && !screenSharing) {
+      void startLocalMedia(true, { preset: nextPreset, silent: true });
+      onNotify(`Switched camera quality to ${VIDEO_QUALITY_PRESETS.find((p) => p.id === nextPreset)?.label ?? nextPreset}.`);
+    }
+  };
+
+  const handleSwitchDevice = (kind: 'audio' | 'video', deviceId: string) => {
+    if (kind === 'audio') {
+      setSelectedMicId(deviceId);
+      if (inLocalCall) {
+        void startLocalMedia(camEnabled, { micId: deviceId, silent: true });
+      }
+    } else {
+      setSelectedCamId(deviceId);
+      if (inLocalCall && camEnabled) {
+        void startLocalMedia(true, { camId: deviceId, silent: true });
+      }
     }
   };
 
@@ -272,13 +710,21 @@ export function LiveCommsModal({
       t.enabled = next;
     });
     setMicEnabled(next);
+    if (!next && meterBarRef.current) {
+      meterBarRef.current.style.width = '0%';
+      meterPeakRef.current = 0;
+    }
   };
 
   const toggleCam = () => {
     const stream = mediaStreamRef.current;
     if (!stream) return;
     const tracks = stream.getVideoTracks();
-    if (tracks.length === 0) return;
+    if (tracks.length === 0) {
+      // Seamlessly upgrade audio-only session to video
+      void startLocalMedia(true, { silent: true });
+      return;
+    }
     const next = !camEnabled;
     tracks.forEach((t) => {
       t.enabled = next;
@@ -286,65 +732,85 @@ export function LiveCommsModal({
     setCamEnabled(next);
   };
 
+  const restoreCameraPreview = () => {
+    const baseStream = mediaStreamRef.current;
+    if (videoRef.current && baseStream) {
+      videoRef.current.srcObject = baseStream;
+      void videoRef.current.play().catch(() => {});
+    }
+    const camTrack = baseStream?.getVideoTracks()[0];
+    setTrackStats(camTrack ? formatTrackStats(camTrack.getSettings()) : 'Voice HD · 48 kHz');
+  };
+
   const toggleScreenShare = async () => {
     if (screenSharing) {
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
       screenStreamRef.current = null;
       setScreenSharing(false);
-      if (videoRef.current && mediaStreamRef.current) {
-        videoRef.current.srcObject = mediaStreamRef.current;
-      }
+      restoreCameraPreview();
       return;
     }
     if (!navigator.mediaDevices?.getDisplayMedia) {
-      setMediaError('Screen sharing is not supported in this browser or preview frame.');
+      setMediaError({
+        title: 'Screen sharing unavailable',
+        hint: 'Use a desktop browser or open the conference room in its own tab.',
+      });
       return;
     }
     try {
-      const screen = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const screen = await navigator.mediaDevices.getDisplayMedia(buildScreenConstraints());
+      const vTrack = screen.getVideoTracks()[0];
+      if (vTrack && 'contentHint' in vTrack) {
+        try {
+          vTrack.contentHint = 'detail';
+        } catch {
+          // Ignore unsupported contentHint
+        }
+      }
       screenStreamRef.current = screen;
       setScreenSharing(true);
+      setTrackStats(formatTrackStats(vTrack?.getSettings()));
       if (videoRef.current) {
         videoRef.current.srcObject = screen;
+        void videoRef.current.play().catch(() => {});
       }
-      screen.getVideoTracks()[0]?.addEventListener('ended', () => {
+      vTrack?.addEventListener('ended', () => {
+        screenStreamRef.current = null;
         setScreenSharing(false);
-        if (videoRef.current && mediaStreamRef.current) {
-          videoRef.current.srcObject = mediaStreamRef.current;
-        }
+        restoreCameraPreview();
       });
-    } catch {
-      setMediaError('Screen share was cancelled or blocked.');
+    } catch (err) {
+      const info = classifyMediaError(err);
+      if (info.code !== 'AbortError') {
+        setMediaError({ title: 'Screen share stopped or blocked', hint: info.hint });
+      }
     }
   };
 
-  const toggleLiveInterpreter = () => {
-    if (listening) {
-      stopListening();
-      return;
-    }
+  const startRecognitionInstance = () => {
     const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setTranslateError(
-        'Live voice recognition is not supported by this browser. Use Chrome/Edge or type/paste text below.'
-      );
-      return;
-    }
-    setTranslateError(null);
+    if (!Ctor) return;
+    detachRecognition();
     try {
       const rec = new Ctor();
-      rec.lang = sourceSpeechLocale;
+      rec.lang = resolveSpeechLocale(sourceCodeRef.current);
       rec.continuous = true;
       rec.interimResults = true;
       rec.onresult = (event) => {
+        restartBackoffRef.current = 0;
         let interim = '';
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
           const item = event.results[i];
           const text = item[0]?.transcript ?? '';
           if (item.isFinal) {
-            if (text.trim()) {
-              setDraftText(text.trim());
-              void runTranslation(text.trim(), true);
+            const clean = text.trim();
+            if (clean) {
+              if (autoTranslateRef.current) {
+                setDraftText(clean);
+                void runTranslation(clean, true);
+              } else {
+                setDraftText((prev) => (prev.trim() ? `${prev.trim()} ${clean}` : clean));
+              }
             }
           } else {
             interim += text;
@@ -353,21 +819,173 @@ export function LiveCommsModal({
         setInterimText(interim.trim());
       };
       rec.onerror = (ev) => {
-        setTranslateError(`Microphone capture issue (${ev.error}). Open in its own tab if blocked by preview.`);
-        stopListening();
+        if (ev.error === 'no-speech') return;
+        if (ev.error === 'aborted' && voiceStateRef.current !== 'listening') return;
+        setTranslateError(formatSpeechError(ev.error));
+        if (isSpeechRecognitionFatal(ev.error)) {
+          stopListening();
+        } else {
+          restartBackoffRef.current = Math.min(3000, (restartBackoffRef.current || 300) * 1.8);
+        }
       };
       rec.onend = () => {
-        setListening(false);
-        setInterimText('');
+        if (wantListeningRef.current && voiceStateRef.current === 'listening') {
+          clearRestartTimer();
+          const wait = restartBackoffRef.current || 220;
+          restartTimerRef.current = window.setTimeout(() => {
+            if (wantListeningRef.current && voiceStateRef.current === 'listening') {
+              startRecognitionInstance();
+            }
+          }, wait);
+        } else if (voiceStateRef.current !== 'paused' && voiceStateRef.current !== 'ducked') {
+          setVoiceMode('idle');
+          setInterimText('');
+        }
       };
       recognitionRef.current = rec;
       rec.start();
-      setListening(true);
-      onNotify(`Live voice interpreter listening (${sourceLangLabel} → ${targetLangObj.label}).`);
+      setVoiceMode('listening');
     } catch {
-      setTranslateError('Could not start live microphone recognition.');
+      setTranslateError('Could not start live microphone recognition. Check permissions and retry.');
       stopListening();
     }
+  };
+
+  const startVoiceInput = () => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setTranslateError(
+        'Live voice recognition is not supported by this browser. Use Chrome/Edge or type/paste text below.'
+      );
+      return;
+    }
+    setTranslateError(null);
+    speechPlayerRef.current?.stop();
+    wantListeningRef.current = true;
+    restartBackoffRef.current = 0;
+    startRecognitionInstance();
+    onNotify(
+      `Live voice input listening (${resolveSpeechLocale(sourceCodeRef.current)} → ${targetLangObj.label}).`
+    );
+  };
+
+  const pauseVoiceInput = () => {
+    if (voiceStateRef.current !== 'listening' && voiceStateRef.current !== 'ducked') return;
+    detachRecognition();
+    setVoiceMode('paused');
+    setInterimText('');
+  };
+
+  const resumeVoiceInput = () => {
+    if (!wantListeningRef.current) {
+      startVoiceInput();
+      return;
+    }
+    setTranslateError(null);
+    speechPlayerRef.current?.stop();
+    restartBackoffRef.current = 0;
+    startRecognitionInstance();
+  };
+
+  const handleSourceLanguageChange = (nextCode: string) => {
+    setSourceCode(nextCode);
+    sourceCodeRef.current = nextCode;
+    if (wantListeningRef.current && voiceStateRef.current === 'listening') {
+      startRecognitionInstance();
+      onNotify(`Switched mic language to ${resolveSpeechLocale(nextCode)}.`);
+    }
+  };
+
+  const handleTargetLanguageChange = (nextCode: string) => {
+    setTargetCode(nextCode);
+    targetCodeRef.current = nextCode;
+    setSelectedVoiceName('');
+    selectedVoiceNameRef.current = '';
+  };
+
+  const handleSwapLanguages = () => {
+    if (sourceCode === 'auto') {
+      onNotify('Select a specific spoken language before swapping.');
+      return;
+    }
+    const prevSource = sourceCode;
+    const prevTarget = targetCode;
+    setSourceCode(prevTarget);
+    setTargetCode(prevSource);
+    sourceCodeRef.current = prevTarget;
+    targetCodeRef.current = prevSource;
+    setSelectedVoiceName('');
+    selectedVoiceNameRef.current = '';
+    if (wantListeningRef.current && voiceStateRef.current === 'listening') {
+      startRecognitionInstance();
+    }
+  };
+
+  const handleChangeSpeechRate = (nextRate: PlaybackRate) => {
+    setSpeechRate(nextRate);
+    speechRateRef.current = nextRate;
+    speechPlayerRef.current?.setRate(nextRate);
+  };
+
+  const renderSpeechPlaybackBar = (compactBar = false) => {
+    if (speechState.status === 'idle' && !speechState.error) return null;
+    return (
+      <div
+        className={`rounded-md border border-[#0F4C5C]/25 bg-[#0F4C5C]/5 flex flex-wrap items-center justify-between gap-2 ${
+          compactBar ? 'px-2.5 py-1.5 text-[11px]' : 'px-3 py-2 text-xs'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <Volume2
+            className={`h-3.5 w-3.5 shrink-0 ${
+              speechState.status === 'speaking'
+                ? 'text-[#0F4C5C] animate-pulse'
+                : 'text-slate-500'
+            }`}
+          />
+          <span className="font-medium text-slate-800 truncate">
+            {speechState.error
+              ? speechState.error
+              : speechState.status === 'paused'
+                ? `Paused audio${speechState.totalChunks > 1 ? ` (${speechState.chunkIndex + 1}/${speechState.totalChunks})` : ''}`
+                : `Speaking${speechState.totalChunks > 1 ? ` (${speechState.chunkIndex + 1}/${speechState.totalChunks})` : ''}`}
+          </span>
+        </div>
+        {speechState.status !== 'idle' && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                speechState.status === 'paused'
+                  ? speechPlayerRef.current?.resume()
+                  : speechPlayerRef.current?.pause()
+              }
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E6EA] bg-white hover:bg-slate-50 text-slate-800 font-medium"
+            >
+              {speechState.status === 'paused' ? (
+                <>
+                  <Play className="h-3 w-3" />
+                  Resume
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3 w-3" />
+                  Pause
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={stopSpeechPlayback}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E6EA] bg-white hover:bg-slate-50 text-red-700 font-medium"
+            >
+              <Square className="h-3 w-3" />
+              Stop
+            </button>
+          </div>
+        )}
+      </div>
+    );
   };
 
   const handleCopyRoomLink = async () => {
@@ -401,61 +1019,104 @@ export function LiveCommsModal({
     onNotify('Downloaded live translation transcript (.txt).');
   };
 
+  const handleRecordedTranscript = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    setTranslateError(null);
+    if (autoTranslateRef.current) {
+      setDraftText(clean);
+      void runTranslation(clean, true);
+    } else {
+      setDraftText((prev) => (prev.trim() ? `${prev.trim()} ${clean}` : clean));
+    }
+  };
+
+  const tabOptions =
+    fixedMode === 'video'
+      ? ([
+          { id: 'call', label: 'Voice Call', Icon: Phone },
+          { id: 'video', label: 'Video Conf', Icon: Video },
+        ] as const)
+      : fixedMode === 'translate'
+        ? ([] as const)
+        : ([
+            { id: 'call', label: 'Voice Call', Icon: Phone },
+            { id: 'video', label: 'Video Conf', Icon: Video },
+            { id: 'translate', label: 'Live Translate', Icon: Languages },
+          ] as const);
+
   return (
     <div
-      className="no-print fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Live Call, Video Conferencing & Translation Hub"
+      className={
+        embedded
+          ? 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5'
+          : 'no-print fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4'
+      }
+      role={embedded ? undefined : 'dialog'}
+      aria-modal={embedded ? undefined : 'true'}
+      aria-label={embedded ? undefined : 'Live Call, Video Conferencing & Translation Hub'}
     >
-      <div className="w-full max-w-5xl max-h-[92vh] bg-white rounded-xl shadow-2xl border border-slate-300 overflow-hidden flex flex-col">
+      <div
+        className={
+          embedded
+            ? 'w-full bg-white rounded-xl border border-[#E2E6EA] shadow-xs overflow-hidden flex flex-col'
+            : 'w-full max-w-5xl max-h-[92vh] bg-white rounded-xl shadow-2xl border border-slate-300 overflow-hidden flex flex-col'
+        }
+      >
         {/* Executive Header */}
         <div className="bg-[#0B1220] text-white px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-2">
-              <Radio className="h-4 w-4 text-[#6FD0DF] shrink-0" />
+              {fixedMode === 'translate' ? (
+                <Languages className="h-4 w-4 text-[#6FD0DF] shrink-0" />
+              ) : (
+                <Radio className="h-4 w-4 text-[#6FD0DF] shrink-0" />
+              )}
               <h2 className="font-display text-base font-semibold truncate">
-                Live Call, Video &amp; Translation Hub
+                {fixedMode === 'translate'
+                  ? 'Live Voice & Text Translator'
+                  : fixedMode === 'video'
+                    ? 'Video Conferencing & Voice Calls'
+                    : 'Live Call, Video & Translation Hub'}
               </h2>
             </div>
             <p className="font-mono text-[11px] text-slate-300 truncate">
-              Room: {roomId}
-              {inLocalCall ? ` · Live ${formatDuration(callSeconds)}` : ''}
+              {fixedMode === 'translate'
+                ? 'Cross-browser HD voice transcription, live translation, and speech playback'
+                : `Room: ${roomId}${inLocalCall ? ` · Live ${formatDuration(callSeconds)}` : ''}`}
             </p>
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-lg bg-slate-900 p-1 border border-white/10">
-              {(
-                [
-                  { id: 'call', label: 'Voice Call', Icon: Phone },
-                  { id: 'video', label: 'Video Conf', Icon: Video },
-                  { id: 'translate', label: 'Live Translate', Icon: Languages },
-                ] as const
-              ).map(({ id, label, Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
-                    tab === id
-                      ? 'bg-[#0F4C5C] text-white'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">{label}</span>
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close Live Comms Hub"
-              className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            {tabOptions.length > 0 && (
+              <div className="inline-flex rounded-lg bg-slate-900 p-1 border border-white/10">
+                {tabOptions.map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setTab(id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                      tab === id
+                        ? 'bg-[#0F4C5C] text-white'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">{label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {!embedded && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close Live Comms Hub"
+                className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -534,12 +1195,85 @@ export function LiveCommsModal({
                   </p>
                 </div>
 
+                {/* Permission status & quality bar */}
+                <div className="bg-white border border-[#E2E6EA] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ShieldCheck className="h-3.5 w-3.5 text-[#0F4C5C] shrink-0" />
+                    <span
+                      className={`font-mono px-1.5 py-0.5 rounded border ${
+                        camPerm === 'granted'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : camPerm === 'denied'
+                            ? 'bg-red-50 text-red-800 border-red-200'
+                            : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      Cam: {camPerm === 'granted' ? 'Allowed' : camPerm === 'denied' ? 'Blocked' : camPerm === 'prompt' ? 'Ask' : 'Ready'}
+                    </span>
+                    <span
+                      className={`font-mono px-1.5 py-0.5 rounded border ${
+                        micPerm === 'granted'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : micPerm === 'denied'
+                            ? 'bg-red-50 text-red-800 border-red-200'
+                            : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      Mic: {micPerm === 'granted' ? 'Allowed' : micPerm === 'denied' ? 'Blocked' : micPerm === 'prompt' ? 'Ask' : 'Ready'}
+                    </span>
+                    {(camPerm !== 'granted' || micPerm !== 'granted') && (
+                      <button
+                        type="button"
+                        onClick={() => void requestPermissionsTest()}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#0F4C5C]/30 text-[#0F4C5C] hover:bg-[#0F4C5C]/5 font-medium"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        Allow Devices
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-slate-500">Quality</span>
+                    <select
+                      value={qualityPreset}
+                      onChange={(e) => handleChangeQuality(e.target.value as VideoQualityPreset)}
+                      aria-label="Video quality preset"
+                      className="text-[11px] font-medium border border-[#E2E6EA] rounded px-1.5 py-0.5 bg-[#F8FAFC] text-slate-800"
+                    >
+                      {VIDEO_QUALITY_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
                 {mediaError && (
                   <div
                     role="alert"
-                    className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900"
+                    className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1.5"
                   >
-                    {mediaError}
+                    <p className="font-semibold">{mediaError.title}</p>
+                    <p className="text-amber-800/90 leading-relaxed">{mediaError.hint}</p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void requestPermissionsTest()}
+                        className="px-2.5 py-1 rounded bg-amber-900 text-white text-[11px] font-medium hover:bg-amber-800"
+                      >
+                        Retry Permissions
+                      </button>
+                      <a
+                        href={roomUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded border border-amber-400 bg-white text-amber-900 text-[11px] font-medium hover:bg-amber-100/50"
+                      >
+                        Open Room Tab
+                      </a>
+                    </div>
                   </div>
                 )}
 
@@ -548,20 +1282,40 @@ export function LiveCommsModal({
                     <iframe
                       src={roomUrl}
                       title={`Meridian Desk ${tab === 'call' ? 'Voice Call' : 'Video Conference'} Room`}
-                      allow="camera; microphone; fullscreen; display-capture; autoplay"
+                      allow="camera *; microphone *; display-capture *; fullscreen *; autoplay *; clipboard-write *; speaker-selection *"
                       className="w-full h-full border-0"
                     />
                   </div>
                 ) : (
                   <div className="rounded-lg overflow-hidden border border-[#E2E6EA] bg-[#0B1220] flex flex-col">
-                    <div className="relative aspect-video min-h-[280px] flex items-center justify-center bg-[#0B1220]">
+                    <div className="relative aspect-video min-h-[280px] flex items-center justify-center bg-[#0B1220] overflow-hidden">
                       <video
                         ref={videoRef}
                         autoPlay
                         muted
                         playsInline
-                        className={`w-full h-full object-cover ${inLocalCall && (camEnabled || screenSharing) ? '' : 'hidden'}`}
+                        className={`w-full h-full object-cover transition-opacity duration-200 ${
+                          inLocalCall && (camEnabled || screenSharing)
+                            ? 'opacity-100'
+                            : 'opacity-0 pointer-events-none absolute'
+                        } ${mirrorCam && !screenSharing ? 'scale-x-[-1]' : ''}`}
                       />
+                      {inLocalCall && trackStats && (
+                        <span className="absolute top-3 left-3 px-2 py-0.5 rounded bg-slate-950/75 text-[#6FD0DF] font-mono text-[10px] border border-white/10">
+                          {screenSharing ? 'Screen' : 'Live'} · {trackStats}
+                        </span>
+                      )}
+                      {inLocalCall && camEnabled && !screenSharing && (
+                        <button
+                          type="button"
+                          onClick={() => setMirrorCam((v) => !v)}
+                          title="Mirror camera preview"
+                          aria-label="Toggle mirror camera"
+                          className="absolute top-3 right-3 p-1.5 rounded bg-slate-950/75 text-white/90 hover:text-white border border-white/10"
+                        >
+                          <FlipHorizontal2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       {(!inLocalCall || (!camEnabled && !screenSharing)) && (
                         <div className="text-center space-y-2 p-6">
                           <div className="h-14 w-14 mx-auto rounded-full bg-[#0F4C5C]/40 border border-[#6FD0DF]/40 flex items-center justify-center">
@@ -578,30 +1332,77 @@ export function LiveCommsModal({
                           </p>
                           <p className="text-xs text-slate-400">
                             {inLocalCall
-                              ? `Duration ${formatDuration(callSeconds)}`
-                              : 'Use the controls below to start microphone, camera, or screen share.'}
+                              ? `Duration ${formatDuration(callSeconds)} · Noise suppression active`
+                              : 'Noise suppression, echo cancellation, and smooth HD scaling are enabled automatically.'}
                           </p>
                         </div>
                       )}
                     </div>
+
+                    {/* Device selectors + live 60fps mic level bar */}
+                    <div className="bg-slate-950/90 border-t border-white/10 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Mic className="h-3 w-3 text-[#6FD0DF] shrink-0" />
+                        <div className="w-20 h-2 rounded-full bg-slate-800 overflow-hidden shrink-0">
+                          <div
+                            ref={meterBarRef}
+                            className="h-full bg-emerald-400 transition-[width] duration-75"
+                            style={{ width: '0%' }}
+                          />
+                        </div>
+                        {audioInputs.length > 0 && (
+                          <select
+                            value={selectedMicId}
+                            onChange={(e) => handleSwitchDevice('audio', e.target.value)}
+                            aria-label="Select microphone"
+                            className="bg-slate-900 border border-white/15 rounded px-1.5 py-0.5 text-[11px] text-slate-200 max-w-[150px] truncate"
+                          >
+                            <option value="default">Default Mic</option>
+                            {audioInputs.map((d, idx) => (
+                              <option key={d.deviceId || idx} value={d.deviceId}>
+                                {d.label || `Microphone ${idx + 1}`}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                      {videoInputs.length > 0 && (
+                        <select
+                          value={selectedCamId}
+                          onChange={(e) => handleSwitchDevice('video', e.target.value)}
+                          aria-label="Select camera"
+                          className="bg-slate-900 border border-white/15 rounded px-1.5 py-0.5 text-[11px] text-slate-200 max-w-[170px] truncate"
+                        >
+                          <option value="default">Default Camera</option>
+                          {videoInputs.map((d, idx) => (
+                            <option key={d.deviceId || idx} value={d.deviceId}>
+                              {d.label || `Camera ${idx + 1}`}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
                     <div className="bg-slate-900 border-t border-white/10 px-4 py-3 flex flex-wrap items-center justify-center gap-2">
                       {!inLocalCall ? (
                         <>
                           <button
                             type="button"
+                            disabled={startingMedia}
                             onClick={() => void startLocalMedia(false)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146478] text-white text-xs font-medium"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146478] disabled:opacity-60 text-white text-xs font-medium"
                           >
-                            <Phone className="h-3.5 w-3.5" />
+                            {startingMedia ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Phone className="h-3.5 w-3.5" />}
                             Start Voice Call
                           </button>
                           <button
                             type="button"
+                            disabled={startingMedia}
                             onClick={() => void startLocalMedia(true)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white text-slate-900 hover:bg-slate-100 text-xs font-medium"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white text-slate-900 hover:bg-slate-100 disabled:opacity-60 text-xs font-medium"
                           >
-                            <Video className="h-3.5 w-3.5" />
-                            Start Video Call
+                            {startingMedia ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Video className="h-3.5 w-3.5" />}
+                            Start HD Video Call
                           </button>
                         </>
                       ) : (
@@ -610,7 +1411,7 @@ export function LiveCommsModal({
                             type="button"
                             onClick={toggleMic}
                             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium ${
-                              micEnabled ? 'bg-slate-700 text-white' : 'bg-red-600 text-white'
+                              micEnabled ? 'bg-slate-700 text-white hover:bg-slate-600' : 'bg-red-600 text-white hover:bg-red-700'
                             }`}
                           >
                             {micEnabled ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
@@ -620,7 +1421,7 @@ export function LiveCommsModal({
                             type="button"
                             onClick={toggleCam}
                             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium ${
-                              camEnabled ? 'bg-slate-700 text-white' : 'bg-slate-800 text-slate-300'
+                              camEnabled ? 'bg-slate-700 text-white hover:bg-slate-600' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
                             }`}
                           >
                             {camEnabled ? <Video className="h-3.5 w-3.5" /> : <VideoOff className="h-3.5 w-3.5" />}
@@ -630,7 +1431,7 @@ export function LiveCommsModal({
                             type="button"
                             onClick={() => void toggleScreenShare()}
                             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium ${
-                              screenSharing ? 'bg-[#0F4C5C] text-white' : 'bg-slate-700 text-white'
+                              screenSharing ? 'bg-[#0F4C5C] text-white' : 'bg-slate-700 text-white hover:bg-slate-600'
                             }`}
                           >
                             <MonitorUp className="h-3.5 w-3.5" />
@@ -653,40 +1454,59 @@ export function LiveCommsModal({
 
               {/* Right: Live Translation Sidecar */}
               <div className="lg:col-span-4 bg-white border border-[#E2E6EA] rounded-lg p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-display text-sm font-semibold text-slate-900 flex items-center gap-1.5">
                     <Languages className="h-4 w-4 text-[#0F4C5C]" />
-                    Live Call Captions &amp; Translate
+                    Live Captions &amp; Translate
                   </h3>
-                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-600">
-                    <input
-                      type="checkbox"
-                      checked={autoSpeak}
-                      onChange={(e) => setAutoSpeak(e.target.checked)}
-                    />
-                    Auto-speak
-                  </label>
+                  <div className="flex items-center gap-2 text-[11px] text-slate-600">
+                    <label className="inline-flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={autoTranslate}
+                        onChange={(e) => setAutoTranslate(e.target.checked)}
+                      />
+                      Auto
+                    </label>
+                    <label className="inline-flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={autoSpeak}
+                        onChange={(e) => setAutoSpeak(e.target.checked)}
+                      />
+                      Speak
+                    </label>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="flex items-center gap-1.5 text-xs">
                   <select
                     value={sourceCode}
-                    onChange={(e) => setSourceCode(e.target.value)}
+                    onChange={(e) => handleSourceLanguageChange(e.target.value)}
                     aria-label="Spoken source language"
-                    className="border border-[#E2E6EA] rounded px-2 py-1.5 bg-white"
+                    className="flex-1 min-w-0 border border-[#E2E6EA] rounded px-2 py-1.5 bg-white"
                   >
-                    <option value="auto">Auto-detect</option>
+                    <option value="auto">Auto ({sourceSpeechLocale})</option>
                     {TRANSLATION_LANGUAGES.map((l) => (
                       <option key={l.code} value={l.code}>
                         {l.label}
                       </option>
                     ))}
                   </select>
+                  <button
+                    type="button"
+                    onClick={handleSwapLanguages}
+                    title="Swap languages"
+                    aria-label="Swap languages"
+                    className="p-1.5 rounded border border-[#E2E6EA] hover:bg-slate-50 text-slate-600 shrink-0"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                  </button>
                   <select
                     value={targetCode}
-                    onChange={(e) => setTargetCode(e.target.value)}
+                    onChange={(e) => handleTargetLanguageChange(e.target.value)}
                     aria-label="Target translation language"
-                    className="border border-[#E2E6EA] rounded px-2 py-1.5 bg-white"
+                    className="flex-1 min-w-0 border border-[#E2E6EA] rounded px-2 py-1.5 bg-white"
                   >
                     {TRANSLATION_LANGUAGES.map((l) => (
                       <option key={l.code} value={l.code}>
@@ -696,24 +1516,86 @@ export function LiveCommsModal({
                   </select>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={toggleLiveInterpreter}
-                  className={`w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
-                    listening
-                      ? 'bg-red-600 hover:bg-red-700 text-white'
-                      : 'bg-[#0B1220] hover:bg-slate-800 text-white'
-                  }`}
-                >
-                  {listening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5 text-[#6FD0DF]" />}
-                  {listening ? 'Stop Live Interpreter' : 'Start Live Voice Interpreter'}
-                </button>
+                {/* Reliable HD Voice Recorder (works in every browser & iframe) */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <VoiceRecorderButton
+                      label="Record & Translate Voice"
+                      languageHint={sourceLangLabel}
+                      onTranscript={handleRecordedTranscript}
+                      onError={(msg) => setTranslateError(msg)}
+                    />
+                    {!isVoiceActive ? (
+                      <button
+                        type="button"
+                        onClick={startVoiceInput}
+                        title="Optional continuous browser captions (Chrome/Edge)"
+                        className="text-[11px] text-[#0F4C5C] hover:underline font-medium"
+                      >
+                        Live stream mode
+                      </button>
+                    ) : (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            voiceState === 'paused' ? resumeVoiceInput() : pauseVoiceInput()
+                          }
+                          className="px-2 py-1 rounded bg-amber-500 text-white text-[10px] font-medium"
+                        >
+                          {voiceState === 'paused' ? 'Resume' : 'Pause'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={stopListening}
+                          className="px-2 py-1 rounded bg-red-600 text-white text-[10px] font-medium"
+                        >
+                          Stop
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {isVoiceActive && (
+                    <p className="text-[10px] font-mono text-slate-500 flex items-center justify-between">
+                      <span>
+                        {voiceState === 'paused'
+                          ? 'Live stream paused'
+                          : voiceState === 'ducked'
+                            ? 'Mic auto-paused while speaking'
+                            : `Live stream · ${sourceSpeechLocale}`}
+                      </span>
+                      <span>{autoTranslate ? 'Auto-translate ON' : 'Dictate only'}</span>
+                    </p>
+                  )}
+                </div>
 
                 {interimText && (
-                  <p className="text-[11px] italic text-slate-500 bg-slate-50 border border-[#E2E6EA] rounded px-2.5 py-1.5">
-                    Listening: {interimText}
+                  <p className="text-[11px] italic text-slate-600 bg-slate-50 border border-[#E2E6EA] rounded px-2.5 py-1.5">
+                    Hearing: {interimText}
                   </p>
                 )}
+
+                {renderSpeechPlaybackBar(true)}
+
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span>Voice speed</span>
+                  <div className="inline-flex rounded border border-[#E2E6EA] overflow-hidden">
+                    {PLAYBACK_RATES.map((rate) => (
+                      <button
+                        key={rate}
+                        type="button"
+                        onClick={() => handleChangeSpeechRate(rate)}
+                        className={`px-1.5 py-0.5 font-mono text-[10px] ${
+                          speechRate === rate
+                            ? 'bg-[#0F4C5C] text-white'
+                            : 'bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {rate}×
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
                 <div className="flex gap-1.5">
                   <input
@@ -732,7 +1614,7 @@ export function LiveCommsModal({
                   />
                   <button
                     type="button"
-                    disabled={translating}
+                    disabled={translating || !draftText.trim()}
                     onClick={() => void runTranslation(draftText, true)}
                     className="px-2.5 py-1.5 rounded bg-[#0F4C5C] text-white text-xs font-medium disabled:opacity-60"
                   >
@@ -746,7 +1628,7 @@ export function LiveCommsModal({
                   </div>
                 )}
 
-                <div className="space-y-2 max-h-60 overflow-y-auto desk-scroll">
+                <div className="space-y-2 max-h-56 overflow-y-auto desk-scroll">
                   {transcript.length === 0 ? (
                     <p className="text-[11px] text-slate-400 text-center py-4">
                       Start the interpreter or type a phrase to see live dual-language captions.
@@ -754,16 +1636,40 @@ export function LiveCommsModal({
                   ) : (
                     transcript.map((item) => (
                       <div key={item.id} className="p-2.5 rounded bg-[#F8FAFC] border border-[#E2E6EA] space-y-1 text-xs">
-                        <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
-                          <span>{item.timestamp} · {item.sourceLang} → {item.targetLang}</span>
-                          <button
-                            type="button"
-                            onClick={() => speakText(item.translatedText, targetLangObj.speechLocale)}
-                            aria-label="Play translated audio"
-                            className="text-[#0F4C5C] hover:underline"
-                          >
-                            <Volume2 className="h-3 w-3" />
-                          </button>
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 font-mono">
+                          <span className="truncate">{item.timestamp} · {item.sourceLang} → {item.targetLang}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakText(
+                                  item.sourceText,
+                                  item.sourceLocale || findLocaleByLanguageLabel(item.sourceLang),
+                                  { id: `${item.id}-src`, voiceName: '' }
+                                )
+                              }
+                              title="Play original audio"
+                              aria-label="Play original audio"
+                              className="text-slate-500 hover:text-slate-800"
+                            >
+                              Orig
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakText(
+                                  item.translatedText,
+                                  item.targetLocale || findLocaleByLanguageLabel(item.targetLang),
+                                  { id: item.id, voiceName: '' }
+                                )
+                              }
+                              title="Play translated audio"
+                              aria-label="Play translated audio"
+                              className="text-[#0F4C5C] hover:underline"
+                            >
+                              <Volume2 className="h-3 w-3" />
+                            </button>
+                          </div>
                         </div>
                         <p className="text-slate-600">{item.sourceText}</p>
                         <p className="text-slate-900 font-medium">{item.translatedText}</p>
@@ -773,14 +1679,28 @@ export function LiveCommsModal({
                 </div>
 
                 {transcript.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleExportTranscript}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-[#E2E6EA] text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <Download className="h-3 w-3" />
-                    Export Call Transcript (.txt)
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleExportTranscript}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-[#E2E6EA] text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Download className="h-3 w-3" />
+                      Export (.txt)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTranscript([]);
+                        setLatestTranslation(null);
+                      }}
+                      title="Clear transcript"
+                      aria-label="Clear transcript"
+                      className="px-2 py-1.5 rounded border border-[#E2E6EA] text-[11px] text-slate-500 hover:text-red-700 hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -793,11 +1713,11 @@ export function LiveCommsModal({
                   <div className="flex flex-wrap items-center gap-2">
                     <select
                       value={sourceCode}
-                      onChange={(e) => setSourceCode(e.target.value)}
+                      onChange={(e) => handleSourceLanguageChange(e.target.value)}
                       aria-label="Source language"
                       className="text-xs border border-[#E2E6EA] rounded-md px-2.5 py-2 bg-white"
                     >
-                      <option value="auto">Auto-detect language</option>
+                      <option value="auto">Auto-detect (mic: {sourceSpeechLocale})</option>
                       {TRANSLATION_LANGUAGES.map((l) => (
                         <option key={l.code} value={l.code}>
                           {l.label}
@@ -806,13 +1726,7 @@ export function LiveCommsModal({
                     </select>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (sourceCode !== 'auto') {
-                          const prev = sourceCode;
-                          setSourceCode(targetCode);
-                          setTargetCode(prev);
-                        }
-                      }}
+                      onClick={handleSwapLanguages}
                       aria-label="Swap languages"
                       className="p-2 rounded-md border border-[#E2E6EA] hover:bg-slate-50 text-slate-600"
                     >
@@ -820,7 +1734,7 @@ export function LiveCommsModal({
                     </button>
                     <select
                       value={targetCode}
-                      onChange={(e) => setTargetCode(e.target.value)}
+                      onChange={(e) => handleTargetLanguageChange(e.target.value)}
                       aria-label="Target language"
                       className="text-xs border border-[#E2E6EA] rounded-md px-2.5 py-2 bg-white"
                     >
@@ -836,46 +1750,177 @@ export function LiveCommsModal({
                     <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
                       <input
                         type="checkbox"
+                        checked={autoTranslate}
+                        onChange={(e) => setAutoTranslate(e.target.checked)}
+                      />
+                      Auto-translate speech
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                      <input
+                        type="checkbox"
                         checked={autoSpeak}
                         onChange={(e) => setAutoSpeak(e.target.checked)}
                       />
-                      Auto-speak translation
+                      Auto-speak
                     </label>
-                    <button
-                      type="button"
-                      onClick={toggleLiveInterpreter}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium ${
-                        listening
-                          ? 'bg-red-600 text-white hover:bg-red-700'
-                          : 'bg-[#0B1220] text-white hover:bg-slate-800'
-                      }`}
-                    >
-                      {listening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5 text-[#6FD0DF]" />}
-                      {listening ? 'Stop Mic' : 'Live Voice Input'}
-                    </button>
+
+                    <VoiceRecorderButton
+                      label="Start Voice Input"
+                      languageHint={sourceLangLabel}
+                      onTranscript={handleRecordedTranscript}
+                      onError={(msg) => setTranslateError(msg)}
+                    />
+                    {!isVoiceActive ? (
+                      <button
+                        type="button"
+                        onClick={startVoiceInput}
+                        title="Optional continuous browser captions (Chrome/Edge)"
+                        className="px-2.5 py-2 rounded-md border border-[#E2E6EA] bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+                      >
+                        Live Stream
+                      </button>
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            voiceState === 'paused' ? resumeVoiceInput() : pauseVoiceInput()
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium ${
+                            voiceState === 'paused'
+                              ? 'bg-[#0F4C5C] hover:bg-[#0A3642] text-white'
+                              : 'bg-amber-500 hover:bg-amber-600 text-white'
+                          }`}
+                        >
+                          {voiceState === 'paused' ? (
+                            <>
+                              <Play className="h-3.5 w-3.5" />
+                              Resume
+                            </>
+                          ) : (
+                            <>
+                              <Pause className="h-3.5 w-3.5" />
+                              Pause
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={stopListening}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-medium bg-red-600 hover:bg-red-700 text-white"
+                        >
+                          <Square className="h-3.5 w-3.5" />
+                          Stop
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                {interimText && (
-                  <p className="text-xs italic text-slate-500 bg-slate-50 border border-[#E2E6EA] rounded px-3 py-2">
-                    Hearing: {interimText}
+                {/* Voice output settings: voice selector + playback speed */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E2E6EA] text-xs text-slate-600">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-slate-700">Output voice:</span>
+                    {matchingVoices.length > 0 ? (
+                      <select
+                        value={selectedVoiceName}
+                        onChange={(e) => setSelectedVoiceName(e.target.value)}
+                        aria-label="Output voice"
+                        className="text-xs border border-[#E2E6EA] rounded px-2 py-1 bg-white max-w-[240px]"
+                      >
+                        <option value="">Best match ({targetLangObj.speechLocale})</option>
+                        {matchingVoices.map((v) => (
+                          <option key={v.name} value={v.name}>
+                            {v.name} ({v.lang})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="text-[11px] text-amber-700">
+                        No dedicated {targetLangObj.label} voice installed on this device — using browser default.
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-slate-500">Speed</span>
+                    <div className="inline-flex rounded border border-[#E2E6EA] overflow-hidden">
+                      {PLAYBACK_RATES.map((rate) => (
+                        <button
+                          key={rate}
+                          type="button"
+                          onClick={() => handleChangeSpeechRate(rate)}
+                          className={`px-2 py-1 font-mono text-[11px] ${
+                            speechRate === rate
+                              ? 'bg-[#0F4C5C] text-white'
+                              : 'bg-white text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          {rate}×
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {isVoiceActive && (
+                  <p className="text-xs text-slate-700 bg-slate-50 border border-[#E2E6EA] rounded px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2">
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          voiceState === 'listening'
+                            ? 'bg-emerald-500 animate-pulse'
+                            : voiceState === 'ducked'
+                              ? 'bg-sky-500'
+                              : 'bg-amber-500'
+                        }`}
+                      />
+                      {voiceState === 'paused'
+                        ? 'Microphone paused — click Resume Mic to keep speaking.'
+                        : voiceState === 'ducked'
+                          ? 'Microphone temporarily paused while translated audio plays.'
+                          : interimText
+                            ? `Hearing: ${interimText}`
+                            : `Listening in ${sourceSpeechLocale}...`}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500">
+                      {autoTranslate ? 'Auto-translates on pause' : 'Appends to text box'}
+                    </span>
                   </p>
                 )}
 
+                {renderSpeechPlaybackBar(false)}
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-2">
-                    <label htmlFor="live-translate-input" className="text-xs font-semibold text-slate-700">
-                      Source Text / Spoken Input
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="live-translate-input" className="text-xs font-semibold text-slate-700">
+                        Source Text / Spoken Input
+                      </label>
+                      {draftText.trim() && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            speakText(draftText, sourceSpeechLocale, {
+                              id: 'draft-src',
+                              voiceName: '',
+                            })
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] text-slate-600 hover:text-slate-900 font-medium"
+                        >
+                          <Volume2 className="h-3 w-3" />
+                          Listen Source
+                        </button>
+                      )}
+                    </div>
                     <textarea
                       id="live-translate-input"
                       rows={7}
                       value={draftText}
                       onChange={(e) => setDraftText(e.target.value)}
-                      placeholder="Paste foreign intelligence notes, news, source debriefs, or speak with Live Voice Input..."
+                      placeholder="Paste foreign intelligence notes, news, source debriefs, or speak with Start Voice Input..."
                       className="w-full text-sm border border-[#E2E6EA] rounded-lg p-3 focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
                     />
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         disabled={translating || !draftText.trim()}
@@ -900,22 +1945,62 @@ export function LiveCommsModal({
                   </div>
 
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-700">
                         Translated Output ({targetLangObj.label})
                       </span>
                       {latestTranslation && (
-                        <div className="flex items-center gap-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
                           <button
                             type="button"
                             onClick={() =>
-                              speakText(latestTranslation.translatedText, targetLangObj.speechLocale)
+                              speakText(
+                                latestTranslation.translatedText,
+                                latestTranslation.targetLocale || targetLangObj.speechLocale,
+                                { id: latestTranslation.id }
+                              )
                             }
                             className="inline-flex items-center gap-1 text-[#0F4C5C] hover:underline font-medium"
                           >
-                            <Volume2 className="h-3.5 w-3.5" />
-                            Speak
+                            {speechState.activeId === latestTranslation.id &&
+                            speechState.status !== 'idle' ? (
+                              <RotateCcw className="h-3.5 w-3.5" />
+                            ) : (
+                              <Volume2 className="h-3.5 w-3.5" />
+                            )}
+                            {speechState.activeId === latestTranslation.id &&
+                            speechState.status !== 'idle'
+                              ? 'Replay'
+                              : 'Speak'}
                           </button>
+                          {speechState.status !== 'idle' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  speechState.status === 'paused'
+                                    ? speechPlayerRef.current?.resume()
+                                    : speechPlayerRef.current?.pause()
+                                }
+                                className="inline-flex items-center gap-1 text-slate-700 hover:underline font-medium"
+                              >
+                                {speechState.status === 'paused' ? (
+                                  <Play className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Pause className="h-3.5 w-3.5" />
+                                )}
+                                {speechState.status === 'paused' ? 'Resume' : 'Pause'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={stopSpeechPlayback}
+                                className="inline-flex items-center gap-1 text-red-700 hover:underline font-medium"
+                              >
+                                <Square className="h-3.5 w-3.5" />
+                                Stop
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             onClick={async () => {
@@ -957,25 +2042,85 @@ export function LiveCommsModal({
 
               {transcript.length > 0 && (
                 <div className="bg-white border border-[#E2E6EA] rounded-lg p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-display text-sm font-semibold text-slate-900">
                       Session Translation Log ({transcript.length})
                     </h3>
-                    <button
-                      type="button"
-                      onClick={handleExportTranscript}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#E2E6EA] text-xs font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      Export (.txt)
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleExportTranscript}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#E2E6EA] text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Export (.txt)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTranscript([]);
+                          setLatestTranslation(null);
+                          onNotify('Cleared translation log.');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#E2E6EA] text-xs font-medium text-slate-600 hover:text-red-700 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Clear Log
+                      </button>
+                    </div>
                   </div>
                   <div className="space-y-2 max-h-56 overflow-y-auto desk-scroll">
                     {transcript.map((item) => (
                       <div key={item.id} className="p-3 rounded bg-[#F8FAFC] border border-[#E2E6EA] text-xs space-y-1">
-                        <p className="font-mono text-[10px] text-slate-400">
-                          {item.timestamp} · {item.sourceLang} → {item.targetLang}
-                        </p>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-mono text-[10px] text-slate-400">
+                            {item.timestamp} · {item.sourceLang} → {item.targetLang}
+                          </p>
+                          <div className="flex items-center gap-2 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakText(
+                                  item.sourceText,
+                                  item.sourceLocale || findLocaleByLanguageLabel(item.sourceLang),
+                                  { id: `${item.id}-src`, voiceName: '' }
+                                )
+                              }
+                              className="text-slate-600 hover:text-slate-900 font-medium"
+                            >
+                              Source Audio
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                speakText(
+                                  item.translatedText,
+                                  item.targetLocale || findLocaleByLanguageLabel(item.targetLang),
+                                  { id: item.id, voiceName: '' }
+                                )
+                              }
+                              className="inline-flex items-center gap-1 text-[#0F4C5C] hover:underline font-medium"
+                            >
+                              <Volume2 className="h-3 w-3" />
+                              Speak
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(item.translatedText);
+                                  onNotify('Copied entry translation.');
+                                } catch {
+                                  onNotify('Clipboard unavailable.');
+                                }
+                              }}
+                              className="text-slate-600 hover:text-slate-900"
+                              aria-label="Copy translation entry"
+                            >
+                              <Copy className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
                         <p className="text-slate-600">{item.sourceText}</p>
                         <p className="text-slate-900 font-medium">{item.translatedText}</p>
                       </div>

@@ -295,3 +295,18 @@ export function buildConferenceRoomUrl(roomId: string, audioOnly = false): strin
   return `https://meet.jit.si/${safeRoom}${hash}`;
 }
 
+export type AutofillKind = 'case' | 'country' | 'research' | 'timeline' | 'humint';
+
+export interface AutofillResponse {
+  kind: AutofillKind;
+  fields: Record<string, string | number | string[]>;
+  generatedAt: string;
+}
+
+export async function autofillEntryAi(payload: {
+  kind: AutofillKind;
+  prompt: string;
+  context?: string;
+}): Promise<AutofillResponse> {
+  return postJson<AutofillResponse>('/api/ai/autofill', payload);
+}

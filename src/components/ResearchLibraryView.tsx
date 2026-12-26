@@ -32,6 +32,7 @@ import {
   formatProvenanceCitation,
 } from '../utils/analytics';
 import { InlineTranslateButton } from './InlineTranslateButton';
+import { AiAutofillBar } from './AiAutofillBar';
 
 interface ResearchLibraryViewProps {
   items: ResearchItem[];
@@ -356,6 +357,28 @@ export function ResearchLibraryView({
                   <X className="h-4 w-4" />
                 </button>
               </div>
+              <AiAutofillBar
+                kind="research"
+                placeholder="Paste a rough note or topic to auto-fill record..."
+                seedPrompt={title}
+                onNotify={onNotify}
+                onFill={(f) => {
+                  if (typeof f.title === 'string') setTitle(f.title);
+                  if (typeof f.source === 'string') setProjectTag(f.source);
+                  if (typeof f.sourceUrl === 'string' && f.sourceUrl.startsWith('http')) {
+                    setSourceUrl(f.sourceUrl);
+                  }
+                  if (typeof f.citationAuthor === 'string') setAuthor(f.citationAuthor);
+                  if (typeof f.citationYear === 'string') setYear(f.citationYear);
+                  if (typeof f.evidenceClass === 'string' && EVIDENCE_CLASSES.includes(f.evidenceClass as EvidenceClass)) {
+                    setEvidenceClass(f.evidenceClass as EvidenceClass);
+                  }
+                  if (Array.isArray(f.tags)) {
+                    setTags(f.tags.filter((t): t is string => typeof t === 'string').join(', '));
+                  }
+                  if (typeof f.summary === 'string') setFacts(f.summary);
+                }}
+              />
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                 <input
                   type="text"

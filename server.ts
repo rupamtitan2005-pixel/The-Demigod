@@ -24,6 +24,23 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+// Audio transcription requires v1beta (SDK 3.0+ defaults to v1).
+let cachedAudioClient: GoogleGenAI | null = null;
+function getAudioGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  if (!cachedAudioClient) {
+    cachedAudioClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedAudioClient;
+}
+
 function extractGeminiError(err: unknown): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('PERMISSION_DENIED') || raw.includes('403') || raw.includes('API_KEY_INVALID')) {
@@ -46,7 +63,14 @@ function extractGeminiError(err: unknown): { status: number; message: string } {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '12mb' }));
+  app.use((_req: Request, res: Response, next) => {
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(self "https://meet.jit.si"), microphone=(self "https://meet.jit.si"), display-capture=(self "https://meet.jit.si"), autoplay=(self "https://meet.jit.si"), clipboard-write=(self "https://meet.jit.si")'
+    );
+    next();
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, geminiConfigured: Boolean(getGeminiClient()) });
@@ -918,6 +942,223 @@ async function startServer() {
     res.json({
       ...result.data,
       targetLanguage,
+      generatedAt: new Date().toISOString(),
+    });
+  });
+
+  // Reliable Cross-Browser Voice Input Transcription (gemini-3.5-transcribe on v1beta)
+  app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
+    const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+    const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : 'audio/webm';
+    const languageHint =
+      typeof req.body?.languageHint === 'string' ? req.body.languageHint.trim().slice(0, 60) : '';
+
+    if (!audioBase64 || audioBase64.length < 32) {
+      res.status(400).json({ error: 'No audio recording was captured. Speak closer to the mic and try again.' });
+      return;
+    }
+    if (audioBase64.length > 10_000_000) {
+      res.status(400).json({ error: 'Audio recording is too large. Keep clips under 3 minutes.' });
+      return;
+    }
+
+    const baseMime = rawMime.split(';')[0].trim();
+    const allowedMimes = new Set([
+      'audio/webm',
+      'audio/mp4',
+      'audio/mpeg',
+      'audio/mp3',
+      'audio/wav',
+      'audio/ogg',
+      'audio/aac',
+      'audio/flac',
+    ]);
+    const mimeType = allowedMimes.has(baseMime) ? baseMime : 'audio/webm';
+
+    const audioAi = getAudioGeminiClient();
+    if (!audioAi) {
+      res.status(503).json({
+        error: 'Voice transcription requires a configured GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    try {
+      const prompt = languageHint && languageHint !== 'Auto-detect'
+        ? `Transcribe this spoken audio accurately in its original language (likely ${languageHint}). Return only the plain transcript text with proper punctuation, no commentary or labels.`
+        : 'Transcribe this spoken audio accurately in its original spoken language. Return only the plain transcript text with proper punctuation, no commentary or labels.';
+
+      const interaction = await audioAi.interactions.create({
+        model: 'gemini-3.5-transcribe',
+        input: [
+          {
+            type: 'audio',
+            data: audioBase64,
+            mime_type: mimeType,
+          },
+          {
+            type: 'text',
+            text: prompt,
+          },
+        ],
+        store: false,
+      });
+
+      const transcript = (interaction.output_text || '').trim();
+      res.json({
+        transcript,
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const mapped = extractGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // One-Click Automatic AI Data Entry (Cases, Countries, Research, Timeline, Source Debriefs)
+  app.post('/api/ai/autofill', async (req: Request, res: Response) => {
+    const kind = typeof req.body?.kind === 'string' ? req.body.kind.trim() : '';
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 800) : '';
+    const context =
+      typeof req.body?.context === 'string' ? req.body.context.trim().slice(0, 400) : '';
+
+    if (!prompt || prompt.length < 2) {
+      res.status(400).json({ error: 'Provide a short topic, country name, or note to auto-fill.' });
+      return;
+    }
+
+    const specs: Record<
+      string,
+      { sys: string; user: string; schema: Record<string, unknown> }
+    > = {
+      case: {
+        sys: 'You are a senior intelligence desk officer. Generate structured, realistic, neutral investigation case metadata based on the brief topic. Use plain professional language and never fabricate secret claims.',
+        user: `Topic: ${prompt}${context ? `\nContext: ${context}` : ''}\nReturn a concise title, geographic region, priority (High, Elevated, or Routine), and a 2-sentence investigation scope summary.`,
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            region: { type: 'string' },
+            priority: { type: 'string', enum: ['High', 'Elevated', 'Routine'] },
+            summary: { type: 'string' },
+          },
+          required: ['title', 'region', 'priority', 'summary'],
+        },
+      },
+      country: {
+        sys: 'You are a geospatial and macroeconomic research analyst. Return accurate baseline country metadata including official ISO 3166-1 alpha-2 code, geographic region, capital city, capital latitude/longitude in decimal degrees, and a neutral 2-sentence strategic overview.',
+        user: `Country / territory: ${prompt}${context ? `\nContext: ${context}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            isoCode: { type: 'string' },
+            region: { type: 'string' },
+            capital: { type: 'string' },
+            lat: { type: 'number' },
+            lng: { type: 'number' },
+            overview: { type: 'string' },
+          },
+          required: ['name', 'isoCode', 'region', 'capital', 'lat', 'lng', 'overview'],
+        },
+      },
+      research: {
+        sys: 'You are an intelligence archivist cataloging open-source research notes. Produce a structured record with neutral tone, realistic evidence classification, suggested tags, and clear source citation fields without inventing fake URLs.',
+        user: `Note / topic: ${prompt}${context ? `\nContext: ${context}` : ''}\nLeave sourceUrl empty unless the user explicitly included a valid URL.`,
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            source: { type: 'string' },
+            sourceUrl: { type: 'string' },
+            citationAuthor: { type: 'string' },
+            citationYear: { type: 'string' },
+            evidenceClass: {
+              type: 'string',
+              enum: [
+                'Verified fact',
+                'Multiple-source corroboration',
+                'Single-source reporting',
+                'Analytical inference',
+                'Unverified claim',
+                'Hypothesis',
+              ],
+            },
+            tags: { type: 'array', items: { type: 'string' } },
+            summary: { type: 'string' },
+          },
+          required: [
+            'title',
+            'source',
+            'sourceUrl',
+            'citationAuthor',
+            'citationYear',
+            'evidenceClass',
+            'tags',
+            'summary',
+          ],
+        },
+      },
+      timeline: {
+        sys: 'You are a strategic chronologist structuring timeline events. Return an ISO date (YYYY-MM-DD, using today if unspecified), concise title, category, evidenceClass, sourceRef, and a neutral 1-2 sentence description.',
+        user: `Event note: ${prompt}${context ? `\nContext: ${context}` : ''}\nCurrent UTC date: ${new Date().toISOString().slice(0, 10)}`,
+        schema: {
+          type: 'object',
+          properties: {
+            date: { type: 'string' },
+            title: { type: 'string' },
+            category: {
+              type: 'string',
+              enum: ['Political', 'Economic', 'Diplomatic', 'Infrastructure', 'Security', 'Environmental'],
+            },
+            evidenceClass: {
+              type: 'string',
+              enum: [
+                'Verified fact',
+                'Multiple-source corroboration',
+                'Single-source reporting',
+                'Analytical inference',
+                'Unverified claim',
+                'Hypothesis',
+              ],
+            },
+            sourceRef: { type: 'string' },
+            description: { type: 'string' },
+          },
+          required: ['date', 'title', 'category', 'evidenceClass', 'sourceRef', 'description'],
+        },
+      },
+      humint: {
+        sys: 'You are a HUMINT debrief officer creating a structured source-log draft using the Admiralty grading system (reliability A-F, credibility 1-6). Never invent real people names; use an uppercase callsign codename.',
+        user: `Debrief note: ${prompt}${context ? `\nContext: ${context}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            codename: { type: 'string' },
+            roleDescription: { type: 'string' },
+            reliability: { type: 'string', enum: ['A', 'B', 'C', 'D', 'E', 'F'] },
+            credibility: { type: 'string', enum: ['1', '2', '3', '4', '5', '6'] },
+            summary: { type: 'string' },
+          },
+          required: ['codename', 'roleDescription', 'reliability', 'credibility', 'summary'],
+        },
+      },
+    };
+
+    const spec = specs[kind];
+    if (!spec) {
+      res.status(400).json({ error: 'Unsupported auto-fill entry type.' });
+      return;
+    }
+
+    const result = await runStructuredAi(spec.sys, spec.user, spec.schema);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({
+      kind,
+      fields: result.data,
       generatedAt: new Date().toISOString(),
     });
   });

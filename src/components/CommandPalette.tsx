@@ -9,8 +9,10 @@ import {
   FolderOpen,
   GitFork,
   Globe2,
+  Languages,
   LayoutDashboard,
   MapPin,
+  MessageSquare,
   Network,
   Newspaper,
   Radar,
@@ -18,6 +20,7 @@ import {
   Search,
   TrendingUp,
   UserCheck,
+  Video,
   X,
 } from 'lucide-react';
 import type { LabTab, NavSection, OsintTab, WorkspaceState } from '../types/intel';
@@ -60,6 +63,9 @@ const MODULE_ITEMS: Array<{
   { key: '08', id: 'osint', osintTab: 'graph', title: 'Knowledge Graph', subtitle: 'Connected entity and relationship link graph', icon: GitFork },
   { key: '09', id: 'library', title: 'Research Archive', subtitle: 'Notes, documents, evidence grades, and audit trail', icon: Archive },
   { key: '10', id: 'reports', title: 'Report Studio', subtitle: 'PDF, Word, Markdown, CSV, GeoJSON, BibTeX export', icon: FileBarChart2 },
+  { key: 'chat', id: 'chat', title: 'Agent Chat', subtitle: 'Real-time team channels with translation and voice notes', icon: MessageSquare },
+  { key: 'video', id: 'video', title: 'Video & Voice', subtitle: 'HD video conferences, voice briefings, and live captions', icon: Video },
+  { key: 'translate', id: 'translate', title: 'Live Translator', subtitle: 'Multi-language voice and text translation studio', icon: Languages },
   { key: 'news', id: 'news', title: 'Live News', subtitle: 'Real-time open-source news briefings and citations', icon: Newspaper },
   { key: 'timeline', id: 'timeline', title: 'Timeline Engine', subtitle: 'Chronological events and milestone ledger', icon: CalendarClock },
   { key: 'cases', id: 'cases', title: 'Cases', subtitle: 'Active investigation dossiers and field notes', icon: FolderOpen },

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
 import type { CasePriority } from '../types/intel';
+import { AiAutofillBar } from './AiAutofillBar';
 
 interface NewCaseModalProps {
   open: boolean;
@@ -59,6 +60,20 @@ export function NewCaseModal({ open, onClose, onCreate }: NewCaseModalProps) {
           </button>
         </div>
         <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
+          <AiAutofillBar
+            kind="case"
+            placeholder="Describe case (e.g. Red Sea cable disruption)..."
+            seedPrompt={title}
+            onFill={(f) => {
+              if (typeof f.title === 'string') setTitle(f.title);
+              if (typeof f.region === 'string') setRegion(f.region);
+              if (f.priority === 'High' || f.priority === 'Elevated' || f.priority === 'Routine') {
+                setPriority(f.priority);
+              }
+              if (typeof f.summary === 'string') setSummary(f.summary);
+              setError(null);
+            }}
+          />
           {error && (
             <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2">
               {error}

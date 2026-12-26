@@ -7,12 +7,15 @@ import {
   FolderOpen,
   GitFork,
   Globe2,
+  Languages,
   LayoutDashboard,
+  MessageSquare,
   Network,
   Newspaper,
   Radar,
   Scale,
   TrendingUp,
+  Video,
   X,
 } from 'lucide-react';
 import type { LabTab, NavSection, OsintTab } from '../types/intel';
@@ -60,6 +63,14 @@ const NAV_GROUPS: NavGroup[] = [
       { key: '08', code: '08', section: 'osint', osintTab: 'graph', label: 'Knowledge Graph', icon: GitFork },
       { key: '09', code: '09', section: 'library', label: 'Research Archive', icon: Archive },
       { key: '10', code: '10', section: 'reports', label: 'Report Studio', icon: FileBarChart2 },
+    ],
+  },
+  {
+    heading: 'Communications',
+    items: [
+      { key: 'chat', section: 'chat', label: 'Agent Chat', icon: MessageSquare },
+      { key: 'video', section: 'video', label: 'Video & Voice', icon: Video },
+      { key: 'translate', section: 'translate', label: 'Live Translator', icon: Languages },
     ],
   },
   {

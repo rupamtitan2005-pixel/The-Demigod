@@ -7,6 +7,7 @@ import {
   type TimelineCategory,
   type TimelineEvent,
 } from '../types/intel';
+import { AiAutofillBar } from './AiAutofillBar';
 
 interface TimelineViewProps {
   events: TimelineEvent[];
@@ -104,6 +105,25 @@ export function TimelineView({
           <h2 className="font-display text-sm font-semibold text-slate-900">
             New Timeline Entry
           </h2>
+          <AiAutofillBar
+            kind="timeline"
+            placeholder="Describe event (e.g. Suez transit agreement signed Dec 2026)..."
+            seedPrompt={title}
+            context={countryName(countryId)}
+            onNotify={onNotify}
+            onFill={(f) => {
+              if (typeof f.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(f.date)) setDate(f.date.slice(0, 10));
+              if (typeof f.title === 'string') setTitle(f.title);
+              if (typeof f.category === 'string' && CATEGORIES.includes(f.category as TimelineCategory)) {
+                setCategory(f.category as TimelineCategory);
+              }
+              if (typeof f.evidenceClass === 'string' && EVIDENCE_CLASSES.includes(f.evidenceClass as EvidenceClass)) {
+                setEvidenceClass(f.evidenceClass as EvidenceClass);
+              }
+              if (typeof f.sourceRef === 'string') setSourceRef(f.sourceRef);
+              if (typeof f.description === 'string') setDescription(f.description);
+            }}
+          />
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <input
               type="date"

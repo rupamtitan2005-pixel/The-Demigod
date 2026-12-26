@@ -7,6 +7,7 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
+import { AiAutofillBar } from './AiAutofillBar';
 import type {
   BriefAnalysis,
   EntityLink,
@@ -413,6 +414,30 @@ export function OsintHumintView({
               <Plus className="h-4 w-4 text-[#0F4C5C]" />
               Log Source Debrief
             </h2>
+            <AiAutofillBar
+              kind="humint"
+              placeholder="Paste debrief note to auto-grade & fill..."
+              seedPrompt={debriefSummary}
+              onNotify={onNotify}
+              onFill={(f) => {
+                if (typeof f.codename === 'string') setCodename(f.codename.toUpperCase());
+                if (typeof f.roleDescription === 'string') setRoleDesc(f.roleDescription);
+                if (
+                  typeof f.reliability === 'string' &&
+                  ['A', 'B', 'C', 'D', 'E', 'F'].includes(f.reliability)
+                ) {
+                  setReliability(f.reliability as SourceReliability);
+                }
+                if (
+                  typeof f.credibility === 'string' &&
+                  ['1', '2', '3', '4', '5', '6'].includes(f.credibility)
+                ) {
+                  setCredibility(f.credibility as InfoCredibility);
+                }
+                if (typeof f.summary === 'string') setDebriefSummary(f.summary);
+                setHumintError(null);
+              }}
+            />
             {humintError && (
               <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-2.5 py-1.5">
                 {humintError}

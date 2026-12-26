@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
 // Register early Google Maps Demo Key quota/auth failure listeners
@@ -20,4 +21,8 @@ console.error = (...args: unknown[]) => {
 // Register service worker for installable offline-capable PWA shell
 registerSW({ immediate: true });
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+);

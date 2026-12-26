@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
+import type { User } from 'firebase/auth';
 import type {
   CaseNote,
   CasePriority,
@@ -48,11 +49,33 @@ import { AgentGuideView, type WorkspaceAccessRole } from './components/AgentGuid
 import { NewCaseModal } from './components/NewCaseModal';
 import { CommandPalette } from './components/CommandPalette';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AgentChatDrawer } from './components/AgentChatDrawer';
 import {
   LiveCommsModal,
   type CommsHubContext,
-  type CommsHubTab,
 } from './components/LiveCommsModal';
+import {
+  CloudAuthControl,
+  type CloudSyncStatus,
+} from './components/CloudAuthControl';
+import {
+  computeSliceDigests,
+  mergeSlicesIntoWorkspace,
+  partitionWorkspaceSlices,
+  type SliceKey,
+} from './utils/cloudSlices';
+import {
+  ensureUserProfileAndPii,
+  getQuotaUpgradeUrl,
+  isQuotaExceededError,
+  logCloudAuditEvent,
+  pullSlicesFromCloud,
+  pushChangedSlicesToCloud,
+  signInWithGoogle,
+  signOutAnalyst,
+  subscribeAuth,
+  subscribeToUserSlices,
+} from './utils/firebase';
 
 const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
 
@@ -91,12 +114,19 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [newCaseOpen, setNewCaseOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [commsOpen, setCommsOpen] = useState(false);
   const [commsContext, setCommsContext] = useState<CommsHubContext>({
     roomLabel: 'meridian-command',
     initialTab: 'video',
   });
   const [accessRole, setAccessRole] = useState<WorkspaceAccessRole>('Lead Analyst');
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('offline');
+  const [lastSyncedLabel, setLastSyncedLabel] = useState<string | null>(null);
+  const lastDigestsRef = useRef<Partial<Record<SliceKey, string>>>({});
+  const knownExistingSlicesRef = useRef<Set<SliceKey>>(new Set());
+  const isApplyingRemoteRef = useRef(false);
+  const cloudInitializedRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [mapFocusRequest, setMapFocusRequest] = useState<{
@@ -106,10 +136,129 @@ export default function App() {
     nonce: number;
   } | null>(null);
 
-  // Persist state to localStorage on updates
+  // Persist state to localStorage on updates (offline-capable cache)
   useEffect(() => {
     saveWorkspaceState(state);
   }, [state]);
+
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    const unsub = subscribeAuth((nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setSyncStatus('offline');
+        cloudInitializedRef.current = false;
+        lastDigestsRef.current = {};
+        knownExistingSlicesRef.current = new Set();
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Attach live Firestore sync listener strictly when authReady && user.uid
+  const uid = user?.uid ?? null;
+  useEffect(() => {
+    if (!authReady || !uid || !user) return;
+    let active = true;
+    let unsubSlices: (() => void) | null = null;
+    setSyncStatus('syncing');
+
+    void (async () => {
+      try {
+        await ensureUserProfileAndPii(user);
+        if (!active) return;
+
+        unsubSlices = subscribeToUserSlices(
+          uid,
+          (remoteSlices) => {
+            if (!active) return;
+            const keys = Object.keys(remoteSlices) as SliceKey[];
+            keys.forEach((k) => knownExistingSlicesRef.current.add(k));
+            if (keys.length === 0) {
+              cloudInitializedRef.current = true;
+              setSyncStatus('synced');
+              setLastSyncedLabel(nowUtcLabel().slice(11, 16) + 'Z');
+              return;
+            }
+            const nextDigests = { ...lastDigestsRef.current };
+            let hasDiff = false;
+            for (const key of keys) {
+              const serialized = JSON.stringify(remoteSlices[key]);
+              if (nextDigests[key] !== serialized) {
+                nextDigests[key] = serialized;
+                hasDiff = true;
+              }
+            }
+            lastDigestsRef.current = nextDigests;
+            cloudInitializedRef.current = true;
+            if (hasDiff) {
+              isApplyingRemoteRef.current = true;
+              setState((prev) => mergeSlicesIntoWorkspace(prev, remoteSlices));
+              window.setTimeout(() => {
+                isApplyingRemoteRef.current = false;
+              }, 100);
+            }
+            setSyncStatus('synced');
+            setLastSyncedLabel(nowUtcLabel().slice(11, 16) + 'Z');
+          },
+          (err) => {
+            if (!active) return;
+            setSyncStatus('error');
+            if (isQuotaExceededError(err)) {
+              notify(`Cloud quota exceeded. Upgrade link: ${getQuotaUpgradeUrl()}`);
+            }
+          }
+        );
+      } catch (err) {
+        if (!active) return;
+        setSyncStatus('error');
+        if (isQuotaExceededError(err)) {
+          notify(`Cloud quota exceeded. Upgrade link: ${getQuotaUpgradeUrl()}`);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+      if (unsubSlices) unsubSlices();
+    };
+  }, [authReady, uid, user]);
+
+  // Debounced changed-slice cloud push (>= 2s), skipping mount & snapshot writes
+  useEffect(() => {
+    if (!authReady || !uid || !cloudInitializedRef.current) return;
+    if (isApplyingRemoteRef.current) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const preview = partitionWorkspaceSlices(state);
+          const nextDigests = computeSliceDigests(preview);
+          const anyChanged = (Object.keys(nextDigests) as SliceKey[]).some(
+            (k) => lastDigestsRef.current[k] !== nextDigests[k]
+          );
+          if (!anyChanged) return;
+          setSyncStatus('syncing');
+          const res = await pushChangedSlicesToCloud(
+            uid,
+            state,
+            lastDigestsRef.current,
+            knownExistingSlicesRef.current,
+            false
+          );
+          lastDigestsRef.current = res.digests;
+          setSyncStatus('synced');
+          setLastSyncedLabel(nowUtcLabel().slice(11, 16) + 'Z');
+        } catch (err) {
+          setSyncStatus('error');
+          if (isQuotaExceededError(err)) {
+            notify('Daily cloud write quota exceeded. Local offline cache remains active.');
+          }
+        }
+      })();
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [authReady, uid, state]);
 
   // Listen for Google Maps Platform quota/auth events
   useEffect(() => {
@@ -156,6 +305,11 @@ export default function App() {
     setMapFocusRequest({ lat, lng, label, nonce: Date.now() });
     setActiveSection('maps');
     notify(`Centered Satellite Atlas on ${label}.`);
+  };
+
+  const handleOpenComms = (ctx: CommsHubContext) => {
+    setCommsContext(ctx);
+    handleNavigate(ctx.initialTab === 'translate' ? 'translate' : 'video');
   };
 
   const handleCreateCase = (
@@ -697,6 +851,83 @@ export default function App() {
             activeOsintTab={osintTab}
             activeLabTab={labTab}
             activeCase={activeCase}
+            cloudControl={
+              <CloudAuthControl
+                user={user}
+                authReady={authReady}
+                syncStatus={syncStatus}
+                lastSyncedLabel={lastSyncedLabel}
+                onSignIn={() => {
+                  void (async () => {
+                    try {
+                      const signedUser = await signInWithGoogle();
+                      notify(`Signed in as ${signedUser.displayName || signedUser.email}. Cloud sync active.`);
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : 'Google Sign-In cancelled or blocked.');
+                    }
+                  })();
+                }}
+                onSignOut={() => {
+                  void (async () => {
+                    await signOutAnalyst();
+                    notify('Signed out. Offline local cache remains available.');
+                  })();
+                }}
+                onPushNow={() => {
+                  if (!uid) return;
+                  void (async () => {
+                    setSyncStatus('syncing');
+                    try {
+                      const res = await pushChangedSlicesToCloud(
+                        uid,
+                        state,
+                        lastDigestsRef.current,
+                        knownExistingSlicesRef.current,
+                        true
+                      );
+                      lastDigestsRef.current = res.digests;
+                      await logCloudAuditEvent(
+                        uid,
+                        'CLOUD_SYNC_PUSH',
+                        'Workspace',
+                        `Synced ${res.writtenCount} workspace slice(s) to cloud.`
+                      );
+                      setSyncStatus('synced');
+                      setLastSyncedLabel(nowUtcLabel().slice(11, 16) + 'Z');
+                      notify(`Saved ${res.writtenCount} workspace slice(s) to cloud.`);
+                    } catch (err) {
+                      setSyncStatus('error');
+                      notify(err instanceof Error ? err.message : 'Cloud save failed.');
+                    }
+                  })();
+                }}
+                onPullNow={() => {
+                  if (!uid) return;
+                  void (async () => {
+                    setSyncStatus('syncing');
+                    try {
+                      const remote = await pullSlicesFromCloud(uid);
+                      const count = Object.keys(remote).length;
+                      if (count > 0) {
+                        isApplyingRemoteRef.current = true;
+                        setState((prev) => mergeSlicesIntoWorkspace(prev, remote));
+                        window.setTimeout(() => {
+                          isApplyingRemoteRef.current = false;
+                        }, 100);
+                        notify(`Pulled ${count} workspace slice(s) from cloud.`);
+                      } else {
+                        notify('No cloud snapshot found yet. Use Save Cloud to upload this workspace.');
+                      }
+                      setSyncStatus('synced');
+                      setLastSyncedLabel(nowUtcLabel().slice(11, 16) + 'Z');
+                    } catch (err) {
+                      setSyncStatus('error');
+                      notify(err instanceof Error ? err.message : 'Cloud pull failed.');
+                    }
+                  })();
+                }}
+              />
+            }
             onOpenMobile={() => setMobileMenuOpen(true)}
             onNewCase={() => {
               if (accessRole === 'Viewer') {
@@ -706,14 +937,6 @@ export default function App() {
               setNewCaseOpen(true);
             }}
             onOpenSearch={() => setCommandPaletteOpen(true)}
-            onOpenComms={(tab: CommsHubTab) => {
-              setCommsContext({
-                roomLabel: activeCase ? activeCase.code : 'meridian-command',
-                initialTab: tab,
-                initialText: activeCase ? `${activeCase.title}\n${activeCase.summary}` : undefined,
-              });
-              setCommsOpen(true);
-            }}
             onGoToSection={(sec) => handleNavigate(sec)}
           />
 
@@ -746,10 +969,7 @@ export default function App() {
                 onMergeLiveIndicators={handleMergeLiveIndicators}
                 onDeleteIndicator={handleDeleteIndicator}
                 onJumpToMap={handleJumpToMap}
-                onOpenComms={(ctx) => {
-                  setCommsContext(ctx);
-                  setCommsOpen(true);
-                }}
+                onOpenComms={handleOpenComms}
                 onNotify={notify}
               />
             )}
@@ -781,10 +1001,7 @@ export default function App() {
                   onAddOverlay={handleAddOverlay}
                   onDeleteOverlay={handleDeleteOverlay}
                   onSelectCase={(id) => setState((prev) => ({ ...prev, activeCaseId: id }))}
-                  onOpenComms={(ctx) => {
-                    setCommsContext(ctx);
-                    setCommsOpen(true);
-                  }}
+                  onOpenComms={handleOpenComms}
                   onNotify={notify}
                 />
               </APIProvider>
@@ -827,10 +1044,7 @@ export default function App() {
             {activeSection === 'reports' && (
               <ReportStudioView
                 state={state}
-                onOpenComms={(ctx) => {
-                  setCommsContext(ctx);
-                  setCommsOpen(true);
-                }}
+                onOpenComms={handleOpenComms}
                 onNotify={notify}
               />
             )}
@@ -842,6 +1056,7 @@ export default function App() {
                 dispatches={state.newsDispatches}
                 onSaveDispatch={handleSaveDispatch}
                 onDeleteDispatch={handleDeleteDispatch}
+                onOpenComms={handleOpenComms}
                 onNotify={notify}
               />
             )}
@@ -865,10 +1080,7 @@ export default function App() {
                 onSaveAnalysisToCase={(caseId, text) =>
                   handleAddCaseNote(caseId, 'OSINT Find', text)
                 }
-                onOpenComms={(ctx) => {
-                  setCommsContext(ctx);
-                  setCommsOpen(true);
-                }}
+                onOpenComms={handleOpenComms}
                 onNotify={notify}
               />
             )}
@@ -886,10 +1098,48 @@ export default function App() {
                 onDeleteCase={handleDeleteCase}
                 onOpenNewCase={() => setNewCaseOpen(true)}
                 onGoToMaps={() => handleNavigate('maps')}
-                onOpenComms={(ctx) => {
-                  setCommsContext(ctx);
-                  setCommsOpen(true);
+                onOpenComms={handleOpenComms}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'chat' && (
+              <AgentChatDrawer
+                open
+                embedded
+                user={user}
+                activeCaseCode={activeCase?.code}
+                onClose={() => handleNavigate('overview')}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'video' && (
+              <LiveCommsModal
+                open
+                embedded
+                fixedMode="video"
+                context={{
+                  ...commsContext,
+                  roomLabel: commsContext.roomLabel || activeCase?.code || 'meridian-command',
+                  initialTab: 'video',
                 }}
+                onClose={() => handleNavigate('overview')}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'translate' && (
+              <LiveCommsModal
+                open
+                embedded
+                fixedMode="translate"
+                context={{
+                  ...commsContext,
+                  roomLabel: commsContext.roomLabel || activeCase?.code || 'meridian-command',
+                  initialTab: 'translate',
+                }}
+                onClose={() => handleNavigate('overview')}
                 onNotify={notify}
               />
             )}
@@ -929,13 +1179,6 @@ export default function App() {
         onSelectCountry={(id) => setState((prev) => ({ ...prev, activeCountryId: id }))}
         onSelectCase={(id) => setState((prev) => ({ ...prev, activeCaseId: id }))}
         onJumpToMap={handleJumpToMap}
-      />
-
-      <LiveCommsModal
-        open={commsOpen}
-        context={commsContext}
-        onClose={() => setCommsOpen(false)}
-        onNotify={notify}
       />
 
       <OfflineIndicator />

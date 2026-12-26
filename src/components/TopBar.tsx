@@ -1,18 +1,17 @@
-import { useEffect, useState } from 'react';
-import { Languages, Menu, Plus, Search, Video } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Menu, Plus, Search } from 'lucide-react';
 import type { IntelCase, LabTab, NavSection, OsintTab } from '../types/intel';
 import { PWAInstallButton } from './PWAInstallButton';
-import type { CommsHubTab } from './LiveCommsModal';
 
 interface TopBarProps {
   activeSection: NavSection;
   activeOsintTab: OsintTab;
   activeLabTab: LabTab;
   activeCase?: IntelCase;
+  cloudControl?: ReactNode;
   onOpenMobile: () => void;
   onNewCase: () => void;
   onOpenSearch: () => void;
-  onOpenComms: (tab: CommsHubTab) => void;
   onGoToSection: (section: NavSection) => void;
 }
 
@@ -27,6 +26,9 @@ const SECTION_TITLES: Record<NavSection, string> = {
   news: 'Live News',
   timeline: 'Timeline Engine',
   cases: 'Cases',
+  video: 'Video & Voice',
+  translate: 'Live Translator',
+  chat: 'Agent Chat',
   guide: 'Agent Guide',
 };
 
@@ -49,10 +51,10 @@ export function TopBar({
   activeOsintTab,
   activeLabTab,
   activeCase,
+  cloudControl,
   onOpenMobile,
   onNewCase,
   onOpenSearch,
-  onOpenComms,
   onGoToSection,
 }: TopBarProps) {
   const [zulu, setZulu] = useState(() => formatZuluTime(new Date()));
@@ -107,28 +109,6 @@ export function TopBar({
 
         <button
           type="button"
-          onClick={() => onOpenComms('video')}
-          aria-label="Open voice call and video conference hub"
-          title="Call & Video Conference"
-          className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-2 rounded-lg border border-[#DFE4EA] bg-[#F8FAFC] hover:bg-slate-100 text-slate-700 hover:text-slate-900 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C]"
-        >
-          <Video className="h-3.5 w-3.5 text-[#0F4C5C]" />
-          <span className="hidden md:inline">Call / Video</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onOpenComms('translate')}
-          aria-label="Open live voice and text translator"
-          title="Live Translate"
-          className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-2 rounded-lg border border-[#DFE4EA] bg-[#F8FAFC] hover:bg-slate-100 text-slate-700 hover:text-slate-900 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C]"
-        >
-          <Languages className="h-3.5 w-3.5 text-[#0F4C5C]" />
-          <span className="hidden xl:inline">Translate</span>
-        </button>
-
-        <button
-          type="button"
           onClick={onOpenSearch}
           aria-label="Search dossiers, cases, and atlas pins"
           className="inline-flex items-center gap-2 px-2 sm:px-3 py-2 rounded-lg border border-[#DFE4EA] bg-[#F8FAFC] hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-xs transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C]"
@@ -139,6 +119,8 @@ export function TopBar({
         </button>
 
         <PWAInstallButton />
+
+        {cloudControl}
 
         <button
           type="button"

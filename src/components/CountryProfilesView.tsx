@@ -23,6 +23,7 @@ import {
 import { countByEvidenceClass } from '../utils/research';
 import { computeCountryRiskProfile } from '../utils/analytics';
 import { InlineTranslateButton } from './InlineTranslateButton';
+import { AiAutofillBar } from './AiAutofillBar';
 import type { CommsHubContext } from './LiveCommsModal';
 
 interface CountryProfilesViewProps {
@@ -251,6 +252,21 @@ export function CountryProfilesView({
               <X className="h-4 w-4" />
             </button>
           </div>
+          <AiAutofillBar
+            kind="country"
+            placeholder="Country name (e.g. Switzerland, Japan, Brazil)..."
+            seedPrompt={newName}
+            onNotify={onNotify}
+            onFill={(f) => {
+              if (typeof f.name === 'string') setNewName(f.name);
+              if (typeof f.isoCode === 'string') setNewIso(f.isoCode.toUpperCase().slice(0, 3));
+              if (typeof f.region === 'string') setNewRegion(f.region);
+              if (typeof f.capital === 'string') setNewCapital(f.capital);
+              if (typeof f.lat === 'number' && Number.isFinite(f.lat)) setNewLat(String(f.lat));
+              if (typeof f.lng === 'number' && Number.isFinite(f.lng)) setNewLng(String(f.lng));
+              if (typeof f.overview === 'string') setNewOverview(f.overview);
+            }}
+          />
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <input
               type="text"
