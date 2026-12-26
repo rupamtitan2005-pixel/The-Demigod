@@ -382,11 +382,30 @@ export default function App() {
     }));
   };
 
+  const handleDeleteCaseNote = (caseId: string, noteId: string) => {
+    setState((prev) => ({
+      ...prev,
+      cases: prev.cases.map((c) =>
+        c.id === caseId
+          ? {
+              ...c,
+              updatedAt: nowUtcLabel(),
+              notes: c.notes.filter((n) => n.id !== noteId),
+            }
+          : c
+      ),
+    }));
+  };
+
   const handleDeleteCase = (caseId: string) => {
     setState((prev) => {
+      const removed = prev.cases.find((c) => c.id === caseId);
       const remaining = prev.cases.filter((c) => c.id !== caseId);
       return {
         ...prev,
+        auditLog: removed
+          ? prependAudit(prev, 'Deleted Case', removed.code, removed.title)
+          : prev.auditLog,
         cases: remaining,
         activeCaseId:
           prev.activeCaseId === caseId ? (remaining[0]?.id ?? '') : prev.activeCaseId,
@@ -431,6 +450,30 @@ export default function App() {
         c.id === id ? { ...c, ...patch, updatedAt: nowUtcLabel() } : c
       ),
     }));
+  };
+
+  const handleDeleteCountry = (countryId: string) => {
+    setState((prev) => {
+      const removed = prev.countries.find((c) => c.id === countryId);
+      const remaining = prev.countries.filter((c) => c.id !== countryId);
+      const nextSwot = { ...prev.swotByCountry };
+      delete nextSwot[countryId];
+      const nextPestle = { ...prev.pestleByCountry };
+      delete nextPestle[countryId];
+      return {
+        ...prev,
+        auditLog: removed
+          ? prependAudit(prev, 'Deleted Country', removed.name, `Removed profile (${removed.isoCode}).`)
+          : prev.auditLog,
+        countries: remaining,
+        activeCountryId:
+          prev.activeCountryId === countryId ? (remaining[0]?.id ?? '') : prev.activeCountryId,
+        swotByCountry: nextSwot,
+        pestleByCountry: nextPestle,
+        frameworkScores: prev.frameworkScores.filter((r) => r.countryId !== countryId),
+        riskDependencies: prev.riskDependencies.filter((r) => r.countryId !== countryId),
+      };
+    });
   };
 
   const handleUpdateParameter = (
@@ -558,6 +601,14 @@ export default function App() {
     }));
   };
 
+  const handleDeleteAlert = (alertId: string) => {
+    setState((prev) => ({
+      ...prev,
+      alerts: prev.alerts.filter((a) => a.id !== alertId),
+    }));
+    notify('Alert removed.');
+  };
+
   const handleToggleTask = (taskId: string) => {
     setState((prev) => ({
       ...prev,
@@ -581,6 +632,14 @@ export default function App() {
         ...prev.calendarTasks,
       ],
     }));
+  };
+
+  const handleDeleteTask = (taskId: string) => {
+    setState((prev) => ({
+      ...prev,
+      calendarTasks: prev.calendarTasks.filter((t) => t.id !== taskId),
+    }));
+    notify('Task deleted.');
   };
 
   // Analysis Lab handlers
@@ -664,6 +723,19 @@ export default function App() {
         { id: makeId('crit'), label, weight },
       ],
     }));
+  };
+
+  const handleDeleteCriterion = (criterionId: string) => {
+    setState((prev) => ({
+      ...prev,
+      frameworkCriteria: prev.frameworkCriteria.filter((c) => c.id !== criterionId),
+      frameworkScores: prev.frameworkScores.map((row) => {
+        const nextScores = { ...row.scores };
+        delete nextScores[criterionId];
+        return { ...row, scores: nextScores };
+      }),
+    }));
+    notify('Removed scoring criterion.');
   };
 
   // Map handlers
@@ -950,8 +1022,10 @@ export default function App() {
                 onJumpToMap={handleJumpToMap}
                 onOpenSearch={() => setCommandPaletteOpen(true)}
                 onAckAlert={handleAckAlert}
+                onDeleteAlert={handleDeleteAlert}
                 onToggleTask={handleToggleTask}
                 onAddTask={handleAddTask}
+                onDeleteTask={handleDeleteTask}
               />
             )}
 
@@ -968,6 +1042,7 @@ export default function App() {
                 onAddIndicator={handleAddIndicator}
                 onMergeLiveIndicators={handleMergeLiveIndicators}
                 onDeleteIndicator={handleDeleteIndicator}
+                onDeleteCountry={handleDeleteCountry}
                 onJumpToMap={handleJumpToMap}
                 onOpenComms={handleOpenComms}
                 onNotify={notify}
@@ -1027,6 +1102,7 @@ export default function App() {
                 onUpdateCriterionWeight={handleUpdateCriterionWeight}
                 onUpdateFrameworkScore={handleUpdateFrameworkScore}
                 onAddCriterion={handleAddCriterion}
+                onDeleteCriterion={handleDeleteCriterion}
                 onNotify={notify}
               />
             )}
@@ -1095,6 +1171,7 @@ export default function App() {
                 onSelectCase={(id) => setState((prev) => ({ ...prev, activeCaseId: id }))}
                 onUpdateStatus={handleUpdateCaseStatus}
                 onAddNote={handleAddCaseNote}
+                onDeleteNote={handleDeleteCaseNote}
                 onDeleteCase={handleDeleteCase}
                 onOpenNewCase={() => setNewCaseOpen(true)}
                 onGoToMaps={() => handleNavigate('maps')}

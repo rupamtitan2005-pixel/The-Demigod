@@ -51,6 +51,7 @@ interface AnalysisLabViewProps {
   onUpdateCriterionWeight: (id: string, weight: number) => void;
   onUpdateFrameworkScore: (countryId: string, criterionId: string, score: number) => void;
   onAddCriterion: (label: string, weight: number) => void;
+  onDeleteCriterion: (id: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -83,6 +84,7 @@ export function AnalysisLabView({
   onUpdateCriterionWeight,
   onUpdateFrameworkScore,
   onAddCriterion,
+  onDeleteCriterion,
   onNotify,
 }: AnalysisLabViewProps) {
   const [compareIds, setCompareIds] = useState<string[]>(() =>
@@ -1493,7 +1495,20 @@ export function AnalysisLabView({
                     <th className="py-3 px-4">Country</th>
                     {frameworkCriteria.map((crit) => (
                       <th key={crit.id} className="py-3 px-3 border-l border-[#E2E6EA]">
-                        <div className="text-slate-900 font-semibold">{crit.label}</div>
+                        <div className="flex items-start justify-between gap-1.5">
+                          <span className="text-slate-900 font-semibold">{crit.label}</span>
+                          {frameworkCriteria.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteCriterion(crit.id)}
+                              aria-label={`Delete criterion ${crit.label}`}
+                              title={`Delete ${crit.label}`}
+                              className="p-0.5 text-slate-400 hover:text-red-600 rounded shrink-0"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
                         <label className="mt-1 flex items-center gap-1 text-[10px] text-slate-500">
                           Wt
                           <input

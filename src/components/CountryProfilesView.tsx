@@ -50,6 +50,7 @@ interface CountryProfilesViewProps {
   onAddIndicator: (countryId: string, ind: Omit<StatisticalIndicator, 'id'>) => void;
   onMergeLiveIndicators: (countryId: string, inds: Array<Omit<StatisticalIndicator, 'id'>>) => void;
   onDeleteIndicator: (countryId: string, indId: string) => void;
+  onDeleteCountry: (countryId: string) => void;
   onJumpToMap: (lat: number, lng: number, label: string) => void;
   onOpenComms: (ctx: CommsHubContext) => void;
   onNotify: (msg: string) => void;
@@ -78,6 +79,7 @@ export function CountryProfilesView({
   onAddIndicator,
   onMergeLiveIndicators,
   onDeleteIndicator,
+  onDeleteCountry,
   onJumpToMap,
   onOpenComms,
   onNotify,
@@ -89,6 +91,7 @@ export function CountryProfilesView({
   );
   const [expandedParam, setExpandedParam] = useState<CountryParameterKey | 'all'>('all');
   const [showNewForm, setShowNewForm] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [liveLoading, setLiveLoading] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
 
@@ -450,6 +453,40 @@ export function CountryProfilesView({
                     <PhoneCall className="h-3.5 w-3.5 text-[#6FD0DF]" />
                     Briefing Call
                   </button>
+
+                  {confirmDeleteId === selected.id ? (
+                    <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-red-200 bg-red-50">
+                      <span className="text-[11px] font-medium text-red-800">Delete?</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteCountry(selected.id);
+                          setConfirmDeleteId(null);
+                          onNotify(`Deleted country profile: ${selected.name}.`);
+                        }}
+                        className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-700 text-white text-[11px] font-medium"
+                      >
+                        Yes
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-1.5 py-0.5 rounded text-[11px] text-slate-600 hover:bg-white"
+                      >
+                        No
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(selected.id)}
+                      aria-label={`Delete country ${selected.name}`}
+                      title={`Delete ${selected.name}`}
+                      className="p-1.5 rounded-md border border-[#E2E6EA] bg-white text-slate-400 hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition-colors"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
               </div>
               <div>

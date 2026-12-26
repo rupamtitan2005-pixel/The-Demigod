@@ -19,6 +19,7 @@ import {
   Scale,
   Search,
   Star,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import type { LabTab, NavSection, OsintTab, WorkspaceState } from '../types/intel';
@@ -31,8 +32,10 @@ interface OverviewViewProps {
   onJumpToMap: (lat: number, lng: number, label: string) => void;
   onOpenSearch: () => void;
   onAckAlert: (alertId: string) => void;
+  onDeleteAlert: (alertId: string) => void;
   onToggleTask: (taskId: string) => void;
   onAddTask: (title: string, dueDate: string) => void;
+  onDeleteTask: (taskId: string) => void;
 }
 
 const TOTAL_GUIDE_STEPS = 5;
@@ -67,8 +70,10 @@ export function OverviewView({
   onJumpToMap,
   onOpenSearch,
   onAckAlert,
+  onDeleteAlert,
   onToggleTask,
   onAddTask,
+  onDeleteTask,
 }: OverviewViewProps) {
   const [taskTitle, setTaskTitle] = useState('');
   const [taskDue, setTaskDue] = useState('2026-12-31');
@@ -520,6 +525,9 @@ export function OverviewView({
             </span>
           </div>
           <div className="divide-y divide-[#DFE4EA]">
+            {state.alerts.length === 0 && (
+              <p className="p-5 text-xs text-slate-500 text-center">No active alerts.</p>
+            )}
             {state.alerts.map((alert) => {
               const cname =
                 state.countries.find((c) => c.id === alert.countryId)?.name ?? 'Global';
@@ -542,13 +550,24 @@ export function OverviewView({
                   </div>
                   <p className="text-xs font-semibold text-slate-900">{alert.title}</p>
                   <p className="text-xs text-slate-600 leading-relaxed">{alert.changeNote}</p>
-                  <button
-                    type="button"
-                    onClick={() => onAckAlert(alert.id)}
-                    className="text-[11px] font-medium text-[#0F4C5C] hover:underline pt-0.5"
-                  >
-                    {alert.acknowledged ? 'Reopen alert' : 'Acknowledge'}
-                  </button>
+                  <div className="flex items-center justify-between pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onAckAlert(alert.id)}
+                      className="text-[11px] font-medium text-[#0F4C5C] hover:underline"
+                    >
+                      {alert.acknowledged ? 'Reopen alert' : 'Acknowledge'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteAlert(alert.id)}
+                      aria-label={`Delete alert ${alert.title}`}
+                      title="Delete alert"
+                      className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -645,6 +664,9 @@ export function OverviewView({
             </h2>
           </div>
           <div className="divide-y divide-[#DFE4EA]">
+            {state.calendarTasks.length === 0 && (
+              <p className="p-5 text-xs text-slate-500 text-center">No scheduled tasks.</p>
+            )}
             {state.calendarTasks.map((task) => (
               <div key={task.id} className="px-4 py-3 flex items-start gap-2.5">
                 <button
@@ -671,6 +693,15 @@ export function OverviewView({
                     Due {task.dueDate}
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => onDeleteTask(task.id)}
+                  aria-label={`Delete task ${task.title}`}
+                  title="Delete task"
+                  className="p-1 text-slate-400 hover:text-red-600 rounded shrink-0 transition-colors"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
               </div>
             ))}
           </div>

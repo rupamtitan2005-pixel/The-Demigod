@@ -24,6 +24,7 @@ interface CasesViewProps {
   onSelectCase: (caseId: string) => void;
   onUpdateStatus: (caseId: string, status: CaseStatus) => void;
   onAddNote: (caseId: string, category: CaseNote['category'], text: string) => void;
+  onDeleteNote: (caseId: string, noteId: string) => void;
   onDeleteCase: (caseId: string) => void;
   onOpenNewCase: () => void;
   onGoToMaps: () => void;
@@ -40,6 +41,7 @@ export function CasesView({
   onSelectCase,
   onUpdateStatus,
   onAddNote,
+  onDeleteNote,
   onDeleteCase,
   onOpenNewCase,
   onGoToMaps,
@@ -49,6 +51,7 @@ export function CasesView({
   const [statusFilter, setStatusFilter] = useState<'all' | CaseStatus>('all');
   const [noteCategory, setNoteCategory] = useState<CaseNote['category']>('Field Note');
   const [noteText, setNoteText] = useState('');
+  const [confirmDeleteCaseId, setConfirmDeleteCaseId] = useState<string | null>(null);
 
   const filteredCases =
     statusFilter === 'all' ? cases : cases.filter((c) => c.status === statusFilter);
@@ -255,17 +258,39 @@ export function CasesView({
                       <Video className="h-3.5 w-3.5 text-[#6FD0DF]" />
                       Video Room
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDeleteCase(selectedCase.id);
-                        onNotify(`Deleted case ${selectedCase.code}.`);
-                      }}
-                      aria-label={`Delete case ${selectedCase.title}`}
-                      className="p-1.5 text-slate-400 hover:text-red-600 rounded"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    {confirmDeleteCaseId === selectedCase.id ? (
+                      <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-red-200 bg-red-50">
+                        <span className="text-[11px] font-medium text-red-800">Delete?</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteCase(selectedCase.id);
+                            setConfirmDeleteCaseId(null);
+                            onNotify(`Deleted case ${selectedCase.code}.`);
+                          }}
+                          className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-700 text-white text-[11px] font-medium"
+                        >
+                          Yes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteCaseId(null)}
+                          className="px-1.5 py-0.5 rounded text-[11px] text-slate-600 hover:bg-white"
+                        >
+                          No
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteCaseId(selectedCase.id)}
+                        aria-label={`Delete case ${selectedCase.title}`}
+                        title={`Delete case ${selectedCase.code}`}
+                        className="p-1.5 text-slate-400 hover:text-red-600 rounded border border-transparent hover:border-red-200 hover:bg-red-50 transition-colors"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -347,15 +372,29 @@ export function CasesView({
                     {selectedCase.notes.map((n) => {
                       const author = getAgentById(n.authorId);
                       return (
-                        <div key={n.id} className="p-4 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                            <span className="font-semibold text-slate-900">{n.category}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{author.name}</span>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums">{n.timestamp}</span>
+                        <div key={n.id} className="p-4 flex items-start justify-between gap-3">
+                          <div className="space-y-1 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                              <span className="font-semibold text-slate-900">{n.category}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{author.name}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums">{n.timestamp}</span>
+                            </div>
+                            <p className="text-sm text-slate-700 leading-relaxed">{n.text}</p>
                           </div>
-                          <p className="text-sm text-slate-700 leading-relaxed">{n.text}</p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDeleteNote(selectedCase.id, n.id);
+                              onNotify('Deleted case note.');
+                            }}
+                            aria-label={`Delete ${n.category} note`}
+                            title="Delete note"
+                            className="p-1 text-slate-400 hover:text-red-600 rounded shrink-0"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       );
                     })}
