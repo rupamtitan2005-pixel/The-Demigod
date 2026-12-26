@@ -150,10 +150,22 @@ export function VoiceRecorderButton({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: buildAudioConstraints(),
-        video: false,
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: buildAudioConstraints(),
+          video: false,
+        });
+      } catch (constraintErr) {
+        const errName = (constraintErr as { name?: string } | null)?.name || '';
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          throw constraintErr;
+        }
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: false,
+        });
+      }
       streamRef.current = stream;
 
       const mimeType = pickBestAudioMimeType();

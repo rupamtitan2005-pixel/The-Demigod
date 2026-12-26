@@ -664,19 +664,70 @@ export function LiveCommsModal({
       });
       return;
     }
+
+    let micOk = false;
+    let camOk = false;
+    let lastError: unknown = null;
+
     try {
       const probe = await navigator.mediaDevices.getUserMedia({
         audio: buildAudioConstraints(),
         video: buildFallbackVideoConstraints(),
       });
       probe.getTracks().forEach((t) => t.stop());
-      await refreshPermissions();
-      await refreshDevices();
-      onNotify('Camera and microphone permissions granted and ready.');
-    } catch (err) {
-      const info = classifyMediaError(err);
+      micOk = true;
+      camOk = true;
+    } catch {
+      try {
+        const probe = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: true,
+        });
+        probe.getTracks().forEach((t) => t.stop());
+        micOk = true;
+        camOk = true;
+      } catch (combinedErr) {
+        lastError = combinedErr;
+        try {
+          const micProbe = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: false,
+          });
+          micProbe.getTracks().forEach((t) => t.stop());
+          micOk = true;
+        } catch (micErr) {
+          lastError = micErr;
+        }
+        try {
+          const camProbe = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: true,
+          });
+          camProbe.getTracks().forEach((t) => t.stop());
+          camOk = true;
+        } catch (camErr) {
+          if (!lastError) lastError = camErr;
+        }
+      }
+    }
+
+    await refreshPermissions();
+    await refreshDevices();
+
+    if (micOk && camOk) {
+      onNotify('Camera and microphone permissions unlocked and ready.');
+    } else if (micOk || camOk) {
+      const readyLabel = micOk ? 'Microphone' : 'Camera';
+      const missingLabel = micOk ? 'camera' : 'microphone';
+      const info = classifyMediaError(lastError);
+      setMediaError({
+        title: `${readyLabel} unlocked — ${missingLabel} unavailable`,
+        hint: info.hint,
+      });
+      onNotify(`${readyLabel} unlocked. Check ${missingLabel} access or hardware.`);
+    } else {
+      const info = classifyMediaError(lastError);
       setMediaError({ title: info.title, hint: info.hint });
-      await refreshPermissions();
     }
   };
 
