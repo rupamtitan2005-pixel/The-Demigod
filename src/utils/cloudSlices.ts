@@ -53,6 +53,7 @@ export function partitionWorkspaceSlices(
       alerts: state.alerts,
       calendarTasks: state.calendarTasks,
       auditLog: state.auditLog.slice(0, 60),
+      clubMembers: (state.clubMembers ?? []).slice(0, 40),
     }),
     cases: stripUndefinedDeep({
       cases: state.cases,
@@ -106,6 +107,9 @@ export function mergeSlicesIntoWorkspace(
       next.calendarTasks = m.calendarTasks as WorkspaceState['calendarTasks'];
     }
     if (Array.isArray(m.auditLog)) next.auditLog = m.auditLog as WorkspaceState['auditLog'];
+    if (Array.isArray(m.clubMembers)) {
+      next.clubMembers = m.clubMembers as WorkspaceState['clubMembers'];
+    }
   }
 
   if (slices.cases && Array.isArray(slices.cases.cases)) {

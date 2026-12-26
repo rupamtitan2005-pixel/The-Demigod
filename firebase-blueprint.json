@@ -257,6 +257,144 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ClubMember": {
+      "title": "ClubMember",
+      "description": "Shared Users & Owner Club member directory card (zero PII fields).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "designation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "clubTier": {
+          "type": "string",
+          "enum": ["Owner", "Senior Fellow", "Analyst", "Collaborator"]
+        },
+        "statusBadge": {
+          "type": "string",
+          "enum": ["Active", "On Mission", "Offline"]
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "specialties": {
+          "type": "array",
+          "description": "Up to 8 short analytical specialties."
+        },
+        "lastAction": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "actionsCount": {
+          "type": "integer"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "designation",
+        "unit",
+        "clubTier",
+        "statusBadge",
+        "bio",
+        "specialties",
+        "actionsCount",
+        "joinedAt",
+        "lastActiveAt",
+        "updatedAt"
+      ]
+    },
+    "ClubActivity": {
+      "title": "ClubActivity",
+      "description": "Append-only shared club activity stream entry (zero PII fields).",
+      "type": "object",
+      "properties": {
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actorDesignation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actionType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "section": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "actorUid",
+        "actorName",
+        "actorDesignation",
+        "actionType",
+        "target",
+        "detail",
+        "section",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -283,6 +421,14 @@
     "/changeRequests/{requestId}": {
       "schema": { "$ref": "#/entities/ChangeRequest" },
       "description": "Permission approval queue reviewed strictly by owner rupamtitan2005@gmail.com (The Demigod)."
+    },
+    "/clubMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/ClubMember" },
+      "description": "Shared Users & Owner Club directory profiles (designations, tiers, status, specialties; zero PII)."
+    },
+    "/clubActivities/{activityId}": {
+      "schema": { "$ref": "#/entities/ClubActivity" },
+      "description": "Append-only shared activity feed displayed inside Users & Owner Club."
     }
   }
 }

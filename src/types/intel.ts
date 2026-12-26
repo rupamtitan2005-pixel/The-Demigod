@@ -14,6 +14,7 @@ export type NavSection =
   | 'chat'
   | 'warnings'
   | 'directorate'
+  | 'club'
   | 'approvals'
   | 'guide';
 
@@ -522,6 +523,41 @@ export interface DirectorateRunRecord {
   createdAt: string;
 }
 
+export type ClubTier = 'Owner' | 'Senior Fellow' | 'Analyst' | 'Collaborator';
+export type ClubMemberStatus = 'Active' | 'On Mission' | 'Offline';
+
+export interface ClubMemberRecord {
+  id: string;
+  uid?: string;
+  displayName: string;
+  designation: string;
+  unit: string;
+  clubTier: ClubTier;
+  statusBadge: ClubMemberStatus;
+  bio: string;
+  specialties: string[];
+  avatarUrl?: string;
+  initials: string;
+  lastAction?: string;
+  actionsCount?: number;
+  joinedAtIso: string;
+  lastActiveIso: string;
+  isLiveAccount?: boolean;
+}
+
+export interface ClubActivityEntry {
+  id: string;
+  actorId: string;
+  actorName: string;
+  actorDesignation: string;
+  actionType: string;
+  target: string;
+  detail: string;
+  section: string;
+  timestampIso: string;
+  source: 'cloud' | 'workspace' | 'governance';
+}
+
 export interface WorkspaceState {
   activeCaseId: string;
   activeCountryId: string;
@@ -550,4 +586,5 @@ export interface WorkspaceState {
   reportVersions?: ReportVersionRecord[];
   historicalObservations?: HistoricalObservation[];
   directorateRuns?: DirectorateRunRecord[];
+  clubMembers?: ClubMemberRecord[];
 }

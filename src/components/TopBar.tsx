@@ -31,6 +31,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   video: 'Video & Voice',
   translate: 'Live Translator',
   chat: 'Agent Chat',
+  club: 'Users & Owner Club',
   approvals: 'Owner Approvals',
   guide: 'Agent Guide',
 };

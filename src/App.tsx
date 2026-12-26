@@ -6,6 +6,8 @@ import type {
   CaseNote,
   CasePriority,
   CaseStatus,
+  ClubActivityEntry,
+  ClubMemberRecord,
   CountryParameterKey,
   CountryProfile,
   DirectorateRunRecord,
@@ -58,6 +60,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { AgentChatDrawer } from './components/AgentChatDrawer';
 import { ApprovalCenterView } from './components/ApprovalCenterView';
+import { UsersOwnerClubView } from './components/UsersOwnerClubView';
 import { EarlyWarningView } from './components/EarlyWarningView';
 import { AiDirectorateView } from './components/AiDirectorateView';
 import {
@@ -77,9 +80,12 @@ import {
 import {
   decideChangeRequest,
   deleteChangeRequest,
+  deleteCloudClubMember,
+  ensureClubMemberProfile,
   ensureUserProfileAndPii,
   getQuotaUpgradeUrl,
   isQuotaExceededError,
+  logClubActivity,
   logCloudAuditEvent,
   pullSlicesFromCloud,
   pushChangedSlicesToCloud,
@@ -88,8 +94,12 @@ import {
   submitChangeRequest,
   subscribeAuth,
   subscribeToChangeRequests,
+  subscribeToClubActivities,
+  subscribeToClubMembers,
   subscribeToUserSlices,
+  updateCloudClubMember,
 } from './utils/firebase';
+import { makeInitials } from './utils/club';
 import {
   buildOwnerMailtoUrl,
   isOwnerUser,
@@ -153,6 +163,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [changeRequests, setChangeRequests] = useState<ChangeRequestRecord[]>([]);
+  const [cloudMembers, setCloudMembers] = useState<ClubMemberRecord[]>([]);
+  const [cloudActivities, setCloudActivities] = useState<ClubActivityEntry[]>([]);
   const [submittedBanner, setSubmittedBanner] = useState<{
     actionType: 'add' | 'edit' | 'delete';
     entityType: string;
@@ -199,6 +211,11 @@ export default function App() {
     void (async () => {
       try {
         await ensureUserProfileAndPii(user);
+        if (user.emailVerified) {
+          void ensureClubMemberProfile(user).catch(() => {
+            // Keep workspace sync running even if optional club profile write fails
+          });
+        }
         if (!active) return;
 
         unsubSlices = subscribeToUserSlices(
@@ -328,6 +345,32 @@ export default function App() {
     return unsub;
   }, [authReady, uid, user]);
 
+  // Real-time Users & Owner Club directory and activity feed listeners
+  const emailVerified = Boolean(user?.emailVerified);
+  useEffect(() => {
+    if (!authReady || !user || !emailVerified) {
+      setCloudMembers([]);
+      setCloudActivities([]);
+      return;
+    }
+    const unsubMembers = subscribeToClubMembers(
+      (members) => setCloudMembers(members),
+      () => {
+        // Fallback to local workspace roster cleanly
+      }
+    );
+    const unsubActivities = subscribeToClubActivities(
+      (acts) => setCloudActivities(acts),
+      () => {
+        // Fallback to workspace audit log cleanly
+      }
+    );
+    return () => {
+      unsubMembers();
+      unsubActivities();
+    };
+  }, [authReady, uid, user, emailVerified]);
+
   // Listen for Google Maps Platform quota/auth events
   useEffect(() => {
     const onQuota = () => setQuotaExceeded(true);
@@ -350,6 +393,16 @@ export default function App() {
   const notify = useCallback((msg: string) => {
     setToast(msg);
   }, []);
+
+  const recordClubActivity = useCallback(
+    (actionType: string, target: string, detail: string, section: string) => {
+      if (!authReady || !user || !user.emailVerified) return;
+      void logClubActivity(user, { actionType, target, detail, section }).catch(() => {
+        // Non-blocking activity logging
+      });
+    },
+    [authReady, user]
+  );
 
   useEffect(() => {
     if (!toast) return;
@@ -446,6 +499,7 @@ export default function App() {
     }));
     setActiveSection('cases');
     notify(`Created case ${code}: ${title}`);
+    recordClubActivity('Created Case', `${code} ${title}`, `${priority} priority · ${region}`, 'Cases');
   };
 
   const execUpdateCaseStatus = (caseId: string, status: CaseStatus) => {
@@ -726,6 +780,7 @@ export default function App() {
       ].slice(0, 80),
     }));
     notify(`Logged early warning: "${alert.title}".`);
+    recordClubActivity('Logged Alert', alert.title, `${alert.severity} · ${alert.category || alert.indicator}`, 'Early Warning');
   };
 
   const execUpdateAlertStatus = (alertId: string, status: WarningStatus) => {
@@ -757,6 +812,7 @@ export default function App() {
         ...prev.auditLog,
       ].slice(0, 80),
     }));
+    recordClubActivity('Saved Report Version', `${version.title} v${version.versionNumber}`, `Status: ${version.status}`, 'Report Studio');
   };
 
   const execUpdateReportVersionStatus = (id: string, status: ReportReviewStatus, note?: string) => {
@@ -1044,6 +1100,79 @@ export default function App() {
       ...prev,
       newsDispatches: prev.newsDispatches.filter((d) => d.id !== id),
     }));
+  };
+
+  const execSaveClubMember = (
+    member: Omit<ClubMemberRecord, 'id' | 'joinedAtIso' | 'lastActiveIso' | 'initials'> & { id?: string }
+  ) => {
+    const nowIso = new Date().toISOString();
+    const id = member.id || makeId('club');
+    const nextRecord: ClubMemberRecord = {
+      id,
+      uid: member.uid,
+      displayName: member.displayName,
+      designation: member.designation,
+      unit: member.unit,
+      clubTier: member.clubTier,
+      statusBadge: member.statusBadge,
+      bio: member.bio,
+      specialties: member.specialties,
+      avatarUrl: member.avatarUrl,
+      initials: makeInitials(member.displayName),
+      lastAction: member.lastAction ?? 'Designation updated in Club',
+      actionsCount: member.actionsCount ?? 0,
+      joinedAtIso: nowIso,
+      lastActiveIso: nowIso,
+      isLiveAccount: member.isLiveAccount,
+    };
+    setState((prev) => {
+      const current = prev.clubMembers ?? [];
+      const exists = current.some((m) => m.id === id);
+      const updated = exists
+        ? current.map((m) =>
+            m.id === id
+              ? { ...m, ...nextRecord, joinedAtIso: m.joinedAtIso, initials: makeInitials(nextRecord.displayName) }
+              : m
+          )
+        : [nextRecord, ...current];
+      return {
+        ...prev,
+        clubMembers: updated,
+        auditLog: prependAudit(
+          prev,
+          exists ? 'Updated Club Member' : 'Added Club Member',
+          nextRecord.displayName,
+          `${nextRecord.designation} · ${nextRecord.clubTier}`
+        ),
+      };
+    });
+    notify(`Saved Club profile for ${member.displayName} (${member.designation}).`);
+    recordClubActivity(
+      'Club Roster Update',
+      member.displayName,
+      `${member.designation} · ${member.clubTier}`,
+      'Users & Owner Club'
+    );
+  };
+
+  const execDeleteClubMember = (memberId: string, isLiveCloud = false) => {
+    if (isLiveCloud && isOwnerUser(user)) {
+      void deleteCloudClubMember(memberId).catch(() => {
+        // Fallback already reflected in local state if offline
+      });
+    }
+    setState((prev) => {
+      const current = prev.clubMembers ?? [];
+      const removed = current.find((m) => m.id === memberId);
+      return {
+        ...prev,
+        clubMembers: current.filter((m) => m.id !== memberId),
+        auditLog: removed
+          ? prependAudit(prev, 'Removed Club Member', removed.displayName, removed.designation)
+          : prev.auditLog,
+      };
+    });
+    notify('Removed member from Users & Owner Club.');
   };
 
   // --- Owner-gated public handlers ---
@@ -1842,6 +1971,37 @@ export default function App() {
     );
   };
 
+  const handleSaveClubMember = (
+    member: Omit<ClubMemberRecord, 'id' | 'joinedAtIso' | 'lastActiveIso' | 'initials'> & { id?: string }
+  ) => {
+    const isEdit = Boolean(member.id && (state.clubMembers ?? []).some((m) => m.id === member.id));
+    runOrRequest(
+      {
+        actionType: isEdit ? 'edit' : 'add',
+        entityType: 'Club Member',
+        targetLabel: member.displayName,
+        summary: `${isEdit ? 'Update' : 'Add'} Club member ${member.displayName} — ${member.designation} (${member.clubTier}).`,
+        operation: 'saveClubMember',
+        payload: { member },
+      },
+      () => execSaveClubMember(member)
+    );
+  };
+
+  const handleDeleteClubMember = (memberId: string, displayName: string, isLiveCloud: boolean) => {
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Club Member',
+        targetLabel: displayName,
+        summary: `Remove "${displayName}" from Users & Owner Club.`,
+        operation: 'deleteClubMember',
+        payload: { memberId, isLiveCloud },
+      },
+      () => execDeleteClubMember(memberId, isLiveCloud)
+    );
+  };
+
   const handleToggleGuideStep = (stepId: string) => {
     setState((prev) => {
       const exists = prev.completedGuideSteps.includes(stepId);
@@ -2141,6 +2301,18 @@ export default function App() {
       case 'deleteDispatch':
         execDeleteDispatch(String(p.id ?? ''));
         break;
+      case 'saveClubMember':
+        if (p.member && typeof p.member === 'object') {
+          execSaveClubMember(
+            p.member as Omit<ClubMemberRecord, 'id' | 'joinedAtIso' | 'lastActiveIso' | 'initials'> & {
+              id?: string;
+            }
+          );
+        }
+        break;
+      case 'deleteClubMember':
+        execDeleteClubMember(String(p.memberId ?? ''), Boolean(p.isLiveCloud));
+        break;
       case 'resetWorkspace':
         setState(resetWorkspaceState());
         break;
@@ -2164,6 +2336,12 @@ export default function App() {
         ),
       }));
       notify(`Approved and applied ${req.actionType.toUpperCase()} on ${req.targetLabel}.`);
+      recordClubActivity(
+        `Approved ${req.actionType.toUpperCase()}`,
+        req.targetLabel,
+        `${OWNER_DISPLAY_NAME} approved ${req.requesterName}'s request`,
+        'Owner Approvals'
+      );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to approve request.');
     }
@@ -2630,6 +2808,44 @@ export default function App() {
                   initialTab: 'translate',
                 }}
                 onClose={() => handleNavigate('overview')}
+                onNotify={notify}
+              />
+            )}
+
+            {activeSection === 'club' && (
+              <UsersOwnerClubView
+                state={state}
+                user={user}
+                cloudMembers={cloudMembers}
+                cloudActivities={cloudActivities}
+                changeRequests={changeRequests}
+                onSaveMember={handleSaveClubMember}
+                onUpdateCloudMember={async (memberId, patch) => {
+                  if (!user) return;
+                  await updateCloudClubMember(user, memberId, patch);
+                  recordClubActivity(
+                    'Updated Club Profile',
+                    patch.displayName,
+                    `${patch.designation} · ${patch.clubTier}`,
+                    'Users & Owner Club'
+                  );
+                }}
+                onDeleteMember={handleDeleteClubMember}
+                onNavigateApprovals={() => handleNavigate('approvals')}
+                onSignIn={() => {
+                  void (async () => {
+                    try {
+                      const signedUser = await signInWithGoogle();
+                      notify(
+                        isOwnerUser(signedUser)
+                          ? `Welcome back, ${OWNER_DISPLAY_NAME}. Verified owner access active.`
+                          : `Signed in as ${signedUser.displayName || signedUser.email}.`
+                      );
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : 'Google Sign-In cancelled or blocked.');
+                    }
+                  })();
+                }}
                 onNotify={notify}
               />
             )}

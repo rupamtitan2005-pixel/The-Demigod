@@ -8,7 +8,9 @@
 5. `ownerId`, `uid`, `sliceKey`, `schemaVersion`, and `createdAt` are immutable after creation.
 6. All `createdAt` and `updatedAt` timestamps must equal `request.time`.
 7. Audit logs under `/users/{userId}/auditLogs/{logId}` are append-only (no client updates or deletes).
-8. Every `allow list` rule enforces `resource.data.ownerId == request.auth.uid` on the rule side.
+8. Every `allow list` rule enforces an explicit resource check (such as `resource.data.ownerId == request.auth.uid`, `resource.data.uid is string`, or `resource.data.actorUid is string`) on the rule side.
+9. Shared `/clubMembers/{memberId}` directory stores strictly non-PII profile fields (`email` is prohibited), prevents non-owners from self-promoting `clubTier` or `designation`, and allows deletes only by verified owner `rupamtitan2005@gmail.com`.
+10. Shared `/clubActivities/{activityId}` stream is append-only (`update` and `delete` denied), enforces `actorUid == request.auth.uid`, and enforces server timestamp `createdAt == request.time`.
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Return `PERMISSION_DENIED`)
 1. Unauthenticated write to `/users/uidA/slices/cases`.
@@ -21,5 +23,7 @@
 8. Workspace slice creation with invalid `sliceKey: "arbitrary_table"`.
 9. Workspace slice update passing `payload: "not-a-map"` (Value Poisoning).
 10. Workspace slice creation with spoofed client timestamp `createdAt: 2020-01-01T00:00:00Z`.
-11. Audit log update/delete attempt by owner on `/users/uidA/auditLogs/log1`.
+11. Audit log or `/clubActivities` update/delete attempt on `/users/uidA/auditLogs/log1` or `/clubActivities/act1`.
 12. Document ID poisoning with a >128 character or invalid-character ID such as `../../etc`.
+13. Non-owner `uidA` creating `/clubMembers/uidA` with `clubTier: "Owner"` or mutating `designation`/`clubTier` on update.
+14. Spoofing `/clubActivities/act1` with `actorUid: "uidB"` while authenticated as `uidA`.

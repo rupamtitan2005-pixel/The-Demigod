@@ -25,6 +25,13 @@ import {
   rowsToCsv,
   zoomToEarthDistanceMeters,
 } from './research';
+import {
+  buildClubMemberCards,
+  filterClubMembers,
+  sanitizeClubMemberDraft,
+  sortClubMembers,
+} from './club';
+import { INITIAL_WORKSPACE_STATE } from '../data/seedData';
 
 test('geo conversions round-trip accurately', () => {
   assert.equal(isValidLatLng(51.9542, 4.0226), true);
@@ -678,4 +685,69 @@ test('intelEngines covers advanced country assessment, semantic passage search, 
   assert.match(html, /Source Bibliography/);
   assert.match(html, /The Demigod/);
 });
+
+test('club engine enriches Owner and user designations, computes activities, filters, and sorts', () => {
+  const sanitized = sanitizeClubMemberDraft({
+    displayName: '  Aria   Vance ',
+    designation: 'Maritime Trade Economist',
+    unit: 'Indo-Pacific Desk',
+    clubTier: 'Senior Fellow',
+    statusBadge: 'On Mission',
+    bio: 'Tracks port bottlenecks and LNG shipping lanes.',
+    specialties: 'LNG, Strait of Malacca, LNG, Sanctions',
+  });
+  assert.equal(sanitized.displayName, 'Aria Vance');
+  assert.equal(sanitized.initials, 'AV');
+  assert.deepEqual(sanitized.specialties, ['LNG', 'Strait of Malacca', 'Sanctions']);
+
+  const { members, activities } = buildClubMemberCards({
+    state: INITIAL_WORKSPACE_STATE,
+    cloudMembers: [
+      {
+        id: 'uid-guest-1',
+        uid: 'uid-guest-1',
+        displayName: 'Aria Vance',
+        designation: sanitized.designation,
+        unit: sanitized.unit,
+        clubTier: sanitized.clubTier,
+        statusBadge: sanitized.statusBadge,
+        bio: sanitized.bio,
+        specialties: sanitized.specialties,
+        initials: sanitized.initials,
+        actionsCount: 4,
+        joinedAtIso: '2026-10-01T00:00:00Z',
+        lastActiveIso: '2026-12-26T01:00:00Z',
+        isLiveAccount: true,
+      },
+    ],
+    cloudActivities: [
+      {
+        id: 'act-1',
+        actorId: 'uid-guest-1',
+        actorName: 'Aria Vance',
+        actorDesignation: 'Maritime Trade Economist',
+        actionType: 'Added Risk Entry',
+        target: 'Singapore LNG Corridor',
+        detail: 'Documented seasonal freight surcharge exposure.',
+        section: 'Analysis',
+        timestampIso: '2026-12-26T01:30:00Z',
+        source: 'cloud',
+      },
+    ],
+    changeRequests: [],
+  });
+
+  assert.equal(members[0].clubTier, 'Owner');
+  assert.equal(members[0].displayName, 'The Demigod');
+  assert.ok(members.some((m) => m.displayName === 'Aria Vance' && m.metrics.totalActivityScore >= 5));
+  assert.ok(activities.some((a) => a.id === 'act-1'));
+
+  const filtered = filterClubMembers(members, 'malacca', 'Senior Fellow');
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].displayName, 'Aria Vance');
+
+  const sortedByActivity = sortClubMembers(members, 'activity');
+  assert.ok(sortedByActivity[0].metrics.totalActivityScore >= sortedByActivity[sortedByActivity.length - 1].metrics.totalActivityScore);
+});
+
 

@@ -27,7 +27,13 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { WorkspaceState } from '../types/intel';
+import type {
+  ClubActivityEntry,
+  ClubMemberRecord,
+  ClubMemberStatus,
+  ClubTier,
+  WorkspaceState,
+} from '../types/intel';
 import {
   computeSliceDigests,
   partitionWorkspaceSlices,
@@ -37,10 +43,12 @@ import {
 import {
   CHANGE_REQUEST_LIMITS,
   isOwnerUser,
+  OWNER_DISPLAY_NAME,
   sanitizeRequestDraft,
   type ChangeRequestDraft,
   type ChangeRequestRecord,
 } from './governance';
+import { makeInitials, sanitizeClubMemberDraft } from './club';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -556,5 +564,240 @@ export async function deleteChangeRequest(requestId: string): Promise<void> {
     await deleteDoc(doc(db, 'changeRequests', requestId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function ensureClubMemberProfile(user: User): Promise<void> {
+  if (!user.emailVerified) return;
+  const uid = user.uid;
+  const owner = isOwnerUser(user);
+  const memberPath = `clubMembers/${uid}`;
+  const ref = doc(db, 'clubMembers', uid);
+  const displayName = (
+    owner
+      ? OWNER_DISPLAY_NAME
+      : user.displayName || user.email?.split('@')[0] || 'Meridian Collaborator'
+  ).slice(0, 120);
+  const photoUrl = (user.photoURL || '').slice(0, 500);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      const record: Record<string, unknown> = {
+        uid,
+        displayName,
+        designation: owner
+          ? 'Founder, Owner & Principal Strategic Director'
+          : 'Verified Desk Collaborator',
+        unit: owner ? 'Strategic Command' : 'Collaborative Desk',
+        clubTier: owner ? 'Owner' : 'Collaborator',
+        statusBadge: 'Active',
+        bio: owner
+          ? 'Workspace owner overseeing approvals, country dossiers, intelligence publications, and analyst operations.'
+          : 'Verified analyst contributing field notes, research records, and geopolitical tracking.',
+        specialties: owner
+          ? ['Governance', 'Strategic Warning', 'Executive Oversight']
+          : ['Collaborative Research', 'OSINT Analysis'],
+        lastAction: 'Joined Meridian Club',
+        actionsCount: 1,
+        joinedAt: serverTimestamp(),
+        lastActiveAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (photoUrl) record.photoUrl = photoUrl;
+      await setDoc(ref, record);
+    } else {
+      const patch: Record<string, unknown> = {
+        displayName,
+        lastActiveAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (photoUrl) patch.photoUrl = photoUrl;
+      await updateDoc(ref, patch);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, memberPath);
+  }
+}
+
+export function subscribeToClubMembers(
+  onMembers: (members: ClubMemberRecord[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'clubMembers';
+  const q = query(collection(db, path), limit(60));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const out: ClubMemberRecord[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        const joinedTs = d.joinedAt as Timestamp | null | undefined;
+        const activeTs = d.lastActiveAt as Timestamp | null | undefined;
+        const name = typeof d.displayName === 'string' ? d.displayName : 'Meridian Member';
+        const tier: ClubTier =
+          d.clubTier === 'Owner' ||
+          d.clubTier === 'Senior Fellow' ||
+          d.clubTier === 'Analyst' ||
+          d.clubTier === 'Collaborator'
+            ? d.clubTier
+            : 'Collaborator';
+        const status: ClubMemberStatus =
+          d.statusBadge === 'Active' ||
+          d.statusBadge === 'On Mission' ||
+          d.statusBadge === 'Offline'
+            ? d.statusBadge
+            : 'Active';
+        out.push({
+          id: docSnap.id,
+          uid: typeof d.uid === 'string' ? d.uid : docSnap.id,
+          displayName: name,
+          designation: typeof d.designation === 'string' ? d.designation : 'Research Analyst',
+          unit: typeof d.unit === 'string' ? d.unit : 'Strategic Desk',
+          clubTier: tier,
+          statusBadge: status,
+          bio: typeof d.bio === 'string' ? d.bio : '',
+          specialties: Array.isArray(d.specialties)
+            ? d.specialties.filter((s): s is string => typeof s === 'string').slice(0, 8)
+            : [],
+          avatarUrl: typeof d.photoUrl === 'string' ? d.photoUrl : undefined,
+          initials: makeInitials(name),
+          lastAction: typeof d.lastAction === 'string' ? d.lastAction : undefined,
+          actionsCount: typeof d.actionsCount === 'number' ? d.actionsCount : 0,
+          joinedAtIso: joinedTs?.toDate ? joinedTs.toDate().toISOString() : new Date().toISOString(),
+          lastActiveIso: activeTs?.toDate ? activeTs.toDate().toISOString() : new Date().toISOString(),
+          isLiveAccount: true,
+        });
+      });
+      onMembers(out);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribeToClubActivities(
+  onActivities: (activities: ClubActivityEntry[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'clubActivities';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(80));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const out: ClubActivityEntry[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        const ts = d.createdAt as Timestamp | null | undefined;
+        out.push({
+          id: docSnap.id,
+          actorId: typeof d.actorUid === 'string' ? d.actorUid : '',
+          actorName: typeof d.actorName === 'string' ? d.actorName : 'Meridian Analyst',
+          actorDesignation:
+            typeof d.actorDesignation === 'string' ? d.actorDesignation : 'Desk Analyst',
+          actionType: typeof d.actionType === 'string' ? d.actionType : 'Activity',
+          target: typeof d.target === 'string' ? d.target : '',
+          detail: typeof d.detail === 'string' ? d.detail : '',
+          section: typeof d.section === 'string' ? d.section : 'Workspace',
+          timestampIso: ts?.toDate ? ts.toDate().toISOString() : new Date().toISOString(),
+          source: 'cloud',
+        });
+      });
+      onActivities(out);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function updateCloudClubMember(
+  user: User,
+  memberId: string,
+  patch: {
+    displayName: string;
+    designation: string;
+    unit: string;
+    clubTier: ClubTier;
+    statusBadge: ClubMemberStatus;
+    bio: string;
+    specialties: string[];
+  }
+): Promise<void> {
+  const clean = sanitizeClubMemberDraft(patch);
+  const path = `clubMembers/${memberId}`;
+  const owner = isOwnerUser(user);
+  const updatePayload: Record<string, unknown> = owner
+    ? {
+        displayName: clean.displayName,
+        designation: clean.designation,
+        unit: clean.unit,
+        clubTier: clean.clubTier,
+        statusBadge: clean.statusBadge,
+        bio: clean.bio,
+        specialties: clean.specialties.length > 0 ? clean.specialties : ['General Research'],
+        updatedAt: serverTimestamp(),
+      }
+    : {
+        unit: clean.unit,
+        statusBadge: clean.statusBadge,
+        bio: clean.bio,
+        specialties: clean.specialties.length > 0 ? clean.specialties : ['General Research'],
+        updatedAt: serverTimestamp(),
+      };
+
+  try {
+    await updateDoc(doc(db, 'clubMembers', memberId), updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudClubMember(memberId: string): Promise<void> {
+  const path = `clubMembers/${memberId}`;
+  try {
+    await deleteDoc(doc(db, 'clubMembers', memberId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function logClubActivity(
+  user: User,
+  entry: {
+    actionType: string;
+    target: string;
+    detail: string;
+    section: string;
+  }
+): Promise<void> {
+  if (!user.emailVerified) return;
+  const actId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `clubActivities/${actId}`;
+  const owner = isOwnerUser(user);
+  try {
+    await setDoc(doc(db, 'clubActivities', actId), {
+      actorUid: user.uid,
+      actorName: (
+        owner ? OWNER_DISPLAY_NAME : user.displayName || user.email?.split('@')[0] || 'Collaborator'
+      ).slice(0, 120),
+      actorDesignation: owner ? 'Founder & Owner' : 'Verified Collaborator',
+      actionType: (entry.actionType.trim() || 'Workspace update').slice(0, 80),
+      target: (entry.target.trim() || 'Workspace').slice(0, 160),
+      detail: (entry.detail.trim() || 'Activity recorded').slice(0, 400),
+      section: (entry.section.trim() || 'Workspace').slice(0, 64),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
