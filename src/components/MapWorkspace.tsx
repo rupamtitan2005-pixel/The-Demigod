@@ -12,11 +12,17 @@ import {
 import type { MapCameraChangedEvent, MapMouseEvent } from '@vis.gl/react-google-maps';
 import {
   Circle as CircleIcon,
+  Compass,
   Crosshair,
   Download,
+  ExternalLink,
+  Globe2,
   Layers,
   MapPin as MapPinIcon,
+  PhoneCall,
   Plus,
+  RotateCcw,
+  RotateCw,
   Route,
   Search,
   Trash2,
@@ -37,9 +43,16 @@ import {
   isValidLatLng,
   toGridLocator,
 } from '../utils/geo';
-import { parseGeoJsonToPins, pinsAndOverlaysToGeoJson } from '../utils/research';
+import {
+  buildGoogleEarthUrl,
+  parseGeoJsonToPins,
+  pinsAndOverlaysToGeoJson,
+  pinsAndOverlaysToKml,
+} from '../utils/research';
+import { buildMaritimeAndInfraSummary } from '../utils/analytics';
 import { downloadTextFile } from '../utils/storage';
 import { useAutocompleteSuggestions } from './useAutocompleteSuggestions';
+import type { CommsHubContext } from './LiveCommsModal';
 
 interface MapWorkspaceProps {
   cases: IntelCase[];
@@ -54,6 +67,7 @@ interface MapWorkspaceProps {
   onAddOverlay: (overlay: Omit<MapOverlay, 'id'>) => void;
   onDeleteOverlay: (overlayId: string) => void;
   onSelectCase: (caseId: string) => void;
+  onOpenComms?: (ctx: CommsHubContext) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -229,7 +243,14 @@ function PlacesSearchBar({
 function MapCameraSync({
   target,
 }: {
-  target: { lat: number; lng: number; zoom?: number; nonce: number } | null;
+  target: {
+    lat: number;
+    lng: number;
+    zoom?: number;
+    tilt?: number;
+    heading?: number;
+    nonce: number;
+  } | null;
 }) {
   const map = useMap();
   useEffect(() => {
@@ -238,7 +259,13 @@ function MapCameraSync({
     if (typeof target.zoom === 'number') {
       map.setZoom(target.zoom);
     }
-  }, [map, target?.lat, target?.lng, target?.zoom, target?.nonce]);
+    if (typeof target.tilt === 'number' && typeof map.setTilt === 'function') {
+      map.setTilt(target.tilt);
+    }
+    if (typeof target.heading === 'number' && typeof map.setHeading === 'function') {
+      map.setHeading(target.heading);
+    }
+  }, [map, target?.lat, target?.lng, target?.zoom, target?.tilt, target?.heading, target?.nonce]);
   return null;
 }
 
@@ -255,9 +282,11 @@ export function MapWorkspace({
   onAddOverlay,
   onDeleteOverlay,
   onSelectCase,
+  onOpenComms,
   onNotify,
 }: MapWorkspaceProps) {
   const loadingStatus = useApiLoadingStatus();
+  const maritimeSummary = buildMaritimeAndInfraSummary(pins);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [mapType, setMapType] = useState<MapTypeId>('hybrid');
   const [caseFilter, setCaseFilter] = useState<string>('all');
@@ -266,10 +295,14 @@ export function MapWorkspace({
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const [cameraCenter, setCameraCenter] = useState({ lat: 51.9542, lng: 4.0226 });
   const [cameraZoom, setCameraZoom] = useState(11);
+  const [cameraTilt, setCameraTilt] = useState(0);
+  const [cameraHeading, setCameraHeading] = useState(0);
   const [panTarget, setPanTarget] = useState<{
     lat: number;
     lng: number;
     zoom?: number;
+    tilt?: number;
+    heading?: number;
     nonce: number;
   } | null>(null);
 
@@ -321,6 +354,18 @@ export function MapWorkspace({
     onNotify(`Exported ${visiblePins.length} pins and ${visibleOverlays.length} overlays as GeoJSON (QGIS/OSM).`);
   };
 
+  const handleExportKml = () => {
+    const kml = pinsAndOverlaysToKml(visiblePins, visibleOverlays, 'Meridian Desk GEOINT Atlas');
+    downloadTextFile(
+      'meridian-desk-earth.kml',
+      kml,
+      'application/vnd.google-earth.kml+xml;charset=utf-8'
+    );
+    onNotify(
+      `Exported ${visiblePins.length} pins and ${visibleOverlays.length} overlays as KML for Google Earth.`
+    );
+  };
+
   const handleImportGeoJson = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -343,13 +388,61 @@ export function MapWorkspace({
   const handleCameraChanged = useCallback((ev: MapCameraChangedEvent) => {
     setCameraCenter(ev.detail.center);
     setCameraZoom(Math.round(ev.detail.zoom));
+    if (typeof ev.detail.tilt === 'number') {
+      setCameraTilt(Math.round(ev.detail.tilt));
+    }
+    if (typeof ev.detail.heading === 'number') {
+      setCameraHeading(((Math.round(ev.detail.heading) % 360) + 360) % 360);
+    }
   }, []);
 
-  const focusCoords = (lat: number, lng: number, zoom = 13) => {
-    setPanTarget({ lat, lng, zoom, nonce: Date.now() });
+  const focusCoords = (
+    lat: number,
+    lng: number,
+    zoom = 13,
+    tilt?: number,
+    heading?: number
+  ) => {
+    setPanTarget({ lat, lng, zoom, tilt, heading, nonce: Date.now() });
     setCameraCenter({ lat, lng });
     setCameraZoom(zoom);
+    if (typeof tilt === 'number') setCameraTilt(tilt);
+    if (typeof heading === 'number') setCameraHeading(((heading % 360) + 360) % 360);
   };
+
+  const handleToggleTilt = () => {
+    const nextTilt = cameraTilt >= 30 ? 0 : 45;
+    const nextZoom = nextTilt === 45 && cameraZoom < 15 ? 15 : cameraZoom;
+    focusCoords(cameraCenter.lat, cameraCenter.lng, nextZoom, nextTilt, cameraHeading);
+    onNotify(
+      nextTilt === 45
+        ? 'Switched to 45° oblique 3D perspective (available where 3D satellite imagery exists).'
+        : 'Returned to flat 2D nadir view.'
+    );
+  };
+
+  const handleRotateHeading = (delta: number) => {
+    const nextHeading = ((cameraHeading + delta) % 360 + 360) % 360;
+    focusCoords(cameraCenter.lat, cameraCenter.lng, cameraZoom, cameraTilt, nextHeading);
+  };
+
+  const handleGlobePreset = () => {
+    setSelectedPinId(null);
+    focusCoords(cameraCenter.lat, cameraCenter.lng, 3, 0, 0);
+    onNotify('Reset to global atlas overview.');
+  };
+
+  const liveEarthUrl = selectedPin
+    ? buildGoogleEarthUrl(selectedPin.lat, selectedPin.lng, {
+        distanceMeters: 1800,
+        headingDeg: cameraHeading,
+        tiltDeg: 55,
+      })
+    : buildGoogleEarthUrl(cameraCenter.lat, cameraCenter.lng, {
+        zoom: cameraZoom,
+        headingDeg: cameraHeading,
+        tiltDeg: Math.max(cameraTilt, 35),
+      });
 
   const handleMapClick = useCallback(
     (ev: MapMouseEvent) => {
@@ -537,23 +630,87 @@ export function MapWorkspace({
             </select>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="grid grid-cols-3 gap-1.5 text-[10px] pb-1">
+            <button
+              type="button"
+              onClick={() => setLayerFilter(layerFilter === 'Maritime' ? 'all' : 'Maritime')}
+              className={`px-1.5 py-1 rounded border text-center transition-colors ${
+                layerFilter === 'Maritime'
+                  ? 'border-[#0F4C5C] bg-[#0F4C5C]/10 text-[#0F4C5C] font-semibold'
+                  : 'border-[#DFE4EA] bg-[#F8FAFC] text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              Maritime {maritimeSummary.maritimeCount}
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayerFilter(layerFilter === 'Infrastructure' ? 'all' : 'Infrastructure')}
+              className={`px-1.5 py-1 rounded border text-center transition-colors ${
+                layerFilter === 'Infrastructure'
+                  ? 'border-[#B45309] bg-amber-50 text-amber-800 font-semibold'
+                  : 'border-[#DFE4EA] bg-[#F8FAFC] text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              Infra {maritimeSummary.infrastructureCount}
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayerFilter(layerFilter === 'Energy' ? 'all' : 'Energy')}
+              className={`px-1.5 py-1 rounded border text-center transition-colors ${
+                layerFilter === 'Energy'
+                  ? 'border-[#CA8A04] bg-yellow-50 text-yellow-800 font-semibold'
+                  : 'border-[#DFE4EA] bg-[#F8FAFC] text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              Energy {maritimeSummary.energyCount}
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
             <button
               type="button"
               onClick={handleExportGeoJson}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E2E6EA] bg-[#F8F9FA] hover:bg-slate-100 text-[11px] font-medium text-slate-700"
+              title="Export GeoJSON for QGIS / OpenStreetMap"
+              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md border border-[#DFE4EA] bg-[#F8FAFC] hover:bg-slate-100 text-[11px] font-medium text-slate-700 whitespace-nowrap"
             >
-              <Download className="h-3 w-3" />
-              Export GeoJSON
+              <Download className="h-3 w-3 shrink-0" />
+              GeoJSON
+            </button>
+            <button
+              type="button"
+              onClick={handleExportKml}
+              title="Export KML 2.2 for Google Earth Web and Pro"
+              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md border border-[#0F4C5C]/25 bg-[#0F4C5C]/[0.06] hover:bg-[#0F4C5C]/[0.12] text-[11px] font-medium text-[#0F4C5C] whitespace-nowrap"
+            >
+              <Globe2 className="h-3 w-3 shrink-0" />
+              KML Earth
             </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E2E6EA] bg-[#F8F9FA] hover:bg-slate-100 text-[11px] font-medium text-slate-700"
+              title="Import GeoJSON pins"
+              className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md border border-[#DFE4EA] bg-[#F8FAFC] hover:bg-slate-100 text-[11px] font-medium text-slate-700 whitespace-nowrap"
             >
-              <Upload className="h-3 w-3" />
-              Import GeoJSON
+              <Upload className="h-3 w-3 shrink-0" />
+              Import
             </button>
+            {onOpenComms && (
+              <button
+                type="button"
+                onClick={() => {
+                  const activeCase = cases.find((c) => c.id === activeCaseId);
+                  onOpenComms({
+                    roomLabel: activeCase ? `${activeCase.code}-geoint` : 'geoint-field-brief',
+                    initialTab: 'call',
+                    initialText: `GEOINT field briefing for ${activeCase?.title ?? 'active area of operations'}. Tracked maritime/infra/energy sites: ${maritimeSummary.totalTrackedSites}.`,
+                  });
+                }}
+                title="Open live field call for active AOI"
+                className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md border border-[#0F4C5C]/25 bg-[#0B1220] hover:bg-slate-800 text-[11px] font-medium text-white whitespace-nowrap"
+              >
+                <PhoneCall className="h-3 w-3 shrink-0 text-[#6FD0DF]" />
+                Call
+              </button>
+            )}
             <input
               ref={fileInputRef}
               type="file"
@@ -812,49 +969,124 @@ export function MapWorkspace({
 
       {/* Main Satellite Map Canvas */}
       <div className="flex-1 relative min-h-[380px] bg-slate-900 overflow-hidden">
-        {/* Map Layer & Drop Pin Toolbar */}
+        {/* Map Layer, 3D Earth Controls & Drop Pin Toolbar */}
         <div className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-          <div
-            role="group"
-            aria-label="Map imagery layer"
-            className="pointer-events-auto inline-flex items-center gap-0.5 bg-white/95 backdrop-blur-sm border border-[#E2E6EA] rounded-lg p-1 shadow-sm"
-          >
-            <Layers className="h-3.5 w-3.5 text-slate-500 mx-1.5 hidden sm:block" />
-            {(['hybrid', 'satellite', 'terrain', 'roadmap'] as MapTypeId[]).map((mode) => (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+            <div
+              role="group"
+              aria-label="Map imagery layer"
+              className="inline-flex items-center gap-0.5 bg-white/95 backdrop-blur-sm border border-[#DFE4EA] rounded-lg p-1 shadow-sm"
+            >
+              <Layers className="h-3.5 w-3.5 text-slate-500 mx-1.5 hidden sm:block" />
+              {(['hybrid', 'satellite', 'terrain', 'roadmap'] as MapTypeId[]).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setMapType(mode)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
+                    mapType === mode
+                      ? 'bg-[#0F4C5C] text-white'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+
+            <div
+              role="group"
+              aria-label="3D perspective and heading controls"
+              className="inline-flex items-center gap-0.5 bg-[#0B1220]/95 backdrop-blur-sm border border-[#1E293B] rounded-lg p-1 shadow-sm text-slate-200"
+            >
               <button
-                key={mode}
                 type="button"
-                onClick={() => setMapType(mode)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
-                  mapType === mode
-                    ? 'bg-[#0F4C5C] text-white'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                onClick={handleToggleTilt}
+                title="Toggle 45° 3D oblique satellite perspective"
+                className={`px-2 py-1 rounded-md text-xs font-medium font-mono transition-colors whitespace-nowrap shrink-0 ${
+                  cameraTilt >= 30
+                    ? 'bg-teal-500/25 text-teal-200'
+                    : 'text-slate-200 hover:bg-white/10'
                 }`}
               >
-                {mode}
+                {cameraTilt >= 30 ? '3D 45°' : '2D'}
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => handleRotateHeading(-45)}
+                aria-label="Rotate camera counter-clockwise 45 degrees"
+                title="Rotate −45°"
+                className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-white/10"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRotateHeading(45)}
+                aria-label="Rotate camera clockwise 45 degrees"
+                title="Rotate +45°"
+                className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-white/10"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+              </button>
+              {cameraHeading !== 0 && (
+                <button
+                  type="button"
+                  onClick={() => focusCoords(cameraCenter.lat, cameraCenter.lng, cameraZoom, cameraTilt, 0)}
+                  aria-label="Reset heading to North"
+                  title="Reset North (0°)"
+                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-mono text-teal-300 hover:bg-white/10"
+                >
+                  <Compass className="h-3 w-3" />
+                  N
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleGlobePreset}
+                aria-label="Zoom out to global view"
+                title="Globe Overview"
+                className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-white/10"
+              >
+                <Globe2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setDropMode((d) => !d);
-              onNotify(
-                !dropMode
-                  ? 'Click anywhere on the map to capture coordinates and drop a pin.'
-                  : 'Pin drop mode canceled.'
-              );
-            }}
-            className={`pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap shrink-0 ${
-              dropMode
-                ? 'bg-amber-600 text-white border-amber-700'
-                : 'bg-white/95 text-slate-800 border-[#E2E6EA] hover:bg-white'
-            }`}
-          >
-            <Crosshair className="h-3.5 w-3.5" />
-            {dropMode ? 'Click Map to Pin' : 'Drop Pin'}
-          </button>
+          <div className="pointer-events-auto flex items-center gap-1.5">
+            <a
+              href={liveEarthUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B1220]/95 hover:bg-[#162238] text-white border border-[#1E293B] text-xs font-medium shadow-sm transition-colors whitespace-nowrap shrink-0"
+              title="Open current view or selected pin in Google Earth 3D"
+            >
+              <Globe2 className="h-3.5 w-3.5 text-teal-300" />
+              <span className="hidden sm:inline">Open in Google Earth</span>
+              <span className="sm:hidden">Earth</span>
+              <ExternalLink className="h-3 w-3 text-slate-400" />
+            </a>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDropMode((d) => !d);
+                onNotify(
+                  !dropMode
+                    ? 'Click anywhere on the map to capture coordinates and drop a pin.'
+                    : 'Pin drop mode canceled.'
+                );
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+                dropMode
+                  ? 'bg-amber-600 text-white border-amber-700'
+                  : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
+              }`}
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              {dropMode ? 'Click Map to Pin' : 'Drop Pin'}
+            </button>
+          </div>
         </div>
 
         {/* Map Component or Graceful Fallback */}
@@ -913,17 +1145,33 @@ export function MapWorkspace({
                   pixelOffset={[0, -36]}
                   onCloseClick={() => setSelectedPinId(null)}
                 >
-                  <div className="max-w-[230px] p-0.5 text-slate-900">
-                    <p className="text-sm font-semibold leading-snug">{selectedPin.title}</p>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      {selectedPin.category} · {selectedPin.confidence}
-                    </p>
-                    <p className="mt-1.5 font-mono text-[11px] text-slate-600 tabular-nums">
+                  <div className="max-w-[240px] p-0.5 text-slate-900 space-y-1.5">
+                    <div>
+                      <p className="text-sm font-semibold leading-snug">{selectedPin.title}</p>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        {selectedPin.category} · {selectedPin.confidence}
+                      </p>
+                    </div>
+                    <p className="font-mono text-[11px] text-slate-600 tabular-nums">
                       {selectedPin.lat.toFixed(5)}, {selectedPin.lng.toFixed(5)}
                     </p>
-                    <p className="mt-1.5 text-xs text-slate-700 leading-relaxed">
+                    <p className="text-xs text-slate-700 leading-relaxed">
                       {selectedPin.notes}
                     </p>
+                    <a
+                      href={buildGoogleEarthUrl(selectedPin.lat, selectedPin.lng, {
+                        distanceMeters: 1500,
+                        headingDeg: cameraHeading,
+                        tiltDeg: 55,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0F4C5C] hover:underline pt-1"
+                    >
+                      <Globe2 className="h-3 w-3" />
+                      Inspect 3D in Google Earth
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
                   </div>
                 </InfoWindow>
               )}
@@ -932,14 +1180,14 @@ export function MapWorkspace({
         )}
 
         {/* Quiet Bottom Coordinate Readout Bar */}
-        <div className="hidden sm:flex items-center justify-between gap-4 px-3.5 py-2 bg-white/95 backdrop-blur-sm border border-[#E2E6EA] rounded-lg shadow-sm text-[11px] font-mono text-slate-700 tabular-nums absolute bottom-3 left-3 z-20">
+        <div className="hidden sm:flex items-center justify-between gap-3 px-3.5 py-2 bg-[#0B1220]/92 backdrop-blur-sm border border-[#1E293B] rounded-lg shadow-sm text-[11px] font-mono text-slate-200 tabular-nums absolute bottom-3 left-3 z-20">
           <span>{decimalToDMS(cameraCenter.lat, 'lat')}</span>
-          <span className="text-slate-300">|</span>
+          <span className="text-slate-600">|</span>
           <span>{decimalToDMS(cameraCenter.lng, 'lng')}</span>
-          <span className="text-slate-300">|</span>
-          <span>Grid {toGridLocator(cameraCenter.lat, cameraCenter.lng)}</span>
-          <span className="text-slate-300">|</span>
-          <span>Zoom {cameraZoom}</span>
+          <span className="text-slate-600">|</span>
+          <span className="text-teal-300">Grid {toGridLocator(cameraCenter.lat, cameraCenter.lng)}</span>
+          <span className="text-slate-600">|</span>
+          <span>Z{cameraZoom} · T{cameraTilt}° · H{cameraHeading}°</span>
         </div>
       </div>
     </div>

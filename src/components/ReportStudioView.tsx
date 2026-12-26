@@ -1,5 +1,14 @@
 import { useMemo, useState } from 'react';
-import { BookMarked, Download, FileText, Printer } from 'lucide-react';
+import {
+  BookMarked,
+  Download,
+  FileText,
+  Languages,
+  Loader2,
+  PhoneCall,
+  Printer,
+  Sparkles,
+} from 'lucide-react';
 import {
   COUNTRY_PARAMETERS,
   type WorkspaceState,
@@ -10,10 +19,19 @@ import {
   researchItemsToBibtex,
   rowsToCsv,
 } from '../utils/research';
+import {
+  generateExecutiveBriefAi,
+  TRANSLATION_LANGUAGES,
+  translateTextAi,
+  type ExecutiveBriefResponse,
+} from '../utils/ai';
+import { downloadReportPdf } from '../utils/pdf';
 import { downloadTextFile } from '../utils/storage';
+import type { CommsHubContext } from './LiveCommsModal';
 
 interface ReportStudioViewProps {
   state: WorkspaceState;
+  onOpenComms: (ctx: CommsHubContext) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -40,9 +58,26 @@ const REPORT_TYPES: ReportType[] = [
   'Executive summary',
 ];
 
-export function ReportStudioView({ state, onNotify }: ReportStudioViewProps) {
+export function ReportStudioView({ state, onOpenComms, onNotify }: ReportStudioViewProps) {
   const [reportType, setReportType] = useState<ReportType>('Country intelligence report');
   const [countryId, setCountryId] = useState<string>(state.countries[0]?.id ?? '');
+  const [briefLoading, setBriefLoading] = useState(false);
+  const [briefError, setBriefError] = useState<string | null>(null);
+  const [aiBriefByKey, setAiBriefByKey] = useState<Record<string, ExecutiveBriefResponse>>({});
+  const [targetLanguage, setTargetLanguage] = useState<string>('Spanish');
+  const [translating, setTranslating] = useState(false);
+  const [showTranslated, setShowTranslated] = useState(false);
+  const [translatedByKey, setTranslatedByKey] = useState<
+    Record<
+      string,
+      { language: string; title: string; sections: Array<{ heading: string; body: string }> }
+    >
+  >({});
+
+  const reportKey =
+    reportType === 'Country intelligence report' ? `${reportType}::${countryId}` : reportType;
+  const activeBrief = aiBriefByKey[reportKey] ?? null;
+  const activeTranslation = translatedByKey[reportKey] ?? null;
 
   const selectedCountry =
     state.countries.find((c) => c.id === countryId) ?? state.countries[0];
@@ -141,24 +176,116 @@ export function ReportStudioView({ state, onNotify }: ReportStudioViewProps) {
       }
     }
 
-    return { title, sections };
-  }, [reportType, selectedCountry, state]);
+    if (activeBrief) {
+      sections.unshift({
+        heading: 'AI Executive Brief & 6–12 Month Forecast',
+        body: [
+          'Key Judgments:',
+          ...activeBrief.keyJudgments.map((j) => `• ${j}`),
+          '',
+          'Critical Assumptions:',
+          ...activeBrief.criticalAssumptions.map((a) => `• ${a}`),
+          '',
+          `Short-Term Forecast: ${activeBrief.shortTermForecast}`,
+          '',
+          'Watchlist Priorities:',
+          ...activeBrief.watchlistPriorities.map((w) => `• ${w}`),
+        ].join('\n'),
+      });
+    }
 
-  const slug = reportData.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48);
+    return { title, sections };
+  }, [reportType, selectedCountry, state, activeBrief]);
+
+  const handleGenerateBrief = async () => {
+    setBriefLoading(true);
+    setBriefError(null);
+    const sectionsText = reportData.sections
+      .filter((s) => s.heading !== 'AI Executive Brief & 6–12 Month Forecast')
+      .map((s) => `${s.heading}\n${s.body}`)
+      .join('\n\n');
+    try {
+      const brief = await generateExecutiveBriefAi(reportData.title, sectionsText);
+      setAiBriefByKey((prev) => ({ ...prev, [reportKey]: brief }));
+      onNotify('Added AI Executive Brief & Forecast to this report and exports.');
+    } catch (err) {
+      setBriefError(err instanceof Error ? err.message : 'Unable to generate executive brief.');
+    } finally {
+      setBriefLoading(false);
+    }
+  };
+
+  const displayReport =
+    showTranslated && activeTranslation ? activeTranslation : reportData;
+
+  const handleTranslateReport = async () => {
+    setTranslating(true);
+    setBriefError(null);
+    try {
+      const marker = '[[[SEC]]]';
+      const serialized = [
+        `TITLE: ${reportData.title}`,
+        ...reportData.sections.map((s) => `${marker}\n${s.heading}\n---\n${s.body}`),
+      ].join('\n');
+      const clipped = serialized.slice(0, 15000);
+      const res = await translateTextAi({
+        text: clipped,
+        targetLanguage,
+      });
+      const parts = res.translatedText.split(marker);
+      const translatedTitle = (parts[0] || '')
+        .replace(/^TITLE:\s*/i, '')
+        .trim() || `${reportData.title} (${targetLanguage})`;
+      const translatedSections = parts.slice(1).map((block, idx) => {
+        const cleaned = block.trim();
+        const sepIdx = cleaned.indexOf('---');
+        if (sepIdx !== -1) {
+          return {
+            heading: cleaned.slice(0, sepIdx).trim() || reportData.sections[idx]?.heading || `Section ${idx + 1}`,
+            body: cleaned.slice(sepIdx + 3).trim(),
+          };
+        }
+        return {
+          heading: reportData.sections[idx]?.heading || `Section ${idx + 1}`,
+          body: cleaned,
+        };
+      });
+
+      setTranslatedByKey((prev) => ({
+        ...prev,
+        [reportKey]: {
+          language: targetLanguage,
+          title: translatedTitle,
+          sections:
+            translatedSections.length > 0
+              ? translatedSections
+              : [{ heading: targetLanguage, body: res.translatedText }],
+        },
+      }));
+      setShowTranslated(true);
+      onNotify(`Translated report into ${targetLanguage} (preview & exports updated).`);
+    } catch (err) {
+      setBriefError(err instanceof Error ? err.message : 'Unable to translate report.');
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const slug = displayReport.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48) || 'meridian-report';
 
   const exportMarkdown = () => {
     const md = [
-      `# ${reportData.title}`,
+      `# ${displayReport.title}`,
       `Generated by Meridian Desk · ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`,
       '',
-      ...reportData.sections.flatMap((s) => [`## ${s.heading}`, '', s.body, '']),
+      ...displayReport.sections.flatMap((s) => [`## ${s.heading}`, '', s.body, '']),
     ].join('\n');
     downloadTextFile(`${slug}.md`, md, 'text/markdown;charset=utf-8');
     onNotify('Exported Markdown report (.md).');
   };
 
   const exportWord = () => {
-    const html = buildWordDocumentHtml(reportData.title, reportData.sections);
+    const html = buildWordDocumentHtml(displayReport.title, displayReport.sections);
     downloadTextFile(`${slug}.doc`, html, 'application/msword;charset=utf-8');
     onNotify('Exported Word-compatible document (.doc).');
   };
@@ -166,7 +293,7 @@ export function ReportStudioView({ state, onNotify }: ReportStudioViewProps) {
   const exportCsv = () => {
     const csv = rowsToCsv(
       ['Section', 'Content'],
-      reportData.sections.map((s) => [s.heading, s.body.replace(/\n/g, ' ')])
+      displayReport.sections.map((s) => [s.heading, s.body.replace(/\n/g, ' ')])
     );
     downloadTextFile(`${slug}.csv`, csv, 'text/csv;charset=utf-8');
     onNotify('Exported spreadsheet (.csv).');
@@ -175,8 +302,8 @@ export function ReportStudioView({ state, onNotify }: ReportStudioViewProps) {
   const exportJson = () => {
     const payload =
       reportType === 'Map collection'
-        ? pinsAndOverlaysToGeoJson(state.pins, state.overlays, reportData.title)
-        : reportData;
+        ? pinsAndOverlaysToGeoJson(state.pins, state.overlays, displayReport.title)
+        : displayReport;
     downloadTextFile(
       `${slug}.${reportType === 'Map collection' ? 'geojson' : 'json'}`,
       JSON.stringify(payload, null, 2),
@@ -193,6 +320,33 @@ export function ReportStudioView({ state, onNotify }: ReportStudioViewProps) {
     const bib = researchItemsToBibtex(state.researchItems);
     downloadTextFile('meridian-desk-bibliography.bib', bib, 'text/plain;charset=utf-8');
     onNotify('Exported Zotero-compatible BibTeX (.bib).');
+  };
+
+  const exportPdf = () => {
+    try {
+      downloadReportPdf(`${slug}.pdf`, displayReport.title, displayReport.sections);
+      onNotify(`Downloaded PDF report (${slug}.pdf).`);
+    } catch {
+      onNotify('Could not generate PDF file. Try Word (.doc) or Markdown (.md).');
+    }
+  };
+
+  const handlePrint = () => {
+    const inIframe = (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+    if (inIframe) {
+      onNotify('Preview blocks browser print dialogs — use Download PDF for instant saving, or open the app in its own tab to print.');
+    }
+    try {
+      window.print();
+    } catch {
+      onNotify('Browser print dialog blocked. Use Download PDF instead.');
+    }
   };
 
   return (
@@ -246,11 +400,32 @@ export function ReportStudioView({ state, onNotify }: ReportStudioViewProps) {
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E2E6EA]">
           <button
             type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium"
+            disabled={briefLoading}
+            onClick={handleGenerateBrief}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0B1220] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap shrink-0"
+          >
+            {briefLoading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5 text-[#6FD0DF]" />
+            )}
+            {briefLoading ? 'Synthesizing...' : activeBrief ? 'Refresh AI Brief' : 'Generate AI Executive Brief'}
+          </button>
+          <button
+            type="button"
+            onClick={exportPdf}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium whitespace-nowrap shrink-0"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download PDF (.pdf)
+          </button>
+          <button
+            type="button"
+            onClick={handlePrint}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E2E6EA] bg-white hover:bg-slate-50 text-xs font-medium text-slate-800 whitespace-nowrap shrink-0"
           >
             <Printer className="h-3.5 w-3.5" />
-            Print / Save PDF
+            Print
           </button>
           <button
             type="button"
@@ -292,7 +467,63 @@ export function ReportStudioView({ state, onNotify }: ReportStudioViewProps) {
             <BookMarked className="h-3.5 w-3.5" />
             BibTeX (Zotero)
           </button>
+          <button
+            type="button"
+            onClick={() =>
+              onOpenComms({
+                roomLabel: `report-${slug.slice(0, 20)}`,
+                initialTab: 'video',
+                initialText: `${displayReport.title}\n\n${displayReport.sections
+                  .slice(0, 2)
+                  .map((s) => `${s.heading}: ${s.body}`)
+                  .join('\n\n')}`,
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#0F4C5C]/30 bg-white hover:bg-[#0F4C5C]/5 text-[#0F4C5C] text-xs font-medium whitespace-nowrap shrink-0"
+          >
+            <PhoneCall className="h-3.5 w-3.5" />
+            Briefing Call
+          </button>
+          <div className="inline-flex items-center gap-1.5 border border-[#E2E6EA] rounded-lg px-2 py-1 bg-[#F8F9FA]">
+            <Languages className="h-3.5 w-3.5 text-[#0F4C5C] shrink-0" />
+            <select
+              value={targetLanguage}
+              onChange={(e) => setTargetLanguage(e.target.value)}
+              aria-label="Report translation language"
+              className="text-xs bg-transparent text-slate-800 focus:outline-none"
+            >
+              {TRANSLATION_LANGUAGES.map((lang) => (
+                <option key={lang.code} value={lang.label}>
+                  {lang.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={translating}
+              onClick={handleTranslateReport}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#0F4C5C] hover:bg-[#0A3642] disabled:opacity-60 text-white text-[11px] font-medium whitespace-nowrap"
+            >
+              {translating ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+              {translating ? 'Translating...' : 'Translate Report'}
+            </button>
+          </div>
+          {activeTranslation && (
+            <button
+              type="button"
+              onClick={() => setShowTranslated((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E2E6EA] bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 whitespace-nowrap"
+            >
+              {showTranslated ? 'Show Original' : `Show ${activeTranslation.language}`}
+            </button>
+          )}
         </div>
+
+        {briefError && (
+          <div role="alert" className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+            {briefError}
+          </div>
+        )}
       </div>
 
       {/* Live Printable Report Preview */}
@@ -300,9 +531,10 @@ export function ReportStudioView({ state, onNotify }: ReportStudioViewProps) {
         <div className="pb-4 border-b border-[#E2E6EA]">
           <p className="font-mono text-[11px] uppercase tracking-wider text-[#0F4C5C]">
             Meridian Desk · Intelligence Product
+            {showTranslated && activeTranslation ? ` · ${activeTranslation.language} Translation` : ''}
           </p>
           <h2 className="mt-1 font-display text-2xl font-bold text-slate-900">
-            {reportData.title}
+            {displayReport.title}
           </h2>
           <p className="mt-1 font-mono text-xs text-slate-500 tabular-nums">
             Prepared {new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC
@@ -310,7 +542,7 @@ export function ReportStudioView({ state, onNotify }: ReportStudioViewProps) {
         </div>
 
         <div className="space-y-5">
-          {reportData.sections.map((sec, idx) => (
+          {displayReport.sections.map((sec, idx) => (
             <section key={idx} className="space-y-1.5">
               <h3 className="font-display text-sm font-semibold text-slate-900">
                 {sec.heading}

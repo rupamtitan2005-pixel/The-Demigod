@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link2, Plus, Trash2 } from 'lucide-react';
 import type { EntityLink, EntityType, IntelEntity } from '../types/intel';
+import { computeNetworkCentrality } from '../utils/analytics';
 
 interface LinkGraphPanelProps {
   caseId: string;
@@ -65,6 +66,7 @@ export function LinkGraphPanel({
   );
 
   const selectedEntity = entities.find((e) => e.id === selectedEntityId) ?? null;
+  const networkMetrics = computeNetworkCentrality(entities, links);
 
   const handleAddEntity = (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,6 +102,35 @@ export function LinkGraphPanel({
 
   return (
     <div className="space-y-6">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 bg-[#F8F9FA] border border-[#E2E6EA] rounded-lg p-3.5 text-xs">
+        <div>
+          <p className="text-slate-500">Network Nodes / Edges</p>
+          <p className="font-mono text-base font-semibold text-slate-900 tabular-nums">
+            {networkMetrics.nodeCount} / {networkMetrics.edgeCount}
+          </p>
+        </div>
+        <div>
+          <p className="text-slate-500">Link Density</p>
+          <p className="font-mono text-base font-semibold text-[#0F4C5C] tabular-nums">
+            {networkMetrics.densityPct}%
+          </p>
+        </div>
+        <div>
+          <p className="text-slate-500">Isolated Entities</p>
+          <p className="font-mono text-base font-semibold text-slate-900 tabular-nums">
+            {networkMetrics.isolatedCount}
+          </p>
+        </div>
+        <div className="min-w-0">
+          <p className="text-slate-500">Primary Hub Entity</p>
+          <p className="font-semibold text-slate-900 truncate">
+            {networkMetrics.topHubs[0]
+              ? `${networkMetrics.topHubs[0].name} (${networkMetrics.topHubs[0].degree} links)`
+              : 'None yet'}
+          </p>
+        </div>
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
           <button

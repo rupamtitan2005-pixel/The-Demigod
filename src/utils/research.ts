@@ -252,3 +252,165 @@ export function computeWeightedScore(
   }, 0);
   return Math.round((weightedSum / (totalWeight * 5)) * 100);
 }
+
+function escapeXml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function hexToKmlColor(hex: string, alpha = 'ff'): string {
+  const cleaned = hex.replace('#', '').trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return `${alpha}5c4c0f`;
+  const r = cleaned.slice(0, 2);
+  const g = cleaned.slice(2, 4);
+  const b = cleaned.slice(4, 6);
+  return `${alpha}${b}${g}${r}`.toLowerCase();
+}
+
+export function zoomToEarthDistanceMeters(zoom: number): number {
+  const clamped = Math.min(20, Math.max(1, zoom));
+  // Approximate ground camera distance matching Google Maps web zoom levels
+  const dist = Math.round(59165755 * Math.pow(0.5, clamped));
+  return Math.min(20000000, Math.max(350, dist));
+}
+
+export function buildGoogleEarthUrl(
+  lat: number,
+  lng: number,
+  options?: {
+    zoom?: number;
+    distanceMeters?: number;
+    altitudeMeters?: number;
+    headingDeg?: number;
+    tiltDeg?: number;
+  }
+): string {
+  const safeLat = Math.min(90, Math.max(-90, Number.isFinite(lat) ? lat : 0));
+  const safeLng = Math.min(180, Math.max(-180, Number.isFinite(lng) ? lng : 0));
+  const dist =
+    typeof options?.distanceMeters === 'number' && Number.isFinite(options.distanceMeters)
+      ? Math.max(200, Math.round(options.distanceMeters))
+      : zoomToEarthDistanceMeters(options?.zoom ?? 12);
+  const alt = Math.max(0, Math.round(options?.altitudeMeters ?? 0));
+  const rawHeading = Number.isFinite(options?.headingDeg) ? (options?.headingDeg as number) : 0;
+  const heading = ((rawHeading % 360) + 360) % 360;
+  const tilt = Math.min(80, Math.max(0, Number.isFinite(options?.tiltDeg) ? (options?.tiltDeg as number) : 45));
+
+  return `https://earth.google.com/web/@${safeLat.toFixed(6)},${safeLng.toFixed(6)},${alt}a,${dist}d,35y,${Math.round(heading)}h,${Math.round(tilt)}t,0r`;
+}
+
+function buildCircleRingCoords(
+  centerLat: number,
+  centerLng: number,
+  radiusMeters: number,
+  segments = 36
+): string {
+  const R = 6371000;
+  const latRad = (centerLat * Math.PI) / 180;
+  const lngRad = (centerLng * Math.PI) / 180;
+  const angDist = Math.max(50, radiusMeters) / R;
+  const coords: string[] = [];
+
+  for (let i = 0; i <= segments; i++) {
+    const brng = (i / segments) * 2 * Math.PI;
+    const pLat = Math.asin(
+      Math.sin(latRad) * Math.cos(angDist) +
+        Math.cos(latRad) * Math.sin(angDist) * Math.cos(brng)
+    );
+    const pLng =
+      lngRad +
+      Math.atan2(
+        Math.sin(brng) * Math.sin(angDist) * Math.cos(latRad),
+        Math.cos(angDist) - Math.sin(latRad) * Math.sin(pLat)
+      );
+    coords.push(`${((pLng * 180) / Math.PI).toFixed(6)},${((pLat * 180) / Math.PI).toFixed(6)},0`);
+  }
+  return coords.join(' ');
+}
+
+export function pinsAndOverlaysToKml(
+  pins: MapPin[],
+  overlays: MapOverlay[],
+  documentName = 'Meridian Desk Atlas'
+): string {
+  const pinPlacemarks = pins
+    .map((pin) => {
+      const desc = `${pin.category} | Confidence: ${pin.confidence}\nCoords: ${pin.lat.toFixed(5)}, ${pin.lng.toFixed(5)}\nCaptured: ${pin.capturedAt}\n\n${pin.notes}`;
+      return `    <Placemark>
+      <name>${escapeXml(pin.title)}</name>
+      <description>${escapeXml(desc)}</description>
+      <LookAt>
+        <longitude>${pin.lng.toFixed(6)}</longitude>
+        <latitude>${pin.lat.toFixed(6)}</latitude>
+        <altitude>0</altitude>
+        <range>2200</range>
+        <tilt>50</tilt>
+        <heading>0</heading>
+      </LookAt>
+      <Point>
+        <coordinates>${pin.lng.toFixed(6)},${pin.lat.toFixed(6)},0</coordinates>
+      </Point>
+    </Placemark>`;
+    })
+    .join('\n');
+
+  const overlayPlacemarks = overlays
+    .map((ov) => {
+      const lineColor = hexToKmlColor(ov.color, 'e6');
+      const fillColor = hexToKmlColor(ov.color, '33');
+
+      if (ov.type === 'circle' && ov.points[0]) {
+        const ring = buildCircleRingCoords(
+          ov.points[0].lat,
+          ov.points[0].lng,
+          ov.radiusMeters ?? 2500
+        );
+        return `    <Placemark>
+      <name>${escapeXml(ov.title)}</name>
+      <description>${escapeXml(ov.notes)}</description>
+      <Style>
+        <LineStyle><color>${lineColor}</color><width>2</width></LineStyle>
+        <PolyStyle><color>${fillColor}</color></PolyStyle>
+      </Style>
+      <Polygon>
+        <tessellate>1</tessellate>
+        <outerBoundaryIs><LinearRing><coordinates>${ring}</coordinates></LinearRing></outerBoundaryIs>
+      </Polygon>
+    </Placemark>`;
+      }
+
+      if (ov.type === 'corridor' && ov.points.length >= 2) {
+        const coords = ov.points
+          .map((pt) => `${pt.lng.toFixed(6)},${pt.lat.toFixed(6)},0`)
+          .join(' ');
+        return `    <Placemark>
+      <name>${escapeXml(ov.title)}</name>
+      <description>${escapeXml(ov.notes)}</description>
+      <Style>
+        <LineStyle><color>${lineColor}</color><width>3</width></LineStyle>
+      </Style>
+      <LineString>
+        <tessellate>1</tessellate>
+        <coordinates>${coords}</coordinates>
+      </LineString>
+    </Placemark>`;
+      }
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>${escapeXml(documentName)}</name>
+    <description>Exported from Meridian Desk GEOINT Laboratory for Google Earth Web and Desktop.</description>
+${pinPlacemarks}
+${overlayPlacemarks}
+  </Document>
+</kml>`;
+}

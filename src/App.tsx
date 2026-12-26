@@ -10,6 +10,7 @@ import type {
   EvidenceClass,
   HumintSource,
   IntelEntity,
+  LabTab,
   MapOverlay,
   MapPin,
   NavSection,
@@ -26,6 +27,7 @@ import type {
 } from './types/intel';
 import { CURRENT_AGENT_ID, makeEmptyParameters } from './data/seedData';
 import {
+  downloadTextFile,
   loadWorkspaceState,
   resetWorkspaceState,
   saveWorkspaceState,
@@ -42,9 +44,15 @@ import { MapWorkspace } from './components/MapWorkspace';
 import { LiveNewsView } from './components/LiveNewsView';
 import { OsintHumintView } from './components/OsintHumintView';
 import { CasesView } from './components/CasesView';
-import { CommsView } from './components/CommsView';
-import { AgentGuideView } from './components/AgentGuideView';
+import { AgentGuideView, type WorkspaceAccessRole } from './components/AgentGuideView';
 import { NewCaseModal } from './components/NewCaseModal';
+import { CommandPalette } from './components/CommandPalette';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import {
+  LiveCommsModal,
+  type CommsHubContext,
+  type CommsHubTab,
+} from './components/LiveCommsModal';
 
 const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
 
@@ -79,8 +87,16 @@ export default function App() {
   const [state, setState] = useState<WorkspaceState>(() => loadWorkspaceState());
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [osintTab, setOsintTab] = useState<OsintTab>('admiralty');
+  const [labTab, setLabTab] = useState<LabTab>('compare');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [newCaseOpen, setNewCaseOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commsOpen, setCommsOpen] = useState(false);
+  const [commsContext, setCommsContext] = useState<CommsHubContext>({
+    roomLabel: 'meridian-command',
+    initialTab: 'video',
+  });
+  const [accessRole, setAccessRole] = useState<WorkspaceAccessRole>('Lead Analyst');
   const [toast, setToast] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [mapFocusRequest, setMapFocusRequest] = useState<{
@@ -102,6 +118,18 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
   }, []);
 
+  // Global Ctrl+K / Cmd+K shortcut for Command Search Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const notify = useCallback((msg: string) => {
     setToast(msg);
   }, []);
@@ -115,9 +143,13 @@ export default function App() {
   const activeCase =
     state.cases.find((c) => c.id === state.activeCaseId) ?? state.cases[0];
 
-  const handleNavigate = (section: NavSection, tab?: OsintTab) => {
+  const handleNavigate = (
+    section: NavSection,
+    opts?: { osintTab?: OsintTab; labTab?: LabTab }
+  ) => {
     setActiveSection(section);
-    if (tab) setOsintTab(tab);
+    if (opts?.osintTab) setOsintTab(opts.osintTab);
+    if (opts?.labTab) setLabTab(opts.labTab);
   };
 
   const handleJumpToMap = (lat: number, lng: number, label: string) => {
@@ -281,6 +313,32 @@ export default function App() {
             }
           : c
       ),
+    }));
+  };
+
+  const handleMergeLiveIndicators = (
+    countryId: string,
+    inds: Array<Omit<StatisticalIndicator, 'id'>>
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      auditLog: prependAudit(
+        prev,
+        'Synced Live Data',
+        prev.countries.find((c) => c.id === countryId)?.name ?? countryId,
+        `Fetched ${inds.length} World Bank Open Data indicators.`
+      ),
+      countries: prev.countries.map((c) => {
+        if (c.id !== countryId) return c;
+        const incomingLabels = new Set(inds.map((i) => i.label));
+        const kept = c.indicators.filter((existing) => !incomingLabels.has(existing.label));
+        const added = inds.map((i, idx) => ({ ...i, id: makeId(`wb-${idx}`) }));
+        return {
+          ...c,
+          updatedAt: nowUtcLabel(),
+          indicators: [...added, ...kept],
+        };
+      }),
     }));
   };
 
@@ -556,54 +614,6 @@ export default function App() {
     }));
   };
 
-  const handlePostMessage = (
-    msg: Omit<WorkspaceState['messages'][number], 'id' | 'authorId' | 'timestamp' | 'replies'>
-  ) => {
-    setState((prev) => ({
-      ...prev,
-      messages: [
-        ...prev.messages,
-        {
-          ...msg,
-          id: makeId('msg'),
-          authorId: CURRENT_AGENT_ID,
-          timestamp: nowUtcLabel(),
-          replies: [],
-        },
-      ],
-    }));
-  };
-
-  const handleReplyMessage = (messageId: string, text: string) => {
-    setState((prev) => ({
-      ...prev,
-      messages: prev.messages.map((m) =>
-        m.id === messageId
-          ? {
-              ...m,
-              replies: [
-                ...m.replies,
-                {
-                  id: makeId('rep'),
-                  authorId: CURRENT_AGENT_ID,
-                  timestamp: nowUtcLabel(),
-                  text,
-                },
-              ],
-            }
-          : m
-      ),
-    }));
-  };
-
-  const handleCreateChannel = (name: string, description: string) => {
-    setState((prev) => ({
-      ...prev,
-      channels: [...prev.channels, { id: makeId('ch'), name, description }],
-    }));
-    notify(`Created channel "${name}".`);
-  };
-
   const handleToggleGuideStep = (stepId: string) => {
     setState((prev) => {
       const exists = prev.completedGuideSteps.includes(stepId);
@@ -616,6 +626,33 @@ export default function App() {
     });
   };
 
+  const handleExportBackup = () => {
+    downloadTextFile(
+      `meridian-desk-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      JSON.stringify(state, null, 2),
+      'application/json;charset=utf-8'
+    );
+    notify('Downloaded full workspace backup (.json).');
+  };
+
+  const handleImportBackup = (rawJson: string) => {
+    try {
+      const parsed = JSON.parse(rawJson) as Partial<WorkspaceState>;
+      if (!parsed || !Array.isArray(parsed.cases) || !Array.isArray(parsed.countries)) {
+        notify('Invalid backup file: missing required workspace arrays.');
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        ...parsed,
+        auditLog: prependAudit(prev, 'Restored Backup', 'Workspace', 'Imported JSON backup archive.'),
+      }));
+      notify('Workspace restored from backup.');
+    } catch {
+      notify('Could not parse backup JSON file.');
+    }
+  };
+
   const handleResetWorkspace = () => {
     const fresh = resetWorkspaceState();
     setState(fresh);
@@ -623,7 +660,7 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen flex flex-col overflow-hidden bg-[#F6F7F8]">
+    <div className="print-shell h-screen flex flex-col overflow-hidden bg-[#F6F7F8]">
       {quotaExceeded && (
         <div className="no-print bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm shrink-0">
           <span>
@@ -641,10 +678,12 @@ export default function App() {
         </div>
       )}
 
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="print-shell flex-1 flex min-h-0 overflow-hidden">
         <Sidebar
           activeSection={activeSection}
-          onSelect={(sec) => handleNavigate(sec)}
+          activeOsintTab={osintTab}
+          activeLabTab={labTab}
+          onSelect={handleNavigate}
           activeCaseCount={state.cases.filter((c) => c.status !== 'Archived').length}
           countryCount={state.countries.length}
           pinCount={state.pins.length}
@@ -652,12 +691,29 @@ export default function App() {
           onCloseMobile={() => setMobileMenuOpen(false)}
         />
 
-        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        <div className="print-shell flex-1 flex flex-col min-w-0 overflow-hidden bg-[#F3F5F8]">
           <TopBar
             activeSection={activeSection}
+            activeOsintTab={osintTab}
+            activeLabTab={labTab}
             activeCase={activeCase}
             onOpenMobile={() => setMobileMenuOpen(true)}
-            onNewCase={() => setNewCaseOpen(true)}
+            onNewCase={() => {
+              if (accessRole === 'Viewer') {
+                notify('Viewer role is read-only. Switch to Analyst or Lead Analyst in Field Guide.');
+                return;
+              }
+              setNewCaseOpen(true);
+            }}
+            onOpenSearch={() => setCommandPaletteOpen(true)}
+            onOpenComms={(tab: CommsHubTab) => {
+              setCommsContext({
+                roomLabel: activeCase ? activeCase.code : 'meridian-command',
+                initialTab: tab,
+                initialText: activeCase ? `${activeCase.title}\n${activeCase.summary}` : undefined,
+              });
+              setCommsOpen(true);
+            }}
             onGoToSection={(sec) => handleNavigate(sec)}
           />
 
@@ -668,6 +724,8 @@ export default function App() {
                 onNavigate={handleNavigate}
                 onSelectCase={(id) => setState((prev) => ({ ...prev, activeCaseId: id }))}
                 onSelectCountry={(id) => setState((prev) => ({ ...prev, activeCountryId: id }))}
+                onJumpToMap={handleJumpToMap}
+                onOpenSearch={() => setCommandPaletteOpen(true)}
                 onAckAlert={handleAckAlert}
                 onToggleTask={handleToggleTask}
                 onAddTask={handleAddTask}
@@ -679,13 +737,19 @@ export default function App() {
                 countries={state.countries}
                 activeCountryId={state.activeCountryId}
                 timelineEvents={state.timelineEvents}
+                riskDependencies={state.riskDependencies}
                 onSelectCountry={(id) => setState((prev) => ({ ...prev, activeCountryId: id }))}
                 onAddCountry={handleAddCountry}
                 onUpdateCountry={handleUpdateCountry}
                 onUpdateParameter={handleUpdateParameter}
                 onAddIndicator={handleAddIndicator}
+                onMergeLiveIndicators={handleMergeLiveIndicators}
                 onDeleteIndicator={handleDeleteIndicator}
                 onJumpToMap={handleJumpToMap}
+                onOpenComms={(ctx) => {
+                  setCommsContext(ctx);
+                  setCommsOpen(true);
+                }}
                 onNotify={notify}
               />
             )}
@@ -717,6 +781,10 @@ export default function App() {
                   onAddOverlay={handleAddOverlay}
                   onDeleteOverlay={handleDeleteOverlay}
                   onSelectCase={(id) => setState((prev) => ({ ...prev, activeCaseId: id }))}
+                  onOpenComms={(ctx) => {
+                    setCommsContext(ctx);
+                    setCommsOpen(true);
+                  }}
                   onNotify={notify}
                 />
               </APIProvider>
@@ -724,6 +792,8 @@ export default function App() {
 
             {activeSection === 'analysis' && (
               <AnalysisLabView
+                activeTab={labTab}
+                onTabChange={setLabTab}
                 countries={state.countries}
                 swotByCountry={state.swotByCountry}
                 pestleByCountry={state.pestleByCountry}
@@ -755,7 +825,14 @@ export default function App() {
             )}
 
             {activeSection === 'reports' && (
-              <ReportStudioView state={state} onNotify={notify} />
+              <ReportStudioView
+                state={state}
+                onOpenComms={(ctx) => {
+                  setCommsContext(ctx);
+                  setCommsOpen(true);
+                }}
+                onNotify={notify}
+              />
             )}
 
             {activeSection === 'news' && (
@@ -788,6 +865,10 @@ export default function App() {
                 onSaveAnalysisToCase={(caseId, text) =>
                   handleAddCaseNote(caseId, 'OSINT Find', text)
                 }
+                onOpenComms={(ctx) => {
+                  setCommsContext(ctx);
+                  setCommsOpen(true);
+                }}
                 onNotify={notify}
               />
             )}
@@ -805,19 +886,10 @@ export default function App() {
                 onDeleteCase={handleDeleteCase}
                 onOpenNewCase={() => setNewCaseOpen(true)}
                 onGoToMaps={() => handleNavigate('maps')}
-                onNotify={notify}
-              />
-            )}
-
-            {activeSection === 'comms' && (
-              <CommsView
-                channels={state.channels}
-                messages={state.messages}
-                cases={state.cases}
-                pins={state.pins}
-                onPostMessage={handlePostMessage}
-                onReply={handleReplyMessage}
-                onCreateChannel={handleCreateChannel}
+                onOpenComms={(ctx) => {
+                  setCommsContext(ctx);
+                  setCommsOpen(true);
+                }}
                 onNotify={notify}
               />
             )}
@@ -825,9 +897,18 @@ export default function App() {
             {activeSection === 'guide' && (
               <AgentGuideView
                 completedSteps={state.completedGuideSteps}
+                workspaceState={state}
+                accessRole={accessRole}
+                onChangeAccessRole={(role) => {
+                  setAccessRole(role);
+                  notify(`Switched workspace access mode to ${role}.`);
+                }}
                 onToggleStep={handleToggleGuideStep}
                 onNavigate={handleNavigate}
+                onExportBackup={handleExportBackup}
+                onImportBackup={handleImportBackup}
                 onResetWorkspace={handleResetWorkspace}
+                onNotify={notify}
               />
             )}
           </main>
@@ -839,6 +920,25 @@ export default function App() {
         onClose={() => setNewCaseOpen(false)}
         onCreate={handleCreateCase}
       />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        state={state}
+        onNavigate={handleNavigate}
+        onSelectCountry={(id) => setState((prev) => ({ ...prev, activeCountryId: id }))}
+        onSelectCase={(id) => setState((prev) => ({ ...prev, activeCaseId: id }))}
+        onJumpToMap={handleJumpToMap}
+      />
+
+      <LiveCommsModal
+        open={commsOpen}
+        context={commsContext}
+        onClose={() => setCommsOpen(false)}
+        onNotify={notify}
+      />
+
+      <OfflineIndicator />
 
       {toast && (
         <div

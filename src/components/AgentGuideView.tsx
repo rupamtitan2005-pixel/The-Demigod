@@ -1,11 +1,26 @@
-import { ArrowRight, CheckCircle2, Circle } from 'lucide-react';
-import type { NavSection, OsintTab } from '../types/intel';
+import { useRef, useState } from 'react';
+import { ArrowRight, CheckCircle2, Circle, Download, Lock, ShieldCheck, Upload } from 'lucide-react';
+import type { LabTab, NavSection, OsintTab, WorkspaceState } from '../types/intel';
+import {
+  buildSignedReleaseManifest,
+  decryptWorkspaceBackup,
+  encryptWorkspaceBackup,
+} from '../utils/crypto';
+import { downloadTextFile } from '../utils/storage';
+
+export type WorkspaceAccessRole = 'Lead Analyst' | 'Analyst' | 'Viewer';
 
 interface AgentGuideViewProps {
   completedSteps: string[];
+  workspaceState?: WorkspaceState;
+  accessRole?: WorkspaceAccessRole;
+  onChangeAccessRole?: (role: WorkspaceAccessRole) => void;
   onToggleStep: (stepId: string) => void;
-  onNavigate: (section: NavSection, tab?: OsintTab) => void;
+  onNavigate: (section: NavSection, opts?: { osintTab?: OsintTab; labTab?: LabTab }) => void;
+  onExportBackup: () => void;
+  onImportBackup: (rawJson: string) => void;
   onResetWorkspace: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 const GUIDE_STEPS: Array<{
@@ -28,16 +43,16 @@ const GUIDE_STEPS: Array<{
   },
   {
     id: 'guide-2',
-    title: '02. Collect Satellite Imagery & Map Pins',
-    summary: 'Switch between Hybrid, Satellite, Terrain, and Roadmap layers to inspect sites and log coordinates.',
+    title: '02. Collect Satellite Imagery & Google Earth Layers',
+    summary: 'Switch between Hybrid, Satellite, Terrain, and 3D 45° views, export KML, or inspect sites in Google Earth.',
     details:
-      'Search locations with autocomplete, enable Drop Pin to capture exact Lat/Lng + DMS + Grid references from the imagery, and add radius AOIs or corridor overlays to mark patrol or transit zones.',
+      'Search locations with autocomplete, enable Drop Pin to capture exact Lat/Lng + DMS + Grid references from the imagery, add radius AOIs or corridor overlays, and export KML for Google Earth 3D terrain.',
     section: 'maps',
-    actionLabel: 'Open Satellite & Maps',
+    actionLabel: 'Open GEOINT Laboratory',
   },
   {
     id: 'guide-3',
-    title: '03. Run Grounded Live News Sweeps',
+    title: '03. Run Live News Sweeps',
     summary: 'Gather verifiable open-source reporting with clickable citations directly attached.',
     details:
       'Combine a specific keyword with a geographic region and analytical lens (e.g., Maritime & Logistics). Review cited links before saving the dispatch to your case timeline.',
@@ -49,28 +64,100 @@ const GUIDE_STEPS: Array<{
     title: '04. Grade Human Sources & Run Technical OSINT',
     summary: 'Separate source reliability (A–F) from individual report credibility (1–6).',
     details:
-      'Use the NATO Admiralty Matrix for every HUMINT debrief, inspect raw email headers locally for SPF/DKIM/DMARC verdicts and IP hops, and map key relationships in the Entity Link Graph.',
+      'Use the NATO Admiralty Matrix for every HUMINT debrief, inspect raw email headers locally for SPF/DKIM/DMARC verdicts and IP hops, and map key relationships in the Knowledge Graph.',
     section: 'osint',
     tab: 'admiralty',
-    actionLabel: 'Open OSINT & HUMINT',
+    actionLabel: 'Open OSINT Centre',
   },
   {
     id: 'guide-5',
-    title: '05. Coordinate via Agency Comms',
-    summary: 'Post Routine, Priority, or Flash dispatches with linked cases and map pins.',
+    title: '05. Publish Reports & Archive Citations',
+    summary: 'Turn validated dossiers, maps, and evidence grades into clean deliverable publications.',
     details:
-      'Create dedicated operational channels for active investigations, reply inline to keep verification threads traceable, and avoid circulating single-source claims as confirmed facts.',
-    section: 'comms',
-    actionLabel: 'Open Comms',
+      'Open Report Studio to generate executive briefs and export to PDF/Print, Word (.doc), Markdown, CSV, GeoJSON, and Zotero-ready BibTeX citations.',
+    section: 'reports',
+    actionLabel: 'Open Report Studio',
   },
 ];
 
 export function AgentGuideView({
   completedSteps,
+  workspaceState,
+  accessRole = 'Lead Analyst',
+  onChangeAccessRole,
   onToggleStep,
   onNavigate,
+  onExportBackup,
+  onImportBackup,
   onResetWorkspace,
+  onNotify,
 }: AgentGuideViewProps) {
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const encInputRef = useRef<HTMLInputElement | null>(null);
+  const [passphrase, setPassphrase] = useState('');
+  const [cryptoBusy, setCryptoBusy] = useState(false);
+  const [cryptoMsg, setCryptoMsg] = useState<string | null>(null);
+  const [manifestDigest, setManifestDigest] = useState<string | null>(null);
+
+  const handleEncryptedExport = async () => {
+    if (!workspaceState) return;
+    if (passphrase.trim().length < 6) {
+      setCryptoMsg('Enter a passphrase of at least 6 characters to encrypt the backup.');
+      return;
+    }
+    setCryptoBusy(true);
+    setCryptoMsg(null);
+    try {
+      const envelope = await encryptWorkspaceBackup(JSON.stringify(workspaceState), passphrase);
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadTextFile(
+        `meridian-backup-${stamp}.meridian.enc`,
+        JSON.stringify(envelope, null, 2),
+        'application/json;charset=utf-8'
+      );
+      setCryptoMsg(`Encrypted backup exported (AES-256-GCM, SHA-256: ${envelope.checksumSha256.slice(0, 12)}…).`);
+      onNotify?.('Exported AES-256-GCM encrypted workspace backup.');
+    } catch (err) {
+      setCryptoMsg(err instanceof Error ? err.message : 'Encryption failed.');
+    } finally {
+      setCryptoBusy(false);
+    }
+  };
+
+  const handleEncryptedRestore = async (fileText: string) => {
+    if (passphrase.trim().length < 6) {
+      setCryptoMsg('Enter the backup passphrase above before restoring an encrypted archive.');
+      return;
+    }
+    setCryptoBusy(true);
+    setCryptoMsg(null);
+    try {
+      const plaintext = await decryptWorkspaceBackup(fileText, passphrase);
+      onImportBackup(plaintext);
+      setCryptoMsg('Decrypted and verified integrity checksum. Workspace restored.');
+    } catch (err) {
+      setCryptoMsg(err instanceof Error ? err.message : 'Decryption failed.');
+    } finally {
+      setCryptoBusy(false);
+    }
+  };
+
+  const handleExportManifest = async () => {
+    if (!workspaceState) return;
+    setCryptoBusy(true);
+    try {
+      const manifest = await buildSignedReleaseManifest(workspaceState);
+      setManifestDigest(manifest.bundleDigest);
+      downloadTextFile(
+        `meridian-release-manifest-${manifest.releaseVersion}.json`,
+        JSON.stringify(manifest, null, 2),
+        'application/json;charset=utf-8'
+      );
+      onNotify?.('Generated SHA-256 integrity manifest.');
+    } finally {
+      setCryptoBusy(false);
+    }
+  };
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-8">
       <div className="pb-5 border-b border-[#E2E6EA] flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -117,7 +204,7 @@ export function AgentGuideView({
                 <div className="pt-1.5">
                   <button
                     type="button"
-                    onClick={() => onNavigate(step.section, step.tab)}
+                    onClick={() => onNavigate(step.section, step.tab ? { osintTab: step.tab } : undefined)}
                     className="inline-flex items-center gap-1 text-xs font-medium text-[#0F4C5C] hover:underline"
                   >
                     {step.actionLabel}
@@ -150,18 +237,154 @@ export function AgentGuideView({
             Bearing tools run entirely in your browser.
           </li>
         </ul>
-        <div className="pt-3 border-t border-[#E2E6EA] flex items-center justify-between gap-4">
+        <div className="pt-3 border-t border-[#E2E6EA] flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-slate-500">
-            Workspace changes are saved automatically in this browser.
+            Workspace changes are saved automatically in this browser. Back up your personal data anytime.
           </p>
-          <button
-            type="button"
-            onClick={onResetWorkspace}
-            className="text-xs font-medium text-slate-600 hover:text-red-700 underline whitespace-nowrap"
-          >
-            Reset sample workspace
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onExportBackup}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#E2E6EA] bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export Backup (.json)
+            </button>
+            <button
+              type="button"
+              onClick={() => backupInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#E2E6EA] bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Restore Backup
+            </button>
+            <input
+              ref={backupInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              aria-label="Restore workspace backup JSON"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  if (typeof reader.result === 'string') {
+                    onImportBackup(reader.result);
+                  }
+                };
+                reader.readAsText(f);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={onResetWorkspace}
+              className="text-xs font-medium text-slate-600 hover:text-red-700 underline whitespace-nowrap ml-1"
+            >
+              Reset sample workspace
+            </button>
+          </div>
         </div>
+      </section>
+
+      {/* Phase 4: Encrypted Backups, Integrity Manifest & Access Controls */}
+      <section className="bg-white border border-[#E2E6EA] rounded-lg p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="font-display text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-[#0F4C5C]" />
+              Security, Encrypted Backups &amp; Access Controls
+            </h2>
+            <p className="text-xs text-slate-600">
+              Protect workspace exports with AES-256-GCM encryption (PBKDF2-SHA256), generate
+              SHA-256 release integrity manifests, and enforce local access role checks.
+            </p>
+          </div>
+          {onChangeAccessRole && (
+            <label className="flex items-center gap-2 text-xs text-slate-600 shrink-0">
+              <span className="font-medium">Access Role</span>
+              <select
+                value={accessRole}
+                onChange={(e) => onChangeAccessRole(e.target.value as WorkspaceAccessRole)}
+                aria-label="Workspace access role"
+                className="text-xs font-medium text-slate-900 bg-[#F8F9FA] border border-[#E2E6EA] rounded-md px-2.5 py-1.5"
+              >
+                <option value="Lead Analyst">Lead Analyst (Full Access)</option>
+                <option value="Analyst">Analyst (Read &amp; Edit)</option>
+                <option value="Viewer">Viewer (Read-Only Guard)</option>
+              </select>
+            </label>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center pt-2 border-t border-[#E2E6EA]">
+          <div className="md:col-span-5 relative">
+            <Lock className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="password"
+              value={passphrase}
+              onChange={(e) => setPassphrase(e.target.value)}
+              placeholder="Backup passphrase (min 6 chars)..."
+              aria-label="Encrypted backup passphrase"
+              className="w-full pl-8 pr-3 py-2 text-xs bg-[#F8F9FA] border border-[#E2E6EA] rounded-md focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+            />
+          </div>
+          <div className="md:col-span-7 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={cryptoBusy || !workspaceState}
+              onClick={handleEncryptedExport}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#0B1220] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap"
+            >
+              <Lock className="h-3.5 w-3.5 text-[#6FD0DF]" />
+              Export Encrypted (.enc)
+            </button>
+            <button
+              type="button"
+              disabled={cryptoBusy}
+              onClick={() => encInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-[#E2E6EA] bg-white hover:bg-slate-50 text-xs font-medium text-slate-800 whitespace-nowrap"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Restore Encrypted
+            </button>
+            <input
+              ref={encInputRef}
+              type="file"
+              accept=".enc,.json,application/json"
+              className="hidden"
+              aria-label="Restore encrypted Meridian backup"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  if (typeof reader.result === 'string') {
+                    void handleEncryptedRestore(reader.result);
+                  }
+                };
+                reader.readAsText(f);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              disabled={cryptoBusy || !workspaceState}
+              onClick={handleExportManifest}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-[#0F4C5C]/30 bg-[#0F4C5C]/5 hover:bg-[#0F4C5C]/10 text-xs font-medium text-[#0F4C5C] whitespace-nowrap"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              SHA-256 Manifest
+            </button>
+          </div>
+        </div>
+
+        {(cryptoMsg || manifestDigest) && (
+          <div className="p-3 rounded-md bg-[#F8F9FA] border border-[#E2E6EA] text-xs font-mono text-slate-700 break-all">
+            {cryptoMsg || `Bundle SHA-256: ${manifestDigest}`}
+          </div>
+        )}
       </section>
     </div>
   );

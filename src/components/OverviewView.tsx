@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  Archive,
   ArrowRight,
   Bell,
   BookOpen,
@@ -7,33 +8,64 @@ import {
   Check,
   Compass,
   FileBarChart2,
+  GitFork,
   Globe2,
+  LayoutDashboard,
+  MapPin,
+  Network,
   Newspaper,
   Plus,
+  Radar,
   Scale,
+  Search,
   Star,
+  TrendingUp,
 } from 'lucide-react';
-import type { NavSection, OsintTab, WorkspaceState } from '../types/intel';
-import { getAgentById } from '../data/seedData';
-import { Avatar } from './Avatar';
+import type { LabTab, NavSection, OsintTab, WorkspaceState } from '../types/intel';
 
 interface OverviewViewProps {
   state: WorkspaceState;
-  onNavigate: (section: NavSection, osintTab?: OsintTab) => void;
+  onNavigate: (section: NavSection, opts?: { osintTab?: OsintTab; labTab?: LabTab }) => void;
   onSelectCase: (caseId: string) => void;
   onSelectCountry: (countryId: string) => void;
+  onJumpToMap: (lat: number, lng: number, label: string) => void;
+  onOpenSearch: () => void;
   onAckAlert: (alertId: string) => void;
   onToggleTask: (taskId: string) => void;
   onAddTask: (title: string, dueDate: string) => void;
 }
 
 const TOTAL_GUIDE_STEPS = 5;
+const TOTAL_PARAMETERS = 15;
+
+const DESK_MODULES: Array<{
+  num: string;
+  title: string;
+  subtitle: string;
+  section: NavSection;
+  osintTab?: OsintTab;
+  labTab?: LabTab;
+  icon: typeof LayoutDashboard;
+}> = [
+  { num: '01', title: 'Command Dashboard', subtitle: 'Briefings and activity', section: 'overview', icon: LayoutDashboard },
+  { num: '02', title: 'OSINT Centre', subtitle: 'Sources and collection', section: 'osint', osintTab: 'admiralty', icon: Radar },
+  { num: '03', title: 'GEOINT Laboratory', subtitle: 'Maps, 3D tilt & Google Earth', section: 'maps', icon: Compass },
+  { num: '04', title: 'Country Intelligence', subtitle: 'Dossiers and comparison', section: 'countries', icon: Globe2 },
+  { num: '05', title: 'Analysis Centre', subtitle: 'Evidence and judgments', section: 'analysis', labTab: 'compare', icon: Scale },
+  { num: '06', title: 'Network Analysis', subtitle: 'Relationships and dependencies', section: 'analysis', labTab: 'risk', icon: Network },
+  { num: '07', title: 'Forecasting', subtitle: 'Scenarios and indicators', section: 'analysis', labTab: 'scenarios', icon: TrendingUp },
+  { num: '08', title: 'Knowledge Graph', subtitle: 'Connected research', section: 'osint', osintTab: 'graph', icon: GitFork },
+  { num: '09', title: 'Research Archive', subtitle: 'Notes and documents', section: 'library', icon: Archive },
+  { num: '10', title: 'Report Studio', subtitle: 'Professional publications', section: 'reports', icon: FileBarChart2 },
+];
 
 export function OverviewView({
   state,
   onNavigate,
   onSelectCase,
   onSelectCountry,
+  onJumpToMap,
+  onOpenSearch,
   onAckAlert,
   onToggleTask,
   onAddTask,
@@ -44,7 +76,6 @@ export function OverviewView({
   const activeCases = state.cases.filter((c) => c.status !== 'Archived');
   const watchedCountries = state.countries.filter((c) => c.watched);
   const openAlerts = state.alerts.filter((a) => !a.acknowledged);
-  const recentMessages = [...state.messages].slice(-3).reverse();
   const completedCount = state.completedGuideSteps.length;
   const guidePct = Math.round(
     (Math.min(completedCount, TOTAL_GUIDE_STEPS) / TOTAL_GUIDE_STEPS) * 100
@@ -52,6 +83,66 @@ export function OverviewView({
 
   const completedCountries = state.countries.filter((c) => c.researchStatus === 'Completed').length;
   const activeCountries = state.countries.filter((c) => c.researchStatus === 'Active').length;
+
+  const countryCoverage = useMemo(() => {
+    const map = new Map<string, number>();
+    let totalFilled = 0;
+    for (const c of state.countries) {
+      const filled = Object.values(c.parameters).filter((p) => Boolean(p?.notes?.trim())).length;
+      map.set(c.id, filled);
+      totalFilled += filled;
+    }
+    const avg =
+      state.countries.length > 0
+        ? Math.round((totalFilled / state.countries.length) * 10) / 10
+        : 0;
+    return { map, avg };
+  }, [state.countries]);
+
+  const evidenceBreakdown = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of state.researchItems) {
+      const key = item.evidenceClass;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const total = Math.max(state.researchItems.length, 1);
+    const ordered = [
+      { key: 'Verified fact', label: 'Verified Fact', color: 'bg-[#0F4C5C]' },
+      { key: 'Multiple-source corroboration', label: 'Corroborated', color: 'bg-teal-600' },
+      { key: 'Single-source reporting', label: 'Single Source', color: 'bg-amber-600' },
+      { key: 'Analytical inference', label: 'Inference', color: 'bg-slate-500' },
+    ];
+    return ordered.map((entry) => {
+      const value = counts.get(entry.key) ?? 0;
+      return {
+        ...entry,
+        value,
+        pct: Math.round((value / total) * 100),
+      };
+    });
+  }, [state.researchItems]);
+
+  const priorityBreakdown = useMemo(() => {
+    const high = activeCases.filter((c) => c.priority === 'High').length;
+    const elevated = activeCases.filter((c) => c.priority === 'Elevated').length;
+    const routine = activeCases.filter((c) => c.priority === 'Routine').length;
+    const total = Math.max(activeCases.length, 1);
+    return [
+      { label: 'High Priority', value: high, pct: Math.round((high / total) * 100), color: 'bg-red-700' },
+      { label: 'Elevated', value: elevated, pct: Math.round((elevated / total) * 100), color: 'bg-amber-600' },
+      { label: 'Routine', value: routine, pct: Math.round((routine / total) * 100), color: 'bg-[#0F4C5C]' },
+    ];
+  }, [activeCases]);
+
+  const humintSummary = useMemo(() => {
+    const reliable = state.humintSources.filter((s) => s.reliability === 'A' || s.reliability === 'B').length;
+    const fairlyReliable = state.humintSources.filter((s) => s.reliability === 'C').length;
+    const unverified = state.humintSources.length - reliable - fairlyReliable;
+    const corroborated = state.humintSources.filter((s) => s.corroborationStatus === 'Corroborated').length;
+    return { reliable, fairlyReliable, unverified, corroborated, total: state.humintSources.length };
+  }, [state.humintSources]);
+
+  const deskDateLabel = new Date().toISOString().slice(0, 10);
 
   const handleTaskSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,87 +152,268 @@ export function OverviewView({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-8">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-[#E2E6EA]">
-        <div className="space-y-1.5 max-w-2xl">
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#0F172A]">
-            Intelligence Command Center
-          </h1>
-          <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-            Global situation overview, country watchlist, indicator alerts, daily briefing
-            controls, and active research tracking across all dossiers.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => onNavigate('news')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-[#E2E6EA] bg-white hover:bg-slate-50 text-slate-800 text-xs font-medium whitespace-nowrap"
-          >
-            <Newspaper className="h-4 w-4 text-[#0F4C5C]" />
-            Daily Briefing
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('maps')}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-medium transition-colors whitespace-nowrap"
-          >
-            Open Satellite Atlas
-            <ArrowRight className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      {/* Authoritative Situation Room Masthead */}
+      <section className="rounded-xl bg-[#0B1220] text-white border border-[#1E293B] desk-graticule overflow-hidden">
+        <div className="px-6 py-6 sm:px-7 sm:py-7 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+          <div className="space-y-2 max-w-2xl">
+            <p className="font-mono text-[11px] tracking-wide text-teal-300 tabular-nums">
+              Daily Desk Brief · {deskDateLabel} UTC · Open-Source &amp; Field Research
+            </p>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+              Intelligence Command Center
+            </h1>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              Consolidated watchlist monitoring, 15-parameter country coverage, active case
+              posture, indicator alerts, and live satellite tasking across your dossiers.
+            </p>
+          </div>
 
-      {/* Live derived workspace totals — flat hairline dividers */}
-      <section
-        aria-label="Workspace summary"
-        className="grid grid-cols-2 lg:grid-cols-4 border border-[#E2E6EA] bg-white rounded-lg overflow-hidden"
-      >
-        <div className="p-5 border-b lg:border-b-0 border-r border-[#E2E6EA]">
-          <p className="text-xs font-medium text-slate-500">Country Dossiers</p>
-          <p className="mt-1.5 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-            {state.countries.length}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            {activeCountries} active · {completedCountries} completed
-          </p>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenSearch}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-medium transition-colors whitespace-nowrap"
+            >
+              <Search className="h-3.5 w-3.5 text-teal-300" />
+              Quick Search
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('news')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-medium transition-colors whitespace-nowrap"
+            >
+              <Newspaper className="h-3.5 w-3.5 text-teal-300" />
+              Daily Briefing
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('maps')}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146175] text-white text-xs font-medium transition-colors whitespace-nowrap"
+            >
+              Open Satellite Atlas
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
-        <div className="p-5 border-b lg:border-b-0 lg:border-r border-[#E2E6EA]">
-          <p className="text-xs font-medium text-slate-500">Active Cases</p>
-          <p className="mt-1.5 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-            {activeCases.length}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            {openAlerts.length} open indicator {openAlerts.length === 1 ? 'alert' : 'alerts'}
-          </p>
-        </div>
-        <div className="p-5 border-r border-[#E2E6EA]">
-          <p className="text-xs font-medium text-slate-500">Atlas Collection</p>
-          <p className="mt-1.5 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-            {state.pins.length}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            {state.overlays.length} AOI overlays · {state.humintSources.length} sources
-          </p>
-        </div>
-        <div className="p-5">
-          <p className="text-xs font-medium text-slate-500">Research Archive</p>
-          <p className="mt-1.5 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-            {state.researchItems.length}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            {state.timelineEvents.length} timeline events
-          </p>
+
+        {/* Hairline masthead metric rail — live derived workspace totals */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 border-t border-[#1E293B] bg-[#0D1628]/85">
+          <div className="px-6 py-4 border-b lg:border-b-0 border-r border-[#1E293B]">
+            <p className="text-[11px] font-medium text-slate-400">Country Dossiers</p>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="font-mono text-2xl font-semibold text-white tabular-nums">
+                {state.countries.length}
+              </span>
+              <span className="text-[11px] font-mono text-teal-300 tabular-nums">
+                avg {countryCoverage.avg}/{TOTAL_PARAMETERS}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              {activeCountries} active · {completedCountries} completed
+            </p>
+          </div>
+          <div className="px-6 py-4 border-b lg:border-b-0 lg:border-r border-[#1E293B]">
+            <p className="text-[11px] font-medium text-slate-400">Active Investigations</p>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="font-mono text-2xl font-semibold text-white tabular-nums">
+                {activeCases.length}
+              </span>
+              <span className="text-[11px] font-mono text-amber-300 tabular-nums">
+                {openAlerts.length} open {openAlerts.length === 1 ? 'alert' : 'alerts'}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              {state.cases.filter((c) => c.priority === 'High').length} high priority
+            </p>
+          </div>
+          <div className="px-6 py-4 border-r border-[#1E293B]">
+            <p className="text-[11px] font-medium text-slate-400">Geospatial Collection</p>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="font-mono text-2xl font-semibold text-white tabular-nums">
+                {state.pins.length}
+              </span>
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {state.overlays.length} AOIs
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              {state.humintSources.length} HUMINT sources logged
+            </p>
+          </div>
+          <div className="px-6 py-4">
+            <p className="text-[11px] font-medium text-slate-400">Evidence Archive</p>
+            <div className="mt-1 flex items-baseline gap-2">
+              <span className="font-mono text-2xl font-semibold text-white tabular-nums">
+                {state.researchItems.length}
+              </span>
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {state.timelineEvents.length} events
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              {state.newsDispatches.length} saved dispatches
+            </p>
+          </div>
         </div>
       </section>
 
-      {/* Country Watchlist + Indicator Alerts */}
+      {/* Strategic Research Desk — 01–10 Module Architecture Grid */}
+      <section
+        aria-label="Strategic Research Desk modules"
+        className="rounded-xl bg-[#0B1220] border border-[#1E293B] p-5 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <h2 className="font-display text-sm sm:text-base font-semibold tracking-tight text-white">
+              Strategic Research Desk
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Dark analytical dashboard, light research dossiers, interactive Google Earth maps, and printable reports.
+            </p>
+          </div>
+          <span className="font-mono text-[11px] text-teal-300 tabular-nums">
+            10 integrated modules
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          {DESK_MODULES.map((mod) => {
+            const Icon = mod.icon;
+            return (
+              <button
+                key={mod.num}
+                type="button"
+                onClick={() => onNavigate(mod.section, { osintTab: mod.osintTab, labTab: mod.labTab })}
+                className="group text-left rounded-lg bg-[#111A2E] hover:bg-[#17233B] border border-[#1E293B] hover:border-teal-400/50 p-3.5 transition-colors flex flex-col justify-between gap-3"
+              >
+                <Icon className="h-4 w-4 text-slate-400 group-hover:text-teal-300 shrink-0" />
+                <div className="space-y-0.5">
+                  <h3 className="font-display text-[13px] font-semibold text-white leading-snug">
+                    {mod.title}
+                  </h3>
+                  <p className="text-[11px] text-slate-400 leading-snug">
+                    {mod.subtitle}
+                  </p>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Analytical Posture Strip — 100% live derived distributions */}
+      <section
+        aria-label="Analytical posture summary"
+        className="grid grid-cols-1 md:grid-cols-3 bg-white border border-[#DFE4EA] rounded-xl overflow-hidden divide-y md:divide-y-0 md:divide-x divide-[#DFE4EA]"
+      >
+        <div className="p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-xs font-semibold text-slate-900">
+              Evidence Classification
+            </h2>
+            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+              {state.researchItems.length} items
+            </span>
+          </div>
+          <div className="space-y-2">
+            {evidenceBreakdown.map((row) => (
+              <div key={row.label} className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-600">{row.label}</span>
+                  <span className="font-mono text-slate-900 tabular-nums">
+                    {row.value} ({row.pct}%)
+                  </span>
+                </div>
+                <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${row.color}`}
+                    style={{ width: `${Math.max(row.pct, row.value > 0 ? 6 : 0)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-xs font-semibold text-slate-900">
+              Active Case Priority Mix
+            </h2>
+            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+              {activeCases.length} open
+            </span>
+          </div>
+          <div className="space-y-2">
+            {priorityBreakdown.map((row) => (
+              <div key={row.label} className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-600">{row.label}</span>
+                  <span className="font-mono text-slate-900 tabular-nums">
+                    {row.value} ({row.pct}%)
+                  </span>
+                </div>
+                <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${row.color}`}
+                    style={{ width: `${Math.max(row.pct, row.value > 0 ? 6 : 0)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="p-5 space-y-3 flex flex-col justify-between">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-xs font-semibold text-slate-900">
+                HUMINT Reliability Posture
+              </h2>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                Admiralty A–F
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-3 pt-1">
+              <div className="space-y-0.5">
+                <p className="font-mono text-xl font-semibold text-slate-900 tabular-nums">
+                  {humintSummary.reliable}
+                </p>
+                <p className="text-[11px] text-slate-500">Grades A–B</p>
+              </div>
+              <div className="space-y-0.5">
+                <p className="font-mono text-xl font-semibold text-slate-900 tabular-nums">
+                  {humintSummary.fairlyReliable}
+                </p>
+                <p className="text-[11px] text-slate-500">Grade C</p>
+              </div>
+              <div className="space-y-0.5">
+                <p className="font-mono text-xl font-semibold text-slate-900 tabular-nums">
+                  {humintSummary.corroborated}
+                </p>
+                <p className="text-[11px] text-slate-500">Corroborated</p>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('osint', { osintTab: 'admiralty' })}
+            className="inline-flex items-center gap-1 text-xs font-medium text-[#0F4C5C] hover:underline pt-2"
+          >
+            Open Admiralty Matrix
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </section>
+
+      {/* Country Watchlist Matrix + Indicator Alerts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        <section className="lg:col-span-2 bg-white border border-[#E2E6EA] rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E2E6EA] flex items-center justify-between gap-4">
-            <h2 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
+        <section className="lg:col-span-2 bg-white border border-[#DFE4EA] rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#DFE4EA] flex items-center justify-between gap-4">
+            <h2 className="font-display text-sm font-semibold text-slate-900 flex items-center gap-2">
               <Globe2 className="h-4 w-4 text-[#0F4C5C] shrink-0" />
-              Country Watchlist &amp; Strategic Indicators
+              Country Watchlist &amp; Coverage Matrix
             </h2>
             <button
               type="button"
@@ -154,32 +426,44 @@ export function OverviewView({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-[#E2E6EA] bg-[#F8F9FA] text-xs font-medium text-slate-500">
+                <tr className="border-b border-[#DFE4EA] bg-[#F8FAFC] text-[11px] font-semibold text-slate-500">
                   <th className="py-2.5 px-5">Country</th>
-                  <th className="py-2.5 px-4 hidden sm:table-cell">Status</th>
+                  <th className="py-2.5 px-4 hidden sm:table-cell">15-Param Coverage</th>
                   <th className="py-2.5 px-4 hidden md:table-cell">Headline Indicator</th>
                   <th className="py-2.5 px-4">Confidence</th>
-                  <th className="py-2.5 px-5 text-right">Dossier</th>
+                  <th className="py-2.5 px-5 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2E6EA] text-sm">
+              <tbody className="divide-y divide-[#DFE4EA] text-sm">
                 {watchedCountries.map((country) => {
                   const firstInd = country.indicators[0];
+                  const filled = countryCoverage.map.get(country.id) ?? 0;
+                  const pct = Math.round((filled / TOTAL_PARAMETERS) * 100);
                   return (
-                    <tr key={country.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-3.5 px-5">
-                        <div className="font-medium text-slate-900 flex items-center gap-1.5">
+                    <tr key={country.id} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="py-3 px-5">
+                        <div className="font-medium text-slate-900 flex items-center gap-1.5 text-[13px]">
                           <Star className="h-3.5 w-3.5 text-amber-500 fill-amber-500 shrink-0" />
                           <span>{country.name}</span>
                         </div>
-                        <div className="mt-0.5 text-xs text-slate-500 font-mono">
+                        <div className="mt-0.5 text-[11px] text-slate-500 font-mono">
                           {country.isoCode} · {country.region}
                         </div>
                       </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-700 hidden sm:table-cell">
-                        {country.researchStatus}
+                      <td className="py-3 px-4 hidden sm:table-cell">
+                        <div className="flex items-center gap-2">
+                          <div className="w-20 h-1.5 bg-slate-100 rounded-full overflow-hidden shrink-0">
+                            <div
+                              className="h-full bg-[#0F4C5C] rounded-full"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+                            {filled}/{TOTAL_PARAMETERS}
+                          </span>
+                        </div>
                       </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-600 hidden md:table-cell">
+                      <td className="py-3 px-4 text-xs text-slate-600 hidden md:table-cell">
                         {firstInd ? (
                           <>
                             <span className="text-slate-500">{firstInd.label}:</span>{' '}
@@ -191,20 +475,31 @@ export function OverviewView({
                           'Pending baseline'
                         )}
                       </td>
-                      <td className="py-3.5 px-4 text-xs text-slate-700">
+                      <td className="py-3 px-4 text-xs text-slate-700">
                         {country.confidenceRating}
                       </td>
-                      <td className="py-3.5 px-5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectCountry(country.id);
-                            onNavigate('countries');
-                          }}
-                          className="text-xs font-medium text-[#0F4C5C] hover:underline whitespace-nowrap"
-                        >
-                          Open
-                        </button>
+                      <td className="py-3 px-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => onJumpToMap(country.lat, country.lng, country.name)}
+                            aria-label={`Locate ${country.name} on Satellite Atlas`}
+                            title="Open on Satellite Atlas"
+                            className="text-slate-400 hover:text-[#0F4C5C] transition-colors"
+                          >
+                            <MapPin className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectCountry(country.id);
+                              onNavigate('countries');
+                            }}
+                            className="text-xs font-medium text-[#0F4C5C] hover:underline"
+                          >
+                            Open
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -214,17 +509,17 @@ export function OverviewView({
           </div>
         </section>
 
-        <section className="bg-white border border-[#E2E6EA] rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E2E6EA] flex items-center justify-between">
-            <h2 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
+        <section className="bg-white border border-[#DFE4EA] rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#DFE4EA] flex items-center justify-between">
+            <h2 className="font-display text-sm font-semibold text-slate-900 flex items-center gap-2">
               <Bell className="h-4 w-4 text-[#0F4C5C] shrink-0" />
               Intelligence Alerts
             </h2>
-            <span className="font-mono text-xs text-slate-500 tabular-nums">
+            <span className="font-mono text-[11px] text-slate-500 tabular-nums">
               {openAlerts.length} open
             </span>
           </div>
-          <div className="divide-y divide-[#E2E6EA]">
+          <div className="divide-y divide-[#DFE4EA]">
             {state.alerts.map((alert) => {
               const cname =
                 state.countries.find((c) => c.id === alert.countryId)?.name ?? 'Global';
@@ -237,9 +532,9 @@ export function OverviewView({
               return (
                 <div
                   key={alert.id}
-                  className={`p-4 space-y-1.5 ${alert.acknowledged ? 'opacity-60' : ''}`}
+                  className={`p-4 space-y-1.5 ${alert.acknowledged ? 'opacity-55' : ''}`}
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className={`font-semibold ${tone}`}>
                       {alert.severity} · {cname}
                     </span>
@@ -261,12 +556,12 @@ export function OverviewView({
         </section>
       </div>
 
-      {/* Active Investigations + Research Calendar + Recent Comms */}
+      {/* Active Investigations + Research Calendar */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        <section className="lg:col-span-2 bg-white border border-[#E2E6EA] rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E2E6EA] flex items-center justify-between gap-4">
-            <h2 className="font-display text-base font-semibold text-slate-900">
-              Active Investigations
+        <section className="lg:col-span-2 bg-white border border-[#DFE4EA] rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#DFE4EA] flex items-center justify-between gap-4">
+            <h2 className="font-display text-sm font-semibold text-slate-900">
+              Active Investigations Ledger
             </h2>
             <button
               type="button"
@@ -284,7 +579,7 @@ export function OverviewView({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-[#E2E6EA] bg-[#F8F9FA] text-xs font-medium text-slate-500">
+                  <tr className="border-b border-[#DFE4EA] bg-[#F8FAFC] text-[11px] font-semibold text-slate-500">
                     <th className="py-2.5 px-5">Case</th>
                     <th className="py-2.5 px-4 hidden sm:table-cell">Region</th>
                     <th className="py-2.5 px-4">Priority</th>
@@ -292,34 +587,36 @@ export function OverviewView({
                     <th className="py-2.5 px-5 text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E2E6EA] text-sm">
+                <tbody className="divide-y divide-[#DFE4EA] text-sm">
                   {state.cases.map((intelCase) => {
                     const pinCount = state.pins.filter((p) => p.caseId === intelCase.id).length;
                     const priorityTone =
                       intelCase.priority === 'High'
-                        ? 'text-red-700 font-medium'
+                        ? 'text-red-700 font-semibold'
                         : intelCase.priority === 'Elevated'
-                        ? 'text-amber-700 font-medium'
+                        ? 'text-amber-700 font-semibold'
                         : 'text-slate-600';
 
                     return (
-                      <tr key={intelCase.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-3.5 px-5">
-                          <div className="font-medium text-slate-900">{intelCase.title}</div>
-                          <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
+                      <tr key={intelCase.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-3 px-5">
+                          <div className="font-medium text-slate-900 text-[13px]">
+                            {intelCase.title}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-500 font-mono tabular-nums">
                             {intelCase.code} · {intelCase.status}
                           </div>
                         </td>
-                        <td className="py-3.5 px-4 text-slate-600 hidden sm:table-cell">
+                        <td className="py-3 px-4 text-xs text-slate-600 hidden sm:table-cell">
                           {intelCase.region}
                         </td>
-                        <td className={`py-3.5 px-4 text-xs ${priorityTone}`}>
+                        <td className={`py-3 px-4 text-xs ${priorityTone}`}>
                           {intelCase.priority}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-700 tabular-nums">
+                        <td className="py-3 px-4 text-right font-mono text-xs text-slate-700 tabular-nums">
                           {pinCount}
                         </td>
-                        <td className="py-3.5 px-5 text-right">
+                        <td className="py-3 px-5 text-right">
                           <button
                             type="button"
                             onClick={() => {
@@ -340,14 +637,14 @@ export function OverviewView({
           )}
         </section>
 
-        <section className="bg-white border border-[#E2E6EA] rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E2E6EA] flex items-center gap-2">
+        <section className="bg-white border border-[#DFE4EA] rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#DFE4EA] flex items-center gap-2">
             <CalendarClock className="h-4 w-4 text-[#0F4C5C] shrink-0" />
-            <h2 className="font-display text-base font-semibold text-slate-900">
+            <h2 className="font-display text-sm font-semibold text-slate-900">
               Research Calendar
             </h2>
           </div>
-          <div className="divide-y divide-[#E2E6EA]">
+          <div className="divide-y divide-[#DFE4EA]">
             {state.calendarTasks.map((task) => (
               <div key={task.id} className="px-4 py-3 flex items-start gap-2.5">
                 <button
@@ -377,26 +674,26 @@ export function OverviewView({
               </div>
             ))}
           </div>
-          <form onSubmit={handleTaskSubmit} className="p-3 bg-[#F8F9FA] border-t border-[#E2E6EA] flex gap-2">
+          <form onSubmit={handleTaskSubmit} className="p-3 bg-[#F8FAFC] border-t border-[#DFE4EA] flex gap-2">
             <input
               type="text"
               value={taskTitle}
               onChange={(e) => setTaskTitle(e.target.value)}
               placeholder="New research task..."
               aria-label="New research task"
-              className="flex-1 min-w-0 text-xs bg-white border border-[#E2E6EA] rounded px-2.5 py-1.5"
+              className="flex-1 min-w-0 text-xs bg-white border border-[#DFE4EA] rounded px-2.5 py-1.5"
             />
             <input
               type="date"
               value={taskDue}
               onChange={(e) => setTaskDue(e.target.value)}
               aria-label="Task due date"
-              className="text-[11px] font-mono bg-white border border-[#E2E6EA] rounded px-1.5 py-1.5 w-[108px]"
+              className="text-[11px] font-mono bg-white border border-[#DFE4EA] rounded px-1.5 py-1.5 w-[108px]"
             />
             <button
               type="submit"
               aria-label="Add task"
-              className="p-1.5 rounded bg-[#0F4C5C] text-white shrink-0"
+              className="p-1.5 rounded bg-[#0F4C5C] hover:bg-[#0A3642] text-white shrink-0"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
@@ -404,101 +701,61 @@ export function OverviewView({
         </section>
       </div>
 
-      {/* Recent Comms + Agent Guide + Quick Modules */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        <section className="bg-white border border-[#E2E6EA] rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E2E6EA] flex items-center justify-between">
-            <h2 className="font-display text-sm font-semibold text-slate-900">Recent Comms</h2>
+      {/* Core Workflows & Orientation */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {[
+          {
+            icon: Compass,
+            title: 'GEOINT & Google Earth',
+            desc: 'Live satellite imagery, 3D 45° tilt, heading rotation, KML export, and one-click Google Earth Web inspection.',
+            action: () => onNavigate('maps'),
+            cta: 'Open GEOINT Lab',
+          },
+          {
+            icon: Scale,
+            title: 'Analysis & Forecasting',
+            desc: 'Compare countries across 15 parameters, map dependencies, model scenarios, and score custom frameworks.',
+            action: () => onNavigate('analysis', { labTab: 'compare' }),
+            cta: 'Open Analysis Centre',
+          },
+          {
+            icon: FileBarChart2,
+            title: 'Report Studio & Citations',
+            desc: 'Generate executive dossiers and export to PDF/Print, Word (.doc), Markdown, CSV, GeoJSON, and Zotero BibTeX.',
+            action: () => onNavigate('reports'),
+            cta: 'Build Report',
+          },
+          {
+            icon: BookOpen,
+            title: `Agent Guide (${completedCount}/${TOTAL_GUIDE_STEPS})`,
+            desc: 'Structured onboarding covering satellite collection, news sweeps, Admiralty grading, and JSON workspace backup.',
+            action: () => onNavigate('guide'),
+            cta: `${guidePct}% complete`,
+          },
+        ].map((tile) => {
+          const Icon = tile.icon;
+          return (
             <button
+              key={tile.title}
               type="button"
-              onClick={() => onNavigate('comms')}
-              className="text-xs font-medium text-[#0F4C5C] hover:underline whitespace-nowrap shrink-0"
+              onClick={tile.action}
+              className="text-left bg-white border border-[#DFE4EA] hover:border-slate-400 rounded-xl p-5 transition-colors flex flex-col justify-between gap-4"
             >
-              Open board
+              <div className="space-y-1.5">
+                <Icon className="h-5 w-5 text-[#0F4C5C]" />
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  {tile.title}
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">{tile.desc}</p>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F4C5C]">
+                {tile.cta}
+                <ArrowRight className="h-3.5 w-3.5" />
+              </span>
             </button>
-          </div>
-          <div className="divide-y divide-[#E2E6EA]">
-            {recentMessages.map((msg) => {
-              const author = getAgentById(msg.authorId);
-              return (
-                <div key={msg.id} className="p-4 flex gap-3">
-                  <Avatar agent={author} size="sm" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-slate-900 truncate">{author.name}</span>
-                      <span className="font-mono text-slate-400 tabular-nums whitespace-nowrap">
-                        {msg.timestamp.slice(5, 16)}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                      {msg.text}
-                    </p>
-                    <p className="mt-1 text-[11px] text-slate-400">
-                      {msg.priority} · {msg.replies.length}{' '}
-                      {msg.replies.length === 1 ? 'reply' : 'replies'}
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {[
-            {
-              icon: Compass,
-              title: 'Global Atlas & GeoJSON',
-              desc: 'Live satellite imagery, layer categories, AOI overlays, and QGIS/OpenStreetMap GeoJSON import & export.',
-              action: () => onNavigate('maps'),
-              cta: 'Open Atlas',
-            },
-            {
-              icon: Scale,
-              title: 'Strategic Analysis Lab',
-              desc: 'Compare countries across 15 parameters, run SWOT/PESTLE boards, model scenarios, and score custom frameworks.',
-              action: () => onNavigate('analysis'),
-              cta: 'Open Lab',
-            },
-            {
-              icon: FileBarChart2,
-              title: 'Report Studio & Citations',
-              desc: 'Generate executive dossiers and export to PDF/Print, Word (.doc), Markdown, CSV, GeoJSON, and Zotero BibTeX.',
-              action: () => onNavigate('reports'),
-              cta: 'Build Report',
-            },
-            {
-              icon: BookOpen,
-              title: `Agent Guide (${completedCount}/${TOTAL_GUIDE_STEPS})`,
-              desc: 'Structured onboarding covering satellite collection, news sweeps, Admiralty grading, and header forensics.',
-              action: () => onNavigate('guide'),
-              cta: `${guidePct}% complete`,
-            },
-          ].map((tile) => {
-            const Icon = tile.icon;
-            return (
-              <button
-                key={tile.title}
-                type="button"
-                onClick={tile.action}
-                className="text-left bg-white border border-[#E2E6EA] hover:border-slate-300 rounded-lg p-5 transition-colors flex flex-col justify-between gap-4"
-              >
-                <div className="space-y-1.5">
-                  <Icon className="h-5 w-5 text-[#0F4C5C]" />
-                  <h3 className="font-display text-sm font-semibold text-slate-900">
-                    {tile.title}
-                  </h3>
-                  <p className="text-xs text-slate-600 leading-relaxed">{tile.desc}</p>
-                </div>
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F4C5C]">
-                  {tile.cta}
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+          );
+        })}
+      </section>
     </div>
   );
 }

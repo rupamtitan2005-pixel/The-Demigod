@@ -9,7 +9,6 @@ export type NavSection =
   | 'news'
   | 'osint'
   | 'cases'
-  | 'comms'
   | 'guide';
 
 export type OsintTab =
@@ -19,6 +18,8 @@ export type OsintTab =
   | 'pivots'
   | 'graph'
   | 'synthesis';
+
+export type LabTab = 'compare' | 'risk' | 'swot' | 'scenarios' | 'framework';
 
 export type CaseStatus = 'Active' | 'Review' | 'Archived';
 export type CasePriority = 'High' | 'Elevated' | 'Routine';

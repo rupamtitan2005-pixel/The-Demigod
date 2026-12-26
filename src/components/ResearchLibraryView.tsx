@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   ExternalLink,
   History,
+  Loader2,
   Plus,
   Search,
   Sparkles,
@@ -19,6 +20,18 @@ import {
 } from '../types/intel';
 import { OPEN_DATA_RESOURCES, getAgentById } from '../data/seedData';
 import { countByEvidenceClass } from '../utils/research';
+import {
+  analyzeAssumptionsAi,
+  buildCountryContext,
+  type AssumptionsAnalysisResponse,
+} from '../utils/ai';
+import {
+  assessSourceFreshness,
+  computeEvidenceReliabilityScore,
+  detectContradictions,
+  formatProvenanceCitation,
+} from '../utils/analytics';
+import { InlineTranslateButton } from './InlineTranslateButton';
 
 interface ResearchLibraryViewProps {
   items: ResearchItem[];
@@ -75,6 +88,14 @@ export function ResearchLibraryView({
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiAnswer, setAiAnswer] = useState<string | null>(null);
+
+  // AI Assumption Stress-Test state (new form + existing cards)
+  const [formAiLoading, setFormAiLoading] = useState(false);
+  const [formAiError, setFormAiError] = useState<string | null>(null);
+  const [formAiSummary, setFormAiSummary] = useState<string | null>(null);
+  const [cardAiLoadingId, setCardAiLoadingId] = useState<string | null>(null);
+  const [cardAiErrorById, setCardAiErrorById] = useState<Record<string, string>>({});
+  const [cardAiById, setCardAiById] = useState<Record<string, AssumptionsAnalysisResponse>>({});
 
   const evidenceCounts = countByEvidenceClass(items);
 
@@ -174,6 +195,73 @@ export function ResearchLibraryView({
 
   const countryName = (id?: string) =>
     countries.find((c) => c.id === id)?.name ?? 'Global';
+
+  const handleAnalyzeFormAssumptions = async () => {
+    if (facts.trim().length < 15 && assumptions.trim().length < 15 && title.trim().length < 5) {
+      setFormAiError('Enter a title, facts, or assumptions (at least 15 characters) first.');
+      return;
+    }
+    const country = countries.find((c) => c.id === countryId);
+    setFormAiLoading(true);
+    setFormAiError(null);
+    setFormAiSummary(null);
+    try {
+      const res = await analyzeAssumptionsAi({
+        title: title.trim(),
+        facts: facts.trim(),
+        existingAssumptions: assumptions.trim(),
+        countryContext: buildCountryContext(country),
+      });
+      if (res.hiddenAssumptions.length > 0) {
+        const lines = res.hiddenAssumptions.join(' ');
+        setAssumptions((prev) => (prev.trim() ? `${prev.trim()} ${lines}` : lines));
+      }
+      if (res.competingExplanations.length > 0) {
+        setCompeting((prev) => {
+          const existing = prev.trim();
+          const nextLines = res.competingExplanations.join('\n');
+          return existing ? `${existing}\n${nextLines}` : nextLines;
+        });
+      }
+      if (res.unansweredQuestions.length > 0 && !question.trim()) {
+        setQuestion(res.unansweredQuestions[0]);
+      }
+      setEvidenceClass(res.suggestedEvidenceClass);
+      setFormAiSummary(res.critiqueSummary);
+      onNotify(`Populated assumptions & competing hypotheses (${res.suggestedEvidenceClass}).`);
+    } catch (err) {
+      setFormAiError(err instanceof Error ? err.message : 'Unable to analyze assumptions.');
+    } finally {
+      setFormAiLoading(false);
+    }
+  };
+
+  const handleStressTestCard = async (item: ResearchItem) => {
+    const country = countries.find((c) => c.id === item.countryId);
+    setCardAiLoadingId(item.id);
+    setCardAiErrorById((prev) => {
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+    try {
+      const res = await analyzeAssumptionsAi({
+        title: item.title,
+        facts: item.facts,
+        existingAssumptions: item.assumptions,
+        countryContext: buildCountryContext(country),
+      });
+      setCardAiById((prev) => ({ ...prev, [item.id]: res }));
+      onNotify(`Completed assumption stress-test for "${item.title}".`);
+    } catch (err) {
+      setCardAiErrorById((prev) => ({
+        ...prev,
+        [item.id]: err instanceof Error ? err.message : 'Assumption check failed.',
+      }));
+    } finally {
+      setCardAiLoadingId(null);
+    }
+  };
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
@@ -394,12 +482,37 @@ export function ResearchLibraryView({
                   </div>
                 </div>
               </div>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-md bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium"
-              >
-                Save Research Record
-              </button>
+              {formAiError && (
+                <div role="alert" className="p-2.5 rounded-md bg-red-50 border border-red-200 text-xs text-red-800">
+                  {formAiError}
+                </div>
+              )}
+              {formAiSummary && (
+                <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-950">
+                  <span className="font-semibold">AI Assumptions Review:</span> {formAiSummary}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-md bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium"
+                >
+                  Save Research Record
+                </button>
+                <button
+                  type="button"
+                  disabled={formAiLoading}
+                  onClick={handleAnalyzeFormAssumptions}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0B1220] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium"
+                >
+                  {formAiLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 text-[#6FD0DF]" />
+                  )}
+                  {formAiLoading ? 'Analyzing...' : 'Generate Assumptions & Hypotheses with AI'}
+                </button>
+              </div>
             </form>
           )}
 
@@ -440,31 +553,121 @@ export function ResearchLibraryView({
             )}
           </div>
 
+          {(() => {
+            const contradictions = detectContradictions(filtered);
+            if (contradictions.length === 0) return null;
+            return (
+              <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-4 space-y-2">
+                <p className="text-xs font-semibold text-amber-900">
+                  Contradiction Check · {contradictions.length} potential conflict(s) detected
+                </p>
+                <div className="space-y-1.5">
+                  {contradictions.slice(0, 4).map((c) => (
+                    <div
+                      key={c.id}
+                      className="text-xs text-amber-900/90 flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+                    >
+                      <span
+                        className={`font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                          c.severity === 'High'
+                            ? 'bg-red-100 text-red-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {c.severity}
+                      </span>
+                      <span className="font-medium">{c.itemATitle}</span>
+                      <span className="text-amber-700">vs.</span>
+                      <span className="font-medium">{c.itemBTitle}</span>
+                      <span className="text-amber-800/80">— {c.reason}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="space-y-4">
             {filtered.map((item) => (
               <article
                 key={item.id}
                 className="bg-white border border-[#E2E6EA] rounded-lg p-5 space-y-3"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <h3 className="font-display text-base font-semibold text-slate-900">
-                      {item.title}
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      {countryName(item.countryId)} · {item.itemType} · {item.projectTag} ·{' '}
-                      <span className="font-medium text-[#0F4C5C]">{item.evidenceClass}</span>
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteItem(item.id)}
-                    aria-label={`Delete record ${item.title}`}
-                    className="p-1.5 text-slate-400 hover:text-red-600 rounded shrink-0"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
+                {(() => {
+                  const freshness = assessSourceFreshness(item.updatedAt || item.createdAt);
+                  const reliability = computeEvidenceReliabilityScore(item.evidenceClass, item.sourceUrl || item.citationAuthor, freshness);
+                  const freshClass =
+                    freshness.tone === 'emerald'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : freshness.tone === 'amber'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : freshness.tone === 'red'
+                          ? 'bg-red-50 text-red-800 border-red-200'
+                          : 'bg-slate-50 text-slate-600 border-slate-200';
+                  return (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <h3 className="font-display text-base font-semibold text-slate-900">
+                            {item.title}
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            {countryName(item.countryId)} · {item.itemType} · {item.projectTag} ·{' '}
+                            <span className="font-medium text-[#0F4C5C]">{item.evidenceClass}</span>
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px] font-mono">
+                            <span className={`px-1.5 py-0.5 rounded border ${freshClass}`}>
+                              {freshness.label}
+                              {freshness.ageDays !== null ? ` (${freshness.ageDays}d)` : ''}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded border border-[#0F4C5C]/20 bg-[#0F4C5C]/5 text-[#0F4C5C]">
+                              Reliability {reliability.score}/100 ({reliability.band})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cit = formatProvenanceCitation(item);
+                                navigator.clipboard?.writeText(cit).catch(() => {});
+                                onNotify('Copied formatted provenance citation.');
+                              }}
+                              className="px-1.5 py-0.5 rounded border border-[#E2E6EA] bg-white text-slate-600 hover:text-slate-900"
+                            >
+                              Copy Citation
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                          <InlineTranslateButton
+                            text={`${item.title}\n\nFacts: ${item.facts}\nAssumptions: ${item.assumptions}`}
+                            compact
+                            onNotify={onNotify}
+                          />
+                          <button
+                            type="button"
+                            disabled={cardAiLoadingId === item.id}
+                            onClick={() => handleStressTestCard(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border border-[#0F4C5C]/30 bg-white text-[#0F4C5C] hover:bg-[#0F4C5C]/5 disabled:opacity-60 whitespace-nowrap"
+                          >
+                            {cardAiLoadingId === item.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3 w-3" />
+                            )}
+                            {cardAiLoadingId === item.id ? 'Checking...' : 'Stress-Test Assumptions'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteItem(item.id)}
+                            aria-label={`Delete record ${item.title}`}
+                            className="p-1.5 text-slate-400 hover:text-red-600 rounded shrink-0"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs leading-relaxed">
                   <div className="bg-[#F8F9FA] border border-[#E2E6EA] rounded-md p-3">
@@ -492,6 +695,70 @@ export function ResearchLibraryView({
                   <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
                     <span className="font-semibold">Open question:</span> {item.unansweredQuestion}
                   </p>
+                )}
+
+                {cardAiErrorById[item.id] && (
+                  <div role="alert" className="p-2.5 rounded-md bg-red-50 border border-red-200 text-xs text-red-800">
+                    {cardAiErrorById[item.id]}
+                  </div>
+                )}
+
+                {cardAiById[item.id] && (
+                  <div className="p-3.5 rounded-md bg-slate-50 border border-slate-300 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-semibold text-slate-900 flex items-center gap-1.5">
+                        <Sparkles className="h-3.5 w-3.5 text-[#0F4C5C]" />
+                        AI Assumptions &amp; Competing Hypotheses Audit · Suggested Class:{' '}
+                        <span className="text-[#0F4C5C]">
+                          {cardAiById[item.id].suggestedEvidenceClass}
+                        </span>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCardAiById((prev) => {
+                            const next = { ...prev };
+                            delete next[item.id];
+                            return next;
+                          })
+                        }
+                        className="text-[11px] text-slate-500 hover:text-slate-800"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    <p className="text-slate-700 leading-relaxed">
+                      {cardAiById[item.id].critiqueSummary}
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <p className="font-semibold text-amber-900 mb-0.5">Hidden Assumptions</p>
+                        <ul className="list-disc list-inside text-slate-700 space-y-0.5">
+                          {cardAiById[item.id].hiddenAssumptions.map((a, idx) => (
+                            <li key={idx}>{a}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <p className="font-semibold text-slate-900 mb-0.5">Competing Hypotheses</p>
+                        <ul className="list-disc list-inside text-slate-700 space-y-0.5">
+                          {cardAiById[item.id].competingExplanations.map((exp, idx) => (
+                            <li key={idx}>{exp}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                    {cardAiById[item.id].unansweredQuestions.length > 0 && (
+                      <div>
+                        <p className="font-semibold text-slate-800 mb-0.5">Priority Questions</p>
+                        <ul className="list-disc list-inside text-slate-600 space-y-0.5">
+                          {cardAiById[item.id].unansweredQuestions.map((uq, idx) => (
+                            <li key={idx}>{uq}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E2E6EA] text-[11px] text-slate-500">

@@ -13,14 +13,17 @@ import {
 import { buildOsintPivots, classifyPivotInput, parseEmailHeaders } from './forensics';
 import { getAdmiraltyCode, getAdmiraltyTone } from './admiralty';
 import {
+  buildGoogleEarthUrl,
   buildWordDocumentHtml,
   computeWeightedScore,
   countByEvidenceClass,
   escapeCsvCell,
   parseGeoJsonToPins,
   pinsAndOverlaysToGeoJson,
+  pinsAndOverlaysToKml,
   researchItemsToBibtex,
   rowsToCsv,
+  zoomToEarthDistanceMeters,
 } from './research';
 
 test('geo conversions round-trip accurately', () => {
@@ -200,4 +203,236 @@ test('evidence class counts and weighted framework score', () => {
     { c1: 5, c2: 2.5 }
   );
   assert.equal(score, 80);
+});
+
+test('Google Earth URL builder and KML 2.2 exporter escape XML and clamp bounds', () => {
+  const dist = zoomToEarthDistanceMeters(12);
+  assert.ok(dist > 5000 && dist < 30000, `Unexpected zoom distance: ${dist}`);
+
+  const url = buildGoogleEarthUrl(51.9542, 4.0226, { zoom: 13, headingDeg: -45, tiltDeg: 45 });
+  assert.match(url, /^https:\/\/earth\.google\.com\/web\/@51\.954200,4\.022600,0a,\d+d,35y,315h,45t,0r$/);
+
+  const clamped = buildGoogleEarthUrl(120, -250, { tiltDeg: 120 });
+  assert.match(clamped, /^https:\/\/earth\.google\.com\/web\/@90\.000000,-180\.000000,/);
+  assert.match(clamped, /,80t,0r$/);
+
+  const kml = pinsAndOverlaysToKml(
+    [
+      {
+        id: 'p1',
+        caseId: 'c1',
+        title: 'Port <Alpha> & Berth "1"',
+        category: 'Maritime',
+        lat: 51.9542,
+        lng: 4.0226,
+        notes: 'Check crane activity <24h>',
+        capturedAt: '2026-12-25',
+        confidence: 'Verified',
+        addedById: 'a1',
+      },
+    ],
+    [
+      {
+        id: 'o1',
+        caseId: 'c1',
+        title: 'Harbor AOI',
+        type: 'circle',
+        points: [{ lat: 51.9542, lng: 4.0226 }],
+        radiusMeters: 2000,
+        notes: 'Perimeter circle',
+        color: '#0F4C5C',
+      },
+      {
+        id: 'o2',
+        caseId: 'c1',
+        title: 'Transit Corridor',
+        type: 'corridor',
+        points: [
+          { lat: 51.9542, lng: 4.0226 },
+          { lat: 51.9384, lng: 4.1391 },
+        ],
+        notes: 'Channel route',
+        color: '#D97706',
+      },
+    ],
+    'Desk <Export>'
+  );
+
+  assert.match(kml, /<kml xmlns="http:\/\/www\.opengis\.net\/kml\/2\.2">/);
+  assert.match(kml, /<name>Desk &lt;Export&gt;<\/name>/);
+  assert.match(kml, /Port &lt;Alpha&gt; &amp; Berth &quot;1&quot;/);
+  assert.match(kml, /<Polygon>/);
+  assert.match(kml, /<LineString>/);
+  assert.match(kml, /<coordinates>4\.022600,51\.954200,0<\/coordinates>/);
+});
+
+test('buildReportPdf generates valid multi-page PDF document', async () => {
+  const { buildReportPdf } = await import('./pdf');
+  const longBody = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}: Multi-source analytical finding with verified citation reference and context for Meridian Desk strategic assessment.`).join('\n');
+  const doc = buildReportPdf('Test Dossier Report', [
+    { heading: '01. Executive Overview', body: longBody },
+    { heading: '02. Strategic Assessment', body: longBody },
+  ]);
+  assert.ok(doc.getNumberOfPages() >= 2, `Expected multi-page PDF, got ${doc.getNumberOfPages()}`);
+  const output = doc.output('datauristring');
+  assert.ok(output.startsWith('data:application/pdf;'), 'Expected PDF data URI output');
+});
+
+test('AI helper normalizers clamp unknown model values safely', async () => {
+  const {
+    normalizeConfidence,
+    normalizeEvidenceClass,
+    normalizeLevel,
+    normalizeRiskDomain,
+  } = await import('./ai');
+
+  assert.equal(normalizeConfidence('High confidence'), 'High');
+  assert.equal(normalizeConfidence('LOW'), 'Low');
+  assert.equal(normalizeConfidence('unclear'), 'Moderate');
+
+  assert.equal(normalizeEvidenceClass('verified fact'), 'Verified fact');
+  assert.equal(normalizeEvidenceClass('unknown label'), 'Analytical inference');
+
+  assert.equal(normalizeRiskDomain('maritime'), 'Maritime');
+  assert.equal(normalizeRiskDomain('unknown'), 'Economic');
+
+  assert.equal(normalizeLevel('High exposure'), 'High');
+  assert.equal(normalizeLevel('low risk'), 'Low');
+  assert.equal(normalizeLevel('medium'), 'Moderate');
+});
+
+test('comms conference room builder and language registry', async () => {
+  const {
+    buildConferenceRoomId,
+    buildConferenceRoomUrl,
+    TRANSLATION_LANGUAGES,
+  } = await import('./ai');
+
+  assert.ok(TRANSLATION_LANGUAGES.length >= 15);
+  const id = buildConferenceRoomId('CASE 2026 / Alpha!');
+  assert.match(id, /^MeridianDesk-/);
+  const url = buildConferenceRoomUrl(id);
+  assert.ok(url.startsWith(`https://meet.jit.si/${id}`));
+  const audioUrl = buildConferenceRoomUrl(id, true);
+  assert.ok(audioUrl.includes('startWithVideoMuted=true'));
+});
+
+test('analytics freshness, reliability, contradiction detection, and network metrics', async () => {
+  const {
+    assessSourceFreshness,
+    buildMaritimeAndInfraSummary,
+    computeEvidenceReliabilityScore,
+    computeNetworkCentrality,
+    detectContradictions,
+    formatProvenanceCitation,
+  } = await import('./analytics');
+
+  const now = Date.parse('2026-12-26T00:00:00Z');
+  assert.equal(assessSourceFreshness('2026-12-20', now).label, 'Fresh');
+  assert.equal(assessSourceFreshness('2026-10-20', now).label, 'Aging');
+  assert.equal(assessSourceFreshness('2025-01-01', now).label, 'Stale');
+  assert.equal(assessSourceFreshness('', now).label, 'Undated');
+
+  const relHigh = computeEvidenceReliabilityScore('Verified fact', 'https://example.org/report', {
+    label: 'Fresh',
+    ageDays: 5,
+    tone: 'emerald',
+  });
+  assert.equal(relHigh.band, 'High');
+  assert.ok(relHigh.score >= 95);
+
+  const items = [
+    {
+      id: 'r1',
+      title: 'Port Throughput Forecast',
+      countryId: 'nl',
+      projectTag: 'Rotterdam',
+      itemType: 'Note' as const,
+      evidenceClass: 'Multiple-source corroboration' as const,
+      facts: 'Container throughput is increasing steadily across terminals.',
+      assumptions: 'Stable berth capacity.',
+      competingExplanations: [],
+      unansweredQuestion: '',
+      sourceUrl: 'https://example.org/a',
+      citationAuthor: 'The Demigod',
+      citationYear: '2026',
+      tags: ['port', 'maritime'],
+      createdAt: '2026-12-20',
+      updatedAt: '2026-12-20',
+    },
+    {
+      id: 'r2',
+      title: 'Port Throughput Audit',
+      countryId: 'nl',
+      projectTag: 'Rotterdam',
+      itemType: 'Note' as const,
+      evidenceClass: 'Single-source reporting' as const,
+      facts: 'Container throughput shows sharp decline due to delays.',
+      assumptions: 'Congestion persists.',
+      competingExplanations: [],
+      unansweredQuestion: '',
+      sourceUrl: 'https://example.org/b',
+      citationAuthor: 'Desk Analyst',
+      citationYear: '2026',
+      tags: ['port', 'maritime'],
+      createdAt: '2026-12-22',
+      updatedAt: '2026-12-22',
+    },
+  ];
+  assert.match(formatProvenanceCitation(items[0]), /The Demigod \(2026\)/);
+  const contradictions = detectContradictions(items);
+  assert.ok(contradictions.length >= 1, 'Expected contradiction between increasing and decline');
+  assert.equal(contradictions[0].severity, 'High');
+
+  const metrics = computeNetworkCentrality(
+    [
+      { id: 'e1', caseId: 'c1', name: 'Hub Co', type: 'Organization', notes: '', x: 0, y: 0 },
+      { id: 'e2', caseId: 'c1', name: 'Port A', type: 'Location', notes: '', x: 0, y: 0 },
+      { id: 'e3', caseId: 'c1', name: 'Lone Node', type: 'Person', notes: '', x: 0, y: 0 },
+    ],
+    [{ id: 'l1', caseId: 'c1', fromId: 'e1', toId: 'e2', relationship: 'operates', confidence: 'Confirmed' }]
+  );
+  assert.equal(metrics.nodeCount, 3);
+  assert.equal(metrics.edgeCount, 1);
+  assert.equal(metrics.isolatedCount, 1);
+  assert.equal(metrics.topHubs[0].id, 'e1');
+
+  const summary = buildMaritimeAndInfraSummary([
+    {
+      id: 'p1',
+      caseId: 'c1',
+      title: 'Pier 1',
+      category: 'Maritime',
+      lat: 1,
+      lng: 1,
+      notes: '',
+      capturedAt: '2026-12-25',
+      confidence: 'Verified',
+      addedById: 'a1',
+    },
+  ]);
+  assert.equal(summary.maritimeCount, 1);
+  assert.equal(summary.totalTrackedSites, 1);
+});
+
+test('Web Crypto encrypted backup round-trips and rejects wrong passphrase', async () => {
+  const { decryptWorkspaceBackup, encryptWorkspaceBackup, sha256Hex } = await import('./crypto');
+
+  const hashA = await sha256Hex('meridian-test');
+  const hashB = await sha256Hex('meridian-test');
+  assert.equal(hashA, hashB);
+  assert.equal(hashA.length, 64);
+
+  const payload = JSON.stringify({ secret: 'case-alpha-123', count: 4 });
+  const env = await encryptWorkspaceBackup(payload, 'correct-horse-battery');
+  assert.equal(env.format, 'meridian-encrypted-backup');
+  assert.equal(env.cipher, 'AES-256-GCM');
+
+  const restored = await decryptWorkspaceBackup(JSON.stringify(env), 'correct-horse-battery');
+  assert.equal(restored, payload);
+
+  await assert.rejects(
+    () => decryptWorkspaceBackup(JSON.stringify(env), 'wrong-passphrase'),
+    /Decryption failed/
+  );
 });

@@ -24,7 +24,11 @@ export function loadWorkspaceState(): WorkspaceState {
         ? parsed.countries
         : INITIAL_WORKSPACE_STATE.countries,
       researchItems: Array.isArray(parsed.researchItems)
-        ? parsed.researchItems
+        ? parsed.researchItems.map((item) =>
+            item.citationAuthor === 'Elena Vance'
+              ? { ...item, citationAuthor: 'The Demigod' }
+              : item
+          )
         : INITIAL_WORKSPACE_STATE.researchItems,
       timelineEvents: Array.isArray(parsed.timelineEvents)
         ? parsed.timelineEvents

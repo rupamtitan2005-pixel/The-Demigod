@@ -1,18 +1,40 @@
 import { useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Loader2,
+  Play,
+  Plus,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   COUNTRY_PARAMETERS,
   type CountryProfile,
   type FrameworkCriterion,
   type FrameworkScoreRow,
+  type LabTab,
   type PestleBoard,
   type RiskDependencyItem,
   type ScenarioModel,
   type SwotBoard,
 } from '../types/intel';
 import { computeWeightedScore } from '../utils/research';
+import {
+  buildCountryContext,
+  generatePestleAi,
+  generateRisksAi,
+  generateScenariosAi,
+  generateSwotAi,
+  runScenarioSimulationAi,
+  type GeneratedScenarioDraft,
+  type RiskDraftItem,
+  type SimulationResponse,
+} from '../utils/ai';
 
 interface AnalysisLabViewProps {
+  activeTab: LabTab;
+  onTabChange: (tab: LabTab) => void;
   countries: CountryProfile[];
   swotByCountry: Record<string, SwotBoard>;
   pestleByCountry: Record<string, PestleBoard>;
@@ -32,8 +54,6 @@ interface AnalysisLabViewProps {
   onNotify: (msg: string) => void;
 }
 
-type LabTab = 'compare' | 'risk' | 'swot' | 'scenarios' | 'framework';
-
 const EMPTY_SWOT: SwotBoard = { strengths: [], weaknesses: [], opportunities: [], threats: [] };
 const EMPTY_PESTLE: PestleBoard = {
   political: [],
@@ -45,6 +65,8 @@ const EMPTY_PESTLE: PestleBoard = {
 };
 
 export function AnalysisLabView({
+  activeTab: tab,
+  onTabChange: setTab,
   countries,
   swotByCountry,
   pestleByCountry,
@@ -63,7 +85,6 @@ export function AnalysisLabView({
   onAddCriterion,
   onNotify,
 }: AnalysisLabViewProps) {
-  const [tab, setTab] = useState<LabTab>('compare');
   const [compareIds, setCompareIds] = useState<string[]>(() =>
     countries.slice(0, 3).map((c) => c.id)
   );
@@ -92,6 +113,33 @@ export function AnalysisLabView({
   // Custom framework new criterion
   const [newCritLabel, setNewCritLabel] = useState('');
   const [newCritWeight, setNewCritWeight] = useState('15');
+
+  // AI Risk & Dependency state
+  const [riskAiCountryId, setRiskAiCountryId] = useState(countries[0]?.id ?? '');
+  const [riskAiLoading, setRiskAiLoading] = useState(false);
+  const [riskAiError, setRiskAiError] = useState<string | null>(null);
+  const [riskAiDrafts, setRiskAiDrafts] = useState<RiskDraftItem[]>([]);
+
+  // AI SWOT / PESTLE state
+  const [boardAiLoading, setBoardAiLoading] = useState(false);
+  const [boardAiError, setBoardAiError] = useState<string | null>(null);
+
+  // AI Scenario & Forecast Builder state
+  const [aiScTopic, setAiScTopic] = useState('');
+  const [aiScCountryId, setAiScCountryId] = useState(countries[0]?.id ?? '');
+  const [aiScHorizon, setAiScHorizon] = useState('6–12 Months');
+  const [aiScInitialAssumptions, setAiScInitialAssumptions] = useState('');
+  const [aiScLoading, setAiScLoading] = useState(false);
+  const [aiScError, setAiScError] = useState<string | null>(null);
+  const [aiScOverview, setAiScOverview] = useState<string | null>(null);
+  const [aiScDrafts, setAiScDrafts] = useState<GeneratedScenarioDraft[]>([]);
+
+  // AI What-If Simulation state (per scenario card)
+  const [simScenarioId, setSimScenarioId] = useState<string | null>(null);
+  const [simShockPrompt, setSimShockPrompt] = useState('');
+  const [simLoadingId, setSimLoadingId] = useState<string | null>(null);
+  const [simErrorById, setSimErrorById] = useState<Record<string, string>>({});
+  const [simResultById, setSimResultById] = useState<Record<string, SimulationResponse>>({});
 
   const toggleCompare = (id: string) => {
     setCompareIds((prev) => {
@@ -188,6 +236,144 @@ export function AnalysisLabView({
 
   const getCountryName = (id?: string) =>
     countries.find((c) => c.id === id)?.name ?? 'Global';
+
+  const dedupeAppend = (existing: string[], incoming: string[]) => {
+    const seen = new Set(existing.map((s) => s.trim().toLowerCase()));
+    const merged = [...existing];
+    for (const item of incoming) {
+      const clean = item.trim();
+      if (!clean || seen.has(clean.toLowerCase())) continue;
+      seen.add(clean.toLowerCase());
+      merged.push(clean);
+    }
+    return merged;
+  };
+
+  const handleGenerateRisks = async () => {
+    const country = countries.find((c) => c.id === riskAiCountryId) ?? countries[0];
+    if (!country) return;
+    setRiskAiLoading(true);
+    setRiskAiError(null);
+    try {
+      const drafts = await generateRisksAi(country.name, buildCountryContext(country));
+      setRiskAiDrafts(drafts);
+      onNotify(`Drafted ${drafts.length} AI risk & dependency entries for ${country.name}.`);
+    } catch (err) {
+      setRiskAiError(err instanceof Error ? err.message : 'Unable to generate risk matrix.');
+    } finally {
+      setRiskAiLoading(false);
+    }
+  };
+
+  const handleGenerateBoard = async () => {
+    const country = countries.find((c) => c.id === boardCountryId);
+    if (!country) return;
+    setBoardAiLoading(true);
+    setBoardAiError(null);
+    try {
+      if (boardMode === 'swot') {
+        const draft = await generateSwotAi(country.name, buildCountryContext(country));
+        onUpdateSwot(country.id, {
+          strengths: dedupeAppend(swotBoard.strengths, draft.strengths ?? []),
+          weaknesses: dedupeAppend(swotBoard.weaknesses, draft.weaknesses ?? []),
+          opportunities: dedupeAppend(swotBoard.opportunities, draft.opportunities ?? []),
+          threats: dedupeAppend(swotBoard.threats, draft.threats ?? []),
+        });
+        onNotify(`Merged AI SWOT factors into ${country.name}.`);
+      } else {
+        const draft = await generatePestleAi(country.name, buildCountryContext(country));
+        onUpdatePestle(country.id, {
+          political: dedupeAppend(pestleBoard.political, draft.political ?? []),
+          economic: dedupeAppend(pestleBoard.economic, draft.economic ?? []),
+          social: dedupeAppend(pestleBoard.social, draft.social ?? []),
+          technological: dedupeAppend(pestleBoard.technological, draft.technological ?? []),
+          legal: dedupeAppend(pestleBoard.legal, draft.legal ?? []),
+          environmental: dedupeAppend(pestleBoard.environmental, draft.environmental ?? []),
+        });
+        onNotify(`Merged AI PESTLE factors into ${country.name}.`);
+      }
+    } catch (err) {
+      setBoardAiError(err instanceof Error ? err.message : 'Unable to draft board.');
+    } finally {
+      setBoardAiLoading(false);
+    }
+  };
+
+  const handleGenerateScenarios = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const topic = aiScTopic.trim();
+    if (topic.length < 5) {
+      setAiScError('Enter a scenario question or trigger (at least 5 characters).');
+      return;
+    }
+    const country = countries.find((c) => c.id === aiScCountryId);
+    setAiScLoading(true);
+    setAiScError(null);
+    try {
+      const res = await generateScenariosAi({
+        topic,
+        countryName: country?.name ?? 'Global',
+        countryContext: buildCountryContext(country),
+        horizon: aiScHorizon,
+        existingAssumptions: aiScInitialAssumptions.trim() || undefined,
+      });
+      setAiScOverview(res.overview);
+      setAiScDrafts(res.scenarios);
+      onNotify(`Generated ${res.scenarios.length} forecast branches.`);
+    } catch (err) {
+      setAiScError(err instanceof Error ? err.message : 'Scenario generation failed.');
+    } finally {
+      setAiScLoading(false);
+    }
+  };
+
+  const saveScenarioDraft = (draft: GeneratedScenarioDraft) => {
+    onAddScenario({
+      title: `${draft.title}${draft.branchType ? ` (${draft.branchType})` : ''}`,
+      countryId: aiScCountryId || undefined,
+      horizon: draft.horizon || aiScHorizon,
+      assumptions: draft.assumptions,
+      projectedOutcomes: draft.projectedOutcomes,
+      watchIndicators: draft.watchIndicators,
+      confidence: draft.confidence,
+    });
+    setAiScDrafts((prev) => prev.filter((item) => item !== draft));
+    onNotify(`Saved scenario "${draft.title}".`);
+  };
+
+  const handleRunSimulation = async (scenario: ScenarioModel) => {
+    const shock = simShockPrompt.trim();
+    if (shock.length < 5) {
+      setSimErrorById((prev) => ({
+        ...prev,
+        [scenario.id]: 'Describe a shock or what-if change (at least 5 characters).',
+      }));
+      return;
+    }
+    const country = countries.find((c) => c.id === scenario.countryId);
+    setSimLoadingId(scenario.id);
+    setSimErrorById((prev) => {
+      const next = { ...prev };
+      delete next[scenario.id];
+      return next;
+    });
+    try {
+      const res = await runScenarioSimulationAi({
+        scenario,
+        shockPrompt: shock,
+        countryContext: buildCountryContext(country),
+      });
+      setSimResultById((prev) => ({ ...prev, [scenario.id]: res }));
+      onNotify(`Simulation completed for "${scenario.title}".`);
+    } catch (err) {
+      setSimErrorById((prev) => ({
+        ...prev,
+        [scenario.id]: err instanceof Error ? err.message : 'Simulation failed.',
+      }));
+    } finally {
+      setSimLoadingId(null);
+    }
+  };
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
@@ -316,6 +502,117 @@ export function AnalysisLabView({
 
       {tab === 'risk' && (
         <div className="space-y-5">
+          {/* AI Risk & Dependency Identification */}
+          <div className="bg-[#0B1220] text-white rounded-lg p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <h2 className="font-display text-sm font-semibold flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-[#6FD0DF]" />
+                  AI Risk &amp; Dependency Identifier
+                </h2>
+                <p className="text-xs text-slate-300">
+                  Scan a country&apos;s 15-parameter dossier to surface structural risks, exposure levels, and monitoring cues.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={riskAiCountryId}
+                  onChange={(e) => setRiskAiCountryId(e.target.value)}
+                  aria-label="Target country for AI risk analysis"
+                  className="text-xs bg-slate-900 text-white border border-white/15 rounded-md px-2.5 py-2"
+                >
+                  {countries.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={riskAiLoading}
+                  onClick={handleGenerateRisks}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0F4C5C] hover:bg-[#146478] disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap"
+                >
+                  {riskAiLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  {riskAiLoading ? 'Scanning...' : 'Identify Risks with AI'}
+                </button>
+              </div>
+            </div>
+
+            {riskAiError && (
+              <div role="alert" className="p-3 rounded-md bg-red-950/70 border border-red-400/40 text-xs text-red-100">
+                {riskAiError}
+              </div>
+            )}
+
+            {riskAiDrafts.length > 0 && (
+              <div className="space-y-3 pt-2 border-t border-white/10">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-slate-200">
+                    {riskAiDrafts.length} suggested entries ready to review
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        riskAiDrafts.forEach((d) =>
+                          onAddRisk({ ...d, countryId: riskAiCountryId })
+                        );
+                        setRiskAiDrafts([]);
+                        onNotify(`Added ${riskAiDrafts.length} risk entries to matrix.`);
+                      }}
+                      className="px-2.5 py-1 rounded bg-white text-slate-900 text-[11px] font-medium hover:bg-slate-100"
+                    >
+                      Add All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRiskAiDrafts([])}
+                      className="text-[11px] text-slate-300 hover:text-white"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {riskAiDrafts.map((draft, idx) => (
+                    <div
+                      key={`${draft.subject}-${idx}`}
+                      className="bg-slate-900/90 border border-white/10 rounded-md p-3.5 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-white">{draft.subject}</p>
+                          <p className="text-[11px] text-slate-400">
+                            {draft.domain} · Exposure: {draft.exposure} · Likelihood: {draft.likelihood}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onAddRisk({ ...draft, countryId: riskAiCountryId });
+                            setRiskAiDrafts((prev) => prev.filter((_, i) => i !== idx));
+                            onNotify(`Added "${draft.subject}" to matrix.`);
+                          }}
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0F4C5C] hover:bg-[#146478] text-white text-[11px] font-medium"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Add
+                        </button>
+                      </div>
+                      <p className="text-slate-300 leading-relaxed">{draft.dependencyOrRisk}</p>
+                      <p className="text-[11px] text-[#6FD0DF]">Watch: {draft.mitigationNote}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="bg-white border border-[#E2E6EA] rounded-lg overflow-x-auto">
             <table className="w-full text-left border-collapse min-w-[740px]">
               <thead>
@@ -508,6 +805,19 @@ export function AnalysisLabView({
                   PESTLE
                 </button>
               </div>
+              <button
+                type="button"
+                disabled={boardAiLoading}
+                onClick={handleGenerateBoard}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0B1220] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap"
+              >
+                {boardAiLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5 text-[#6FD0DF]" />
+                )}
+                {boardAiLoading ? 'Drafting...' : `Draft ${boardMode.toUpperCase()} with AI`}
+              </button>
             </div>
 
             <form onSubmit={handleAddBoardEntry} className="flex flex-wrap items-center gap-2">
@@ -543,6 +853,12 @@ export function AnalysisLabView({
               </button>
             </form>
           </div>
+
+          {boardAiError && (
+            <div role="alert" className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
+              {boardAiError}
+            </div>
+          )}
 
           {boardMode === 'swot' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -618,64 +934,431 @@ export function AnalysisLabView({
 
       {tab === 'scenarios' && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {scenarios.map((scn) => (
-              <article
-                key={scn.id}
-                className="bg-white border border-[#E2E6EA] rounded-lg p-5 space-y-3"
+          {/* AI Scenario & Forecast Generator */}
+          <form
+            onSubmit={handleGenerateScenarios}
+            className="bg-[#0B1220] text-white rounded-lg p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="font-display text-base font-semibold flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-[#6FD0DF]" />
+                  AI Scenario &amp; Forecast Generator
+                </h2>
+                <p className="text-xs text-slate-300 max-w-2xl">
+                  Enter a geopolitical trigger or strategic question to generate 3 assumption-explicit branches
+                  (Base Case, Stress / Escalation, Stabilization) grounded in your country dossier.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const cname = countries.find((c) => c.id === aiScCountryId)?.name ?? 'the region';
+                  setAiScTopic(
+                    `Major energy or maritime supply disruption affecting ${cname} over the next ${aiScHorizon}`
+                  );
+                }}
+                className="text-[11px] text-[#6FD0DF] hover:underline whitespace-nowrap"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="font-display text-base font-semibold text-slate-900">
-                      {scn.title}
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      {getCountryName(scn.countryId)} · Horizon: {scn.horizon} · Confidence:{' '}
-                      {scn.confidence}
-                    </p>
+                Load sample prompt
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <input
+                type="text"
+                value={aiScTopic}
+                onChange={(e) => setAiScTopic(e.target.value)}
+                placeholder="e.g. Sustained shipping rerouting adds 12 days to freight transit..."
+                aria-label="AI scenario trigger or forecast question"
+                className="md:col-span-2 text-xs bg-slate-900 text-white placeholder:text-slate-400 border border-white/15 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[#6FD0DF]"
+              />
+              <select
+                value={aiScCountryId}
+                onChange={(e) => setAiScCountryId(e.target.value)}
+                aria-label="Target country for AI scenario"
+                className="text-xs bg-slate-900 text-white border border-white/15 rounded-md px-2.5 py-2"
+              >
+                <option value="">Global / Multi-country</option>
+                {countries.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={aiScHorizon}
+                onChange={(e) => setAiScHorizon(e.target.value)}
+                aria-label="Forecast horizon"
+                className="text-xs bg-slate-900 text-white border border-white/15 rounded-md px-2.5 py-2"
+              >
+                <option value="3–6 Months">3–6 Months</option>
+                <option value="6–12 Months">6–12 Months</option>
+                <option value="1–3 Years">1–3 Years</option>
+                <option value="3–5 Years">3–5 Years</option>
+              </select>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+              <input
+                type="text"
+                value={aiScInitialAssumptions}
+                onChange={(e) => setAiScInitialAssumptions(e.target.value)}
+                placeholder="Optional starting assumptions to include or stress-test..."
+                aria-label="Initial assumptions for AI scenario"
+                className="flex-1 text-xs bg-slate-900 text-white placeholder:text-slate-400 border border-white/15 rounded-md px-3 py-2"
+              />
+              <button
+                type="submit"
+                disabled={aiScLoading}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-md bg-[#0F4C5C] hover:bg-[#146478] disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap shrink-0"
+              >
+                {aiScLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                {aiScLoading ? 'Generating Branches...' : 'Generate 3 Scenario Branches'}
+              </button>
+            </div>
+
+            {aiScError && (
+              <div role="alert" className="p-3 rounded-md bg-red-950/70 border border-red-400/40 text-xs text-red-100">
+                {aiScError}
+              </div>
+            )}
+
+            {aiScDrafts.length > 0 && (
+              <div className="space-y-3 pt-3 border-t border-white/10">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-slate-200 max-w-3xl leading-relaxed">{aiScOverview}</p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        aiScDrafts.forEach((d) =>
+                          onAddScenario({
+                            title: `${d.title}${d.branchType ? ` (${d.branchType})` : ''}`,
+                            countryId: aiScCountryId || undefined,
+                            horizon: d.horizon || aiScHorizon,
+                            assumptions: d.assumptions,
+                            projectedOutcomes: d.projectedOutcomes,
+                            watchIndicators: d.watchIndicators,
+                            confidence: d.confidence,
+                          })
+                        );
+                        setAiScDrafts([]);
+                        setAiScOverview(null);
+                        onNotify('Saved all generated scenario branches.');
+                      }}
+                      className="px-2.5 py-1.5 rounded bg-white text-slate-900 text-[11px] font-medium hover:bg-slate-100"
+                    >
+                      Save All ({aiScDrafts.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAiScDrafts([]);
+                        setAiScOverview(null);
+                      }}
+                      className="text-[11px] text-slate-300 hover:text-white"
+                    >
+                      Clear
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteScenario(scn.id)}
-                    aria-label={`Delete scenario ${scn.title}`}
-                    className="p-1 text-slate-400 hover:text-red-600 rounded"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
                 </div>
 
-                <div className="space-y-2.5 text-xs">
-                  <div className="p-3 rounded bg-amber-50 border border-amber-200">
-                    <p className="font-semibold text-amber-900 mb-1">
-                      Explicit Assumptions (Not Predictions)
-                    </p>
-                    <ul className="list-disc list-inside text-amber-900/90 space-y-0.5">
-                      {scn.assumptions.map((a, idx) => (
-                        <li key={idx}>{a}</li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div className="p-3 rounded bg-[#F8F9FA] border border-[#E2E6EA]">
-                    <p className="font-semibold text-slate-900 mb-1">Projected Outcomes</p>
-                    <ul className="list-disc list-inside text-slate-700 space-y-0.5">
-                      {scn.projectedOutcomes.map((o, idx) => (
-                        <li key={idx}>{o}</li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div>
-                    <p className="font-semibold text-slate-800 mb-1">Watch Indicators</p>
-                    <ul className="list-disc list-inside text-slate-600 space-y-0.5">
-                      {scn.watchIndicators.map((w, idx) => (
-                        <li key={idx}>{w}</li>
-                      ))}
-                    </ul>
-                  </div>
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                  {aiScDrafts.map((draft, idx) => (
+                    <div
+                      key={`${draft.title}-${idx}`}
+                      className="bg-slate-900/90 border border-white/10 rounded-lg p-4 flex flex-col justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-mono text-[10px] uppercase tracking-wider text-[#6FD0DF]">
+                            {draft.branchType} · {draft.probabilityBand}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-300">
+                            {draft.confidence}
+                          </span>
+                        </div>
+                        <h3 className="font-display text-sm font-semibold text-white">
+                          {draft.title}
+                        </h3>
+                        <div>
+                          <p className="text-[11px] font-semibold text-amber-300 mb-0.5">
+                            Assumptions
+                          </p>
+                          <ul className="list-disc list-inside text-slate-300 space-y-0.5">
+                            {draft.assumptions.map((a, i) => (
+                              <li key={i}>{a}</li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-semibold text-slate-200 mb-0.5">
+                            Projected Outcomes
+                          </p>
+                          <ul className="list-disc list-inside text-slate-300 space-y-0.5">
+                            {draft.projectedOutcomes.map((o, i) => (
+                              <li key={i}>{o}</li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-semibold text-slate-200 mb-0.5">
+                            Watch Indicators
+                          </p>
+                          <ul className="list-disc list-inside text-slate-400 space-y-0.5">
+                            {draft.watchIndicators.map((w, i) => (
+                              <li key={i}>{w}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => saveScenarioDraft(draft)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-[#0F4C5C] hover:bg-[#146478] text-white text-xs font-medium"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Save Scenario Branch
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              </article>
-            ))}
+              </div>
+            )}
+          </form>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {scenarios.map((scn) => {
+              const simOpen = simScenarioId === scn.id;
+              const simResult = simResultById[scn.id];
+              const simErr = simErrorById[scn.id];
+              const simBusy = simLoadingId === scn.id;
+
+              return (
+                <article
+                  key={scn.id}
+                  className="bg-white border border-[#E2E6EA] rounded-lg p-5 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-display text-base font-semibold text-slate-900">
+                        {scn.title}
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {getCountryName(scn.countryId)} · Horizon: {scn.horizon} · Confidence:{' '}
+                        {scn.confidence}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSimScenarioId(simOpen ? null : scn.id);
+                          setSimShockPrompt('');
+                        }}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border transition-colors ${
+                          simOpen
+                            ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
+                            : 'bg-white text-[#0F4C5C] border-[#0F4C5C]/30 hover:bg-[#0F4C5C]/5'
+                        }`}
+                      >
+                        <Play className="h-3 w-3" />
+                        Simulate Shock
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteScenario(scn.id)}
+                        aria-label={`Delete scenario ${scn.title}`}
+                        className="p-1 text-slate-400 hover:text-red-600 rounded"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5 text-xs">
+                    <div className="p-3 rounded bg-amber-50 border border-amber-200">
+                      <p className="font-semibold text-amber-900 mb-1">
+                        Explicit Assumptions (Not Predictions)
+                      </p>
+                      <ul className="list-disc list-inside text-amber-900/90 space-y-0.5">
+                        {scn.assumptions.map((a, idx) => (
+                          <li key={idx}>{a}</li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="p-3 rounded bg-[#F8F9FA] border border-[#E2E6EA]">
+                      <p className="font-semibold text-slate-900 mb-1">Projected Outcomes</p>
+                      <ul className="list-disc list-inside text-slate-700 space-y-0.5">
+                        {scn.projectedOutcomes.map((o, idx) => (
+                          <li key={idx}>{o}</li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div>
+                      <p className="font-semibold text-slate-800 mb-1">Watch Indicators</p>
+                      <ul className="list-disc list-inside text-slate-600 space-y-0.5">
+                        {scn.watchIndicators.map((w, idx) => (
+                          <li key={idx}>{w}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+
+                  {simOpen && (
+                    <div className="pt-3 border-t border-[#E2E6EA] space-y-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold text-slate-900 flex items-center gap-1.5">
+                          <Sparkles className="h-3.5 w-3.5 text-[#0F4C5C]" />
+                          What-If Red-Team Simulation
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setSimScenarioId(null)}
+                          aria-label="Close simulation panel"
+                          className="text-slate-400 hover:text-slate-700"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          'Energy prices spike +35% for two quarters',
+                          'Key port or corridor disrupted for 21 days',
+                          'Sudden regulatory or sanctions policy shift',
+                        ].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setSimShockPrompt(preset)}
+                            className="px-2 py-1 rounded border border-[#E2E6EA] bg-[#F8F9FA] hover:bg-slate-100 text-[11px] text-slate-700"
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={simShockPrompt}
+                          onChange={(e) => setSimShockPrompt(e.target.value)}
+                          placeholder="Inject a shock, policy change, or disrupted assumption..."
+                          aria-label="What-if simulation shock"
+                          className="flex-1 text-xs border border-[#E2E6EA] rounded px-2.5 py-2"
+                        />
+                        <button
+                          type="button"
+                          disabled={simBusy}
+                          onClick={() => handleRunSimulation(scn)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-[#0B1220] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap"
+                        >
+                          {simBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Play className="h-3.5 w-3.5" />
+                          )}
+                          {simBusy ? 'Simulating...' : 'Run'}
+                        </button>
+                      </div>
+
+                      {simErr && (
+                        <div role="alert" className="p-2.5 rounded bg-red-50 border border-red-200 text-red-800">
+                          {simErr}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {simResult && (
+                    <div className="p-3.5 rounded-md bg-slate-50 border border-slate-300 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold text-slate-900 flex items-center gap-1.5">
+                          <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                          Simulation Result · Updated Confidence:{' '}
+                          <span className="font-mono text-[#0F4C5C]">
+                            {simResult.updatedConfidence}
+                          </span>
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSimResultById((prev) => {
+                              const next = { ...prev };
+                              delete next[scn.id];
+                              return next;
+                            })
+                          }
+                          className="text-[11px] text-slate-500 hover:text-slate-800"
+                        >
+                          Clear
+                        </button>
+                      </div>
+
+                      <p className="text-slate-700 leading-relaxed">{simResult.simulationSummary}</p>
+
+                      {simResult.brokenAssumptions.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="font-semibold text-amber-900">Assumptions Under Stress</p>
+                          <ul className="space-y-1">
+                            {simResult.brokenAssumptions.map((ba, i) => (
+                              <li
+                                key={i}
+                                className="p-2 rounded bg-amber-50 border border-amber-200 text-amber-950"
+                              >
+                                <span className="font-semibold">[{ba.severity}] {ba.assumption}:</span>{' '}
+                                {ba.whyItBreaks}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {simResult.cascadingEffects.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="font-semibold text-slate-900">Cascading Effects</p>
+                          <ul className="space-y-1">
+                            {simResult.cascadingEffects.map((ce, i) => (
+                              <li key={i} className="text-slate-700">
+                                <span className="font-mono text-[10px] font-semibold text-[#0F4C5C] mr-1">
+                                  {ce.order} ({ce.domain}):
+                                </span>
+                                {ce.effect}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      <p className="text-slate-800">
+                        <span className="font-semibold">Forecast Shift:</span> {simResult.forecastShift}
+                      </p>
+
+                      {simResult.recommendedWatchIndicators.length > 0 && (
+                        <div>
+                          <p className="font-semibold text-slate-800 mb-0.5">
+                            New Watch Indicators
+                          </p>
+                          <ul className="list-disc list-inside text-slate-600 space-y-0.5">
+                            {simResult.recommendedWatchIndicators.map((ind, i) => (
+                              <li key={i}>{ind}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
           </div>
 
           <form

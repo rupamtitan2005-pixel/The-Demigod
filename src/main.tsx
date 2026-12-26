@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
@@ -15,5 +16,8 @@ console.error = (...args: unknown[]) => {
     window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
   }
 };
+
+// Register service worker for installable offline-capable PWA shell
+registerSW({ immediate: true });
 
 createRoot(document.getElementById('root')!).render(<App />);

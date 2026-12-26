@@ -1,0 +1,297 @@
+import {
+  COUNTRY_PARAMETERS,
+  EVIDENCE_CLASSES,
+  type ConfidenceRating,
+  type CountryProfile,
+  type EvidenceClass,
+  type PestleBoard,
+  type RiskDependencyItem,
+  type ScenarioModel,
+  type SwotBoard,
+} from '../types/intel';
+
+export interface GeneratedScenarioDraft {
+  title: string;
+  branchType: string;
+  horizon: string;
+  confidence: ConfidenceRating;
+  probabilityBand: string;
+  assumptions: string[];
+  projectedOutcomes: string[];
+  watchIndicators: string[];
+}
+
+export interface ScenarioGenerationResponse {
+  overview: string;
+  scenarios: GeneratedScenarioDraft[];
+  generatedAt: string;
+}
+
+export interface SimulationResponse {
+  simulationSummary: string;
+  updatedConfidence: ConfidenceRating;
+  forecastShift: string;
+  brokenAssumptions: Array<{
+    assumption: string;
+    whyItBreaks: string;
+    severity: string;
+  }>;
+  cascadingEffects: Array<{
+    order: string;
+    domain: string;
+    effect: string;
+  }>;
+  recommendedWatchIndicators: string[];
+  generatedAt: string;
+}
+
+export interface AssumptionsAnalysisResponse {
+  critiqueSummary: string;
+  hiddenAssumptions: string[];
+  competingExplanations: string[];
+  unansweredQuestions: string[];
+  suggestedEvidenceClass: EvidenceClass;
+  generatedAt: string;
+}
+
+export interface RiskDraftItem {
+  domain: RiskDependencyItem['domain'];
+  subject: string;
+  dependencyOrRisk: string;
+  exposure: RiskDependencyItem['exposure'];
+  likelihood: RiskDependencyItem['likelihood'];
+  mitigationNote: string;
+}
+
+export interface ExecutiveBriefResponse {
+  keyJudgments: string[];
+  criticalAssumptions: string[];
+  shortTermForecast: string;
+  watchlistPriorities: string[];
+  generatedAt: string;
+}
+
+export function buildCountryContext(country?: CountryProfile): string {
+  if (!country) return '';
+  const indicators = country.indicators
+    .map((i) => `- ${i.label}: ${i.value}${i.unit ? ` ${i.unit}` : ''} (${i.year})`)
+    .join('\n');
+  const params = COUNTRY_PARAMETERS.map((meta) => {
+    const entry = country.parameters[meta.key];
+    return entry?.notes ? `${meta.label}: ${entry.notes}` : '';
+  })
+    .filter(Boolean)
+    .join('\n');
+  return [
+    `Country: ${country.name} (${country.isoCode}) — ${country.region}, Capital: ${country.capital}`,
+    `Confidence: ${country.confidenceRating}`,
+    `Overview: ${country.overview}`,
+    `Analyst Assessment: ${country.analystAssessment}`,
+    indicators ? `Indicators:\n${indicators}` : '',
+    params ? `Dossier Parameters:\n${params}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 8000);
+}
+
+export function normalizeConfidence(raw: string): ConfidenceRating {
+  const lower = raw.toLowerCase();
+  if (lower.includes('high')) return 'High';
+  if (lower.includes('low')) return 'Low';
+  return 'Moderate';
+}
+
+export function normalizeEvidenceClass(raw: string): EvidenceClass {
+  const match = EVIDENCE_CLASSES.find((c) => c.toLowerCase() === raw.trim().toLowerCase());
+  return match ?? 'Analytical inference';
+}
+
+const VALID_DOMAINS: RiskDependencyItem['domain'][] = [
+  'Political',
+  'Economic',
+  'Energy',
+  'Trade',
+  'Environmental',
+  'Maritime',
+];
+
+export function normalizeRiskDomain(raw: string): RiskDependencyItem['domain'] {
+  const match = VALID_DOMAINS.find((d) => d.toLowerCase() === raw.trim().toLowerCase());
+  return match ?? 'Economic';
+}
+
+export function normalizeLevel(raw: string): 'High' | 'Moderate' | 'Low' {
+  const lower = raw.toLowerCase();
+  if (lower.includes('high')) return 'High';
+  if (lower.includes('low')) return 'Low';
+  return 'Moderate';
+}
+
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = (await resp.json().catch(() => ({}))) as T & { error?: string };
+  if (!resp.ok) {
+    throw new Error(data.error || `Request failed (${resp.status})`);
+  }
+  return data;
+}
+
+export async function generateScenariosAi(payload: {
+  topic: string;
+  countryName: string;
+  countryContext: string;
+  horizon: string;
+  existingAssumptions?: string;
+}): Promise<ScenarioGenerationResponse> {
+  const raw = await postJson<ScenarioGenerationResponse>('/api/ai/scenario', payload);
+  return {
+    ...raw,
+    scenarios: (raw.scenarios ?? []).map((s) => ({
+      ...s,
+      confidence: normalizeConfidence(s.confidence || 'Moderate'),
+    })),
+  };
+}
+
+export async function runScenarioSimulationAi(payload: {
+  scenario: Pick<
+    ScenarioModel,
+    'title' | 'horizon' | 'confidence' | 'assumptions' | 'projectedOutcomes' | 'watchIndicators'
+  >;
+  shockPrompt: string;
+  countryContext: string;
+}): Promise<SimulationResponse> {
+  const raw = await postJson<SimulationResponse>('/api/ai/simulate', payload);
+  return {
+    ...raw,
+    updatedConfidence: normalizeConfidence(raw.updatedConfidence || 'Moderate'),
+  };
+}
+
+export async function analyzeAssumptionsAi(payload: {
+  title: string;
+  facts: string;
+  existingAssumptions: string;
+  countryContext: string;
+}): Promise<AssumptionsAnalysisResponse> {
+  const raw = await postJson<AssumptionsAnalysisResponse>('/api/ai/assumptions', payload);
+  return {
+    ...raw,
+    suggestedEvidenceClass: normalizeEvidenceClass(raw.suggestedEvidenceClass || ''),
+  };
+}
+
+export async function generateSwotAi(countryName: string, countryContext: string): Promise<SwotBoard> {
+  const res = await postJson<{ data: SwotBoard }>('/api/ai/matrix', {
+    mode: 'swot',
+    countryName,
+    countryContext,
+  });
+  return res.data;
+}
+
+export async function generatePestleAi(
+  countryName: string,
+  countryContext: string
+): Promise<PestleBoard> {
+  const res = await postJson<{ data: PestleBoard }>('/api/ai/matrix', {
+    mode: 'pestle',
+    countryName,
+    countryContext,
+  });
+  return res.data;
+}
+
+export async function generateRisksAi(
+  countryName: string,
+  countryContext: string
+): Promise<RiskDraftItem[]> {
+  const res = await postJson<{ data: { risks: RiskDraftItem[] } }>('/api/ai/matrix', {
+    mode: 'risk',
+    countryName,
+    countryContext,
+  });
+  return (res.data?.risks ?? []).map((r) => ({
+    ...r,
+    domain: normalizeRiskDomain(r.domain),
+    exposure: normalizeLevel(r.exposure),
+    likelihood: normalizeLevel(r.likelihood),
+  }));
+}
+
+export async function generateExecutiveBriefAi(
+  title: string,
+  sectionsText: string
+): Promise<ExecutiveBriefResponse> {
+  return postJson<ExecutiveBriefResponse>('/api/ai/executive-brief', {
+    title,
+    sectionsText,
+  });
+}
+
+export interface TranslationLanguage {
+  code: string;
+  label: string;
+  speechLocale: string;
+}
+
+export const TRANSLATION_LANGUAGES: TranslationLanguage[] = [
+  { code: 'en', label: 'English', speechLocale: 'en-US' },
+  { code: 'hi', label: 'Hindi', speechLocale: 'hi-IN' },
+  { code: 'es', label: 'Spanish', speechLocale: 'es-ES' },
+  { code: 'fr', label: 'French', speechLocale: 'fr-FR' },
+  { code: 'ar', label: 'Arabic', speechLocale: 'ar-SA' },
+  { code: 'zh', label: 'Chinese (Simplified)', speechLocale: 'zh-CN' },
+  { code: 'ru', label: 'Russian', speechLocale: 'ru-RU' },
+  { code: 'de', label: 'German', speechLocale: 'de-DE' },
+  { code: 'pt', label: 'Portuguese', speechLocale: 'pt-BR' },
+  { code: 'ja', label: 'Japanese', speechLocale: 'ja-JP' },
+  { code: 'ko', label: 'Korean', speechLocale: 'ko-KR' },
+  { code: 'bn', label: 'Bengali', speechLocale: 'bn-IN' },
+  { code: 'nl', label: 'Dutch', speechLocale: 'nl-NL' },
+  { code: 'tr', label: 'Turkish', speechLocale: 'tr-TR' },
+  { code: 'ur', label: 'Urdu', speechLocale: 'ur-PK' },
+  { code: 'fa', label: 'Persian (Farsi)', speechLocale: 'fa-IR' },
+  { code: 'uk', label: 'Ukrainian', speechLocale: 'uk-UA' },
+  { code: 'ms', label: 'Malay', speechLocale: 'ms-MY' },
+  { code: 'sw', label: 'Swahili', speechLocale: 'sw-KE' },
+  { code: 'dz', label: 'Dzongkha (Bhutan)', speechLocale: 'en-US' },
+];
+
+export interface TranslateResponse {
+  translatedText: string;
+  detectedLanguage: string;
+  targetLanguage: string;
+  generatedAt: string;
+}
+
+export async function translateTextAi(payload: {
+  text: string;
+  targetLanguage: string;
+  sourceLanguage?: string;
+}): Promise<TranslateResponse> {
+  return postJson<TranslateResponse>('/api/ai/translate', payload);
+}
+
+export function buildConferenceRoomId(label: string): string {
+  const cleaned = label
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return `MeridianDesk-${cleaned || 'Command-Briefing'}`;
+}
+
+export function buildConferenceRoomUrl(roomId: string, audioOnly = false): string {
+  const safeRoom = encodeURIComponent(roomId.replace(/[^a-zA-Z0-9_-]/g, '-'));
+  const hash = audioOnly
+    ? '#config.startWithVideoMuted=true&config.prejoinPageEnabled=false'
+    : '#config.prejoinPageEnabled=false';
+  return `https://meet.jit.si/${safeRoom}${hash}`;
+}
+

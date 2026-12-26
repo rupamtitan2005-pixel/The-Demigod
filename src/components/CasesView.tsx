@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, Plus, Trash2 } from 'lucide-react';
+import { Download, Phone, Plus, Trash2, Video } from 'lucide-react';
 import type {
   CaseNote,
   CaseStatus,
@@ -12,6 +12,8 @@ import { getAgentById } from '../data/seedData';
 import { formatCaseMarkdown, getAdmiraltyCode } from '../utils/admiralty';
 import { downloadTextFile } from '../utils/storage';
 import { formatCoordPair } from '../utils/geo';
+import type { CommsHubContext } from './LiveCommsModal';
+import { InlineTranslateButton } from './InlineTranslateButton';
 
 interface CasesViewProps {
   cases: IntelCase[];
@@ -25,6 +27,7 @@ interface CasesViewProps {
   onDeleteCase: (caseId: string) => void;
   onOpenNewCase: () => void;
   onGoToMaps: () => void;
+  onOpenComms: (ctx: CommsHubContext) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -40,6 +43,7 @@ export function CasesView({
   onDeleteCase,
   onOpenNewCase,
   onGoToMaps,
+  onOpenComms,
   onNotify,
 }: CasesViewProps) {
   const [statusFilter, setStatusFilter] = useState<'all' | CaseStatus>('all');
@@ -227,6 +231,32 @@ export function CasesView({
                     </button>
                     <button
                       type="button"
+                      onClick={() =>
+                        onOpenComms({
+                          roomLabel: `${selectedCase.code}-voice`,
+                          initialTab: 'call',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#0F4C5C]/30 bg-white hover:bg-[#0F4C5C]/5 text-xs font-medium text-[#0F4C5C]"
+                    >
+                      <Phone className="h-3.5 w-3.5" />
+                      Call
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenComms({
+                          roomLabel: selectedCase.code,
+                          initialTab: 'video',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#0B1220] hover:bg-slate-800 text-white text-xs font-medium"
+                    >
+                      <Video className="h-3.5 w-3.5 text-[#6FD0DF]" />
+                      Video Room
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
                         onDeleteCase(selectedCase.id);
                         onNotify(`Deleted case ${selectedCase.code}.`);
@@ -238,6 +268,12 @@ export function CasesView({
                     </button>
                   </div>
                 </div>
+
+                <InlineTranslateButton
+                  label="Translate Case Summary"
+                  text={`${selectedCase.title}\n\n${selectedCase.summary}`}
+                  onNotify={onNotify}
+                />
 
                 {/* Linked Totals Row */}
                 <div className="grid grid-cols-3 gap-4 pt-4 border-t border-[#E2E6EA] text-xs">

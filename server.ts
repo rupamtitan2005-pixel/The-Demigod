@@ -52,7 +52,150 @@ async function startServer() {
     res.json({ ok: true, geminiConfigured: Boolean(getGeminiClient()) });
   });
 
-  // Live OSINT News & Briefing Sweep grounded with Google Search
+  interface LiveArticle {
+    title: string;
+    url: string;
+    source: string;
+    publishedAt: string;
+    description: string;
+  }
+
+  function decodeXmlEntities(input: string): string {
+    return input
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
+        const code = Number.parseInt(hex, 16);
+        return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+      })
+      .replace(/&#(\d+);/g, (_m, num: string) => {
+        const code = Number.parseInt(num, 10);
+        return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+      })
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function extractTag(block: string, tag: string): string {
+    const regex = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'i');
+    const match = block.match(regex);
+    return match ? decodeXmlEntities(match[1]) : '';
+  }
+
+  function sanitizeHttpUrl(rawUrl: string): string {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname.endsWith('bing.com') && parsed.pathname.includes('/apiclick.aspx')) {
+        const inner = parsed.searchParams.get('url');
+        if (inner) {
+          const innerParsed = new URL(inner);
+          if (innerParsed.protocol === 'http:' || innerParsed.protocol === 'https:') {
+            return innerParsed.toString();
+          }
+        }
+      }
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.toString();
+      }
+      return '';
+    } catch {
+      return '';
+    }
+  }
+
+  function parseRssFeed(xml: string, fallbackSource: string): LiveArticle[] {
+    const items = xml.match(/<item>[\s\S]*?<\/item>/gi) ?? [];
+    const results: LiveArticle[] = [];
+    for (const item of items) {
+      const rawTitle = extractTag(item, 'title');
+      const rawLink = extractTag(item, 'link');
+      const url = sanitizeHttpUrl(rawLink);
+      if (!rawTitle || !url) continue;
+
+      let title = rawTitle;
+      let source = extractTag(item, 'News:Source') || extractTag(item, 'source') || fallbackSource;
+      if (source !== fallbackSource && rawTitle.endsWith(` - ${source}`)) {
+        title = rawTitle.slice(0, -(source.length + 3)).trim();
+      } else if (source === fallbackSource && rawTitle.includes(' - ')) {
+        const lastDash = rawTitle.lastIndexOf(' - ');
+        if (lastDash > 10 && rawTitle.length - lastDash < 60) {
+          title = rawTitle.slice(0, lastDash).trim();
+          source = rawTitle.slice(lastDash + 3).trim();
+        }
+      }
+
+      const pubDateRaw = extractTag(item, 'pubDate');
+      const description = extractTag(item, 'description').slice(0, 320);
+
+      results.push({
+        title,
+        url,
+        source: source || fallbackSource,
+        publishedAt: pubDateRaw,
+        description,
+      });
+    }
+    return results;
+  }
+
+  async function fetchLiveNewsArticles(searchQuery: string): Promise<LiveArticle[]> {
+    const encoded = encodeURIComponent(searchQuery);
+    const urls = [
+      {
+        label: 'Google News',
+        url: `https://news.google.com/rss/search?q=${encoded}&hl=en-US&gl=US&ceid=US:en`,
+      },
+      {
+        label: 'Bing News',
+        url: `https://www.bing.com/news/search?q=${encoded}&format=rss&mkt=en-US&setlang=en`,
+      },
+    ];
+
+    const settled = await Promise.allSettled(
+      urls.map(async (feed) => {
+        const resp = await fetch(feed.url, {
+          signal: AbortSignal.timeout(7000),
+          headers: { 'User-Agent': 'Mozilla/5.0 MeridianDesk/1.0' },
+        });
+        if (!resp.ok) return [] as LiveArticle[];
+        const xml = await resp.text();
+        return parseRssFeed(xml, feed.label);
+      })
+    );
+
+    const combined: LiveArticle[] = [];
+    for (const s of settled) {
+      if (s.status === 'fulfilled') {
+        combined.push(...s.value);
+      }
+    }
+
+    const seen = new Set<string>();
+    const deduped: LiveArticle[] = [];
+    for (const art of combined) {
+      const key = art.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 72);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(art);
+    }
+
+    deduped.sort((a, b) => {
+      const ta = Date.parse(a.publishedAt) || 0;
+      const tb = Date.parse(b.publishedAt) || 0;
+      return tb - ta;
+    });
+
+    return deduped.slice(0, 12);
+  }
+
+  // Live OSINT News & Briefing Sweep backed by real live news RSS feeds + fast Gemini synthesis
   app.post('/api/intel/news', async (req: Request, res: Response) => {
     const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
     const region = typeof req.body?.region === 'string' ? req.body.region.trim() : '';
@@ -67,65 +210,102 @@ async function startServer() {
       return;
     }
 
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Live news search requires a configured GEMINI_API_KEY in Settings > Secrets.',
-      });
-      return;
-    }
-
     try {
-      const prompt = [
-        `Conduct a factual open-source intelligence (OSINT) news briefing on: "${query}".`,
-        region ? `Geographic focus: ${region}.` : '',
-        focus && focus !== 'general' ? `Analytical lens: ${focus}.` : '',
-        'Structure the briefing concisely with: (1) Current Situation Overview, (2) Verified Recent Developments with dates, (3) Key Actors or Locations mentioned, and (4) Information Gaps to verify next.',
-        'Maintain a strictly neutral, objective, factual tone. Do not invent events or dates.',
-      ]
+      const combinedQuery = [query, region && region.toLowerCase() !== 'global' ? region : '']
         .filter(Boolean)
-        .join('\n');
+        .join(' ')
+        .trim();
 
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: prompt,
-        system_instruction:
-          'You are an objective open-source research analyst producing concise factual intelligence briefings strictly grounded in web search results.',
-        tools: [{ type: 'google_search' }],
-        store: false,
+      let articles = await fetchLiveNewsArticles(combinedQuery);
+      if (articles.length === 0 && combinedQuery !== query) {
+        articles = await fetchLiveNewsArticles(query);
+      }
+
+      if (articles.length === 0) {
+        res.status(404).json({
+          error: 'No live news articles were found for this query. Try broader keywords.',
+        });
+        return;
+      }
+
+      const sources = articles.map((a) => ({
+        url: a.url,
+        title: a.source ? `${a.title} (${a.source})` : a.title,
+      }));
+
+      const digestLines = articles.map((a, i) => {
+        const dateLabel = a.publishedAt
+          ? (() => {
+              const d = new Date(a.publishedAt);
+              return Number.isNaN(d.getTime()) ? a.publishedAt : d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+            })()
+          : 'Recent';
+        const descPart = a.description && !a.description.includes(a.title) ? ` — ${a.description}` : '';
+        return `${i + 1}. [${dateLabel}] ${a.title} (${a.source})${descPart}`;
       });
 
-      const sources: Array<{ url: string; title: string }> = [];
-      const seenUrls = new Set<string>();
-      for (const step of interaction.steps ?? []) {
-        if (step.type === 'model_output') {
-          for (const block of step.content ?? []) {
-            if (block.type === 'text') {
-              for (const ann of block.annotations ?? []) {
-                if (ann.type === 'url_citation' && ann.url && !seenUrls.has(ann.url)) {
-                  seenUrls.add(ann.url);
-                  sources.push({
-                    url: ann.url,
-                    title: ann.title || ann.url,
-                  });
-                }
-              }
-            }
-          }
+      const ai = getGeminiClient();
+      let summary = '';
+      let notice: string | undefined;
+
+      if (ai) {
+        try {
+          const synthesisPrompt = [
+            `Topic: "${query}"`,
+            region ? `Geographic focus: ${region}` : '',
+            focus && focus !== 'general' ? `Analytical lens: ${focus}` : '',
+            '',
+            'Live Retrieved News Articles (strictly use ONLY these facts, dates, and publishers):',
+            ...digestLines,
+            '',
+            'Write a concise, objective OSINT briefing with these four headings:',
+            '1. Current Situation Overview',
+            '2. Verified Recent Developments (include exact dates and publishers from the articles)',
+            '3. Key Actors or Locations Mentioned',
+            '4. Information Gaps to Verify Next',
+            'Do not invent events, figures, URLs, or dates absent from the listed articles.',
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+          const interaction = await ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            input: synthesisPrompt,
+            system_instruction:
+              'You are an objective open-source research analyst synthesizing factual intelligence briefings strictly from the live news articles provided by the server.',
+            store: false,
+          });
+          summary = interaction.output_text?.trim() || '';
+        } catch (aiErr) {
+          const mapped = extractGeminiError(aiErr);
+          notice = `Live headlines fetched directly (${mapped.status === 429 ? 'AI summary temporarily rate-limited' : 'AI summary unavailable'}).`;
         }
+      } else {
+        notice = 'Live headlines fetched directly from open news feeds.';
+      }
+
+      if (!summary) {
+        summary = [
+          '1. Live Retrieved Headlines',
+          ...digestLines,
+          '',
+          '2. Source Note',
+          'Open the cited links alongside this dispatch to inspect the full original reporting.',
+        ].join('\n');
       }
 
       res.json({
         query,
         region,
         focus,
-        summary: interaction.output_text || 'No grounded summary returned for this query.',
+        summary,
         sources,
+        notice,
         generatedAt: new Date().toISOString(),
       });
     } catch (err) {
-      const mapped = extractGeminiError(err);
-      res.status(mapped.status).json({ error: mapped.message });
+      const msg = err instanceof Error ? err.message : 'Unable to fetch live news feeds.';
+      res.status(502).json({ error: msg });
     }
   });
 
@@ -153,7 +333,7 @@ async function startServer() {
 
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: 'gemini-3.5-flash-lite',
         input: `${caseContext ? `Case Context: ${caseContext}\n\n` : ''}Raw Field Notes / Transcripts:\n${notes}`,
         system_instruction:
           'You are a senior intelligence analyst extracting strictly factual structured takeaways from analyst notes. Never fabricate facts missing from the notes.',
@@ -270,7 +450,7 @@ async function startServer() {
       ].join('\n');
 
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: 'gemini-3.5-flash-lite',
         input: prompt,
         system_instruction:
           'You are an institutional research assistant analyzing only the user-provided intelligence dossiers and research notes. Never invent facts, dates, or citations absent from the context.',
@@ -287,11 +467,616 @@ async function startServer() {
     }
   });
 
+  // Helper to run structured JSON interactions cleanly with strict schemas
+  async function runStructuredAi<T extends Record<string, unknown> = Record<string, unknown>>(
+    systemInstruction: string,
+    prompt: string,
+    schema: Record<string, unknown>
+  ): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
+    const ai = getGeminiClient();
+    if (!ai) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'AI analysis requires a configured GEMINI_API_KEY in Settings > Secrets.',
+      };
+    }
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        input: prompt,
+        system_instruction: systemInstruction,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+      });
+      const rawText = interaction.output_text?.trim() || '{}';
+      const parsed = JSON.parse(rawText) as T;
+      return { ok: true, data: parsed };
+    } catch (err) {
+      const mapped = extractGeminiError(err);
+      return { ok: false, status: mapped.status, error: mapped.message };
+    }
+  }
+
+  // AI Scenario & Forecast Generator
+  app.post('/api/ai/scenario', async (req: Request, res: Response) => {
+    const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim() : '';
+    const countryName =
+      typeof req.body?.countryName === 'string' ? req.body.countryName.trim() : 'Global';
+    const countryContext =
+      typeof req.body?.countryContext === 'string' ? req.body.countryContext.trim().slice(0, 8000) : '';
+    const horizon =
+      typeof req.body?.horizon === 'string' ? req.body.horizon.trim().slice(0, 80) : '6–12 Months';
+    const existingAssumptions =
+      typeof req.body?.existingAssumptions === 'string'
+        ? req.body.existingAssumptions.trim().slice(0, 2000)
+        : '';
+
+    if (topic.length < 5) {
+      res.status(400).json({ error: 'Enter a scenario topic or forecast question (at least 5 characters).' });
+      return;
+    }
+    if (topic.length > 600) {
+      res.status(400).json({ error: 'Topic must be under 600 characters.' });
+      return;
+    }
+
+    const prompt = [
+      `Target Country / Scope: ${countryName}`,
+      `Forecast Horizon: ${horizon}`,
+      `Scenario Question / Trigger: ${topic}`,
+      existingAssumptions ? `Analyst Initial Assumptions:\n${existingAssumptions}` : '',
+      countryContext ? `Dossier Context:\n${countryContext}` : '',
+      '',
+      'Produce 3 distinct, non-overlapping scenario branches:',
+      '1. Base Case (most likely continuation)',
+      '2. Downside / Stress Case (escalation or disruption)',
+      '3. Upside / Stabilization Case (resilience or de-escalation)',
+      'For each branch, explicitly separate core assumptions from projected outcomes, assign a realistic confidence level (High, Moderate, or Low), and give concrete observable watch indicators. Never fabricate fake classified data or false precision.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const result = await runStructuredAi(
+      'You are a senior strategic foresight and geopolitical intelligence analyst. Build structured, assumption-explicit scenarios and forecasts grounded in open-source analytical reasoning.',
+      prompt,
+      {
+        type: 'object',
+        properties: {
+          overview: { type: 'string', description: '2-3 sentence framing summary of the forecast question.' },
+          scenarios: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                branchType: { type: 'string', description: 'Base Case, Stress / Escalation, or Stabilization' },
+                horizon: { type: 'string' },
+                confidence: { type: 'string', description: 'High, Moderate, or Low' },
+                probabilityBand: { type: 'string', description: 'Qualitative/rough range such as 45-55%' },
+                assumptions: { type: 'array', items: { type: 'string' } },
+                projectedOutcomes: { type: 'array', items: { type: 'string' } },
+                watchIndicators: { type: 'array', items: { type: 'string' } },
+              },
+              required: [
+                'title',
+                'branchType',
+                'horizon',
+                'confidence',
+                'probabilityBand',
+                'assumptions',
+                'projectedOutcomes',
+                'watchIndicators',
+              ],
+            },
+          },
+        },
+        required: ['overview', 'scenarios'],
+      }
+    );
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ...result.data, generatedAt: new Date().toISOString() });
+  });
+
+  // AI What-If Simulation & Assumption Stress-Test
+  app.post('/api/ai/simulate', async (req: Request, res: Response) => {
+    const scenario = req.body?.scenario;
+    const shockPrompt = typeof req.body?.shockPrompt === 'string' ? req.body.shockPrompt.trim() : '';
+    const countryContext =
+      typeof req.body?.countryContext === 'string' ? req.body.countryContext.trim().slice(0, 6000) : '';
+
+    if (!scenario || typeof scenario.title !== 'string') {
+      res.status(400).json({ error: 'Valid scenario details are required to run a simulation.' });
+      return;
+    }
+    if (shockPrompt.length < 5) {
+      res.status(400).json({ error: 'Describe a shock, variable change, or stress event (at least 5 characters).' });
+      return;
+    }
+    if (shockPrompt.length > 600) {
+      res.status(400).json({ error: 'Simulation shock prompt must be under 600 characters.' });
+      return;
+    }
+
+    const assumptions = Array.isArray(scenario.assumptions)
+      ? scenario.assumptions.slice(0, 12).join('\n- ')
+      : '';
+    const outcomes = Array.isArray(scenario.projectedOutcomes)
+      ? scenario.projectedOutcomes.slice(0, 12).join('\n- ')
+      : '';
+    const indicators = Array.isArray(scenario.watchIndicators)
+      ? scenario.watchIndicators.slice(0, 12).join('\n- ')
+      : '';
+
+    const prompt = [
+      `Scenario: ${scenario.title} (Horizon: ${scenario.horizon || '6–12 Months'})`,
+      `Existing Confidence: ${scenario.confidence || 'Moderate'}`,
+      assumptions ? `Existing Assumptions:\n- ${assumptions}` : '',
+      outcomes ? `Existing Projected Outcomes:\n- ${outcomes}` : '',
+      indicators ? `Existing Watch Indicators:\n- ${indicators}` : '',
+      countryContext ? `Country / Dossier Context:\n${countryContext}` : '',
+      '',
+      `INJECTED SHOCK / WHAT-IF VARIABLE:\n${shockPrompt}`,
+      '',
+      'Run a structured red-team simulation tracing which assumptions fail first, cascading 1st/2nd/3rd order effects across domains (Trade, Energy, Politics, Society, Maritime/Logistics, etc.), how the forecast shifts, updated confidence rating, and new early-warning indicators.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const result = await runStructuredAi(
+      'You are an intelligence red-team simulation engine. Stress-test analyst scenarios against unexpected shocks with disciplined cause-and-effect reasoning and explicit uncertainty.',
+      prompt,
+      {
+        type: 'object',
+        properties: {
+          simulationSummary: { type: 'string' },
+          updatedConfidence: { type: 'string', description: 'High, Moderate, or Low' },
+          forecastShift: { type: 'string' },
+          brokenAssumptions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                assumption: { type: 'string' },
+                whyItBreaks: { type: 'string' },
+                severity: { type: 'string', description: 'Critical, Moderate, or Minor' },
+              },
+              required: ['assumption', 'whyItBreaks', 'severity'],
+            },
+          },
+          cascadingEffects: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                order: { type: 'string', description: '1st Order, 2nd Order, or 3rd Order' },
+                domain: { type: 'string' },
+                effect: { type: 'string' },
+              },
+              required: ['order', 'domain', 'effect'],
+            },
+          },
+          recommendedWatchIndicators: { type: 'array', items: { type: 'string' } },
+        },
+        required: [
+          'simulationSummary',
+          'updatedConfidence',
+          'forecastShift',
+          'brokenAssumptions',
+          'cascadingEffects',
+          'recommendedWatchIndicators',
+        ],
+      }
+    );
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ...result.data, generatedAt: new Date().toISOString() });
+  });
+
+  // AI Assumptions, Competing Explanations & Evidence Critique
+  app.post('/api/ai/assumptions', async (req: Request, res: Response) => {
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 200) : '';
+    const facts = typeof req.body?.facts === 'string' ? req.body.facts.trim().slice(0, 6000) : '';
+    const existingAssumptions =
+      typeof req.body?.existingAssumptions === 'string'
+        ? req.body.existingAssumptions.trim().slice(0, 3000)
+        : '';
+    const countryContext =
+      typeof req.body?.countryContext === 'string' ? req.body.countryContext.trim().slice(0, 3000) : '';
+
+    if (facts.length < 15 && existingAssumptions.length < 15 && title.length < 5) {
+      res.status(400).json({
+        error: 'Provide facts, assumptions, or a descriptive title (at least 15 characters) to analyze.',
+      });
+      return;
+    }
+
+    const prompt = [
+      title ? `Record Title: ${title}` : '',
+      countryContext ? `Country Context: ${countryContext}` : '',
+      facts ? `Documented Facts / Evidence:\n${facts}` : '',
+      existingAssumptions ? `Current Analyst Assumptions:\n${existingAssumptions}` : '',
+      '',
+      'Perform a disciplined Analysis of Competing Hypotheses (ACH) & assumptions check:',
+      '- Identify key explicit or hidden assumptions embedded in the claim/facts.',
+      '- Propose plausible competing explanations or alternative hypotheses.',
+      '- Highlight sharp unanswered intelligence questions to test those hypotheses.',
+      '- Suggest the most accurate evidence classification strictly from: "Verified fact", "Multiple-source corroboration", "Single-source reporting", "Analytical inference", "Unverified claim", or "Hypothesis".',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const result = await runStructuredAi(
+      'You are an analytic tradecraft reviewer trained in Structured Analytic Techniques (SATs) and Analysis of Competing Hypotheses (ACH). Keep assessments crisp, unbiased, and free of speculation presented as fact.',
+      prompt,
+      {
+        type: 'object',
+        properties: {
+          critiqueSummary: { type: 'string' },
+          hiddenAssumptions: { type: 'array', items: { type: 'string' } },
+          competingExplanations: { type: 'array', items: { type: 'string' } },
+          unansweredQuestions: { type: 'array', items: { type: 'string' } },
+          suggestedEvidenceClass: { type: 'string' },
+        },
+        required: [
+          'critiqueSummary',
+          'hiddenAssumptions',
+          'competingExplanations',
+          'unansweredQuestions',
+          'suggestedEvidenceClass',
+        ],
+      }
+    );
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ...result.data, generatedAt: new Date().toISOString() });
+  });
+
+  // AI SWOT, PESTLE, and Risk & Dependency Matrix Generator
+  app.post('/api/ai/matrix', async (req: Request, res: Response) => {
+    const mode = req.body?.mode;
+    const countryName =
+      typeof req.body?.countryName === 'string' ? req.body.countryName.trim().slice(0, 100) : '';
+    const countryContext =
+      typeof req.body?.countryContext === 'string' ? req.body.countryContext.trim().slice(0, 10000) : '';
+
+    if (mode !== 'swot' && mode !== 'pestle' && mode !== 'risk') {
+      res.status(400).json({ error: 'Mode must be swot, pestle, or risk.' });
+      return;
+    }
+    if (!countryName) {
+      res.status(400).json({ error: 'Select a target country.' });
+      return;
+    }
+
+    if (mode === 'swot') {
+      const result = await runStructuredAi(
+        'You are a strategic country analyst drafting concise, evidence-grounded SWOT boards.',
+        `Draft a concise SWOT analysis (3 sharp bullet items per quadrant) for ${countryName} grounded in this dossier:\n${countryContext}`,
+        {
+          type: 'object',
+          properties: {
+            strengths: { type: 'array', items: { type: 'string' } },
+            weaknesses: { type: 'array', items: { type: 'string' } },
+            opportunities: { type: 'array', items: { type: 'string' } },
+            threats: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['strengths', 'weaknesses', 'opportunities', 'threats'],
+        }
+      );
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json({ mode, data: result.data, generatedAt: new Date().toISOString() });
+      return;
+    }
+
+    if (mode === 'pestle') {
+      const result = await runStructuredAi(
+        'You are a strategic country analyst drafting concise, evidence-grounded PESTLE boards.',
+        `Draft a concise PESTLE analysis (2-3 sharp items per factor) for ${countryName} grounded in this dossier:\n${countryContext}`,
+        {
+          type: 'object',
+          properties: {
+            political: { type: 'array', items: { type: 'string' } },
+            economic: { type: 'array', items: { type: 'string' } },
+            social: { type: 'array', items: { type: 'string' } },
+            technological: { type: 'array', items: { type: 'string' } },
+            legal: { type: 'array', items: { type: 'string' } },
+            environmental: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['political', 'economic', 'social', 'technological', 'legal', 'environmental'],
+        }
+      );
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json({ mode, data: result.data, generatedAt: new Date().toISOString() });
+      return;
+    }
+
+    const result = await runStructuredAi(
+      'You are a geopolitical risk analyst identifying structural dependencies and vulnerabilities strictly grounded in the dossier.',
+      `Identify 4 high-signal strategic risks or dependencies for ${countryName} based on this dossier:\n${countryContext}\nChoose domain strictly from: Political, Economic, Energy, Trade, Environmental, Maritime. Choose exposure and likelihood strictly from: High, Moderate, Low.`,
+      {
+        type: 'object',
+        properties: {
+          risks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                domain: { type: 'string' },
+                subject: { type: 'string' },
+                dependencyOrRisk: { type: 'string' },
+                exposure: { type: 'string' },
+                likelihood: { type: 'string' },
+                mitigationNote: { type: 'string' },
+              },
+              required: ['domain', 'subject', 'dependencyOrRisk', 'exposure', 'likelihood', 'mitigationNote'],
+            },
+          },
+        },
+        required: ['risks'],
+      }
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ mode, data: result.data, generatedAt: new Date().toISOString() });
+  });
+
+  // AI Executive Brief & Forecast for Report Studio
+  app.post('/api/ai/executive-brief', async (req: Request, res: Response) => {
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 200) : 'Intelligence Report';
+    const sectionsText =
+      typeof req.body?.sectionsText === 'string' ? req.body.sectionsText.trim().slice(0, 18000) : '';
+
+    if (sectionsText.length < 40) {
+      res.status(400).json({ error: 'Not enough report content to generate an executive brief.' });
+      return;
+    }
+
+    const result = await runStructuredAi(
+      'You are a chief intelligence editor producing executive-level summaries for senior decision-makers. Clearly separate facts, assumptions, and outlook; never invent unsupported statistics.',
+      `Report Title: ${title}\n\nReport Content:\n${sectionsText}\n\nSynthesize:\n- 3–4 crisp Key Judgments\n- 2–4 Critical Assumptions\n- A concise Short-Term Forecast paragraph (6–12 month outlook grounded in the report)\n- 3–4 Watchlist Priorities`,
+      {
+        type: 'object',
+        properties: {
+          keyJudgments: { type: 'array', items: { type: 'string' } },
+          criticalAssumptions: { type: 'array', items: { type: 'string' } },
+          shortTermForecast: { type: 'string' },
+          watchlistPriorities: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['keyJudgments', 'criticalAssumptions', 'shortTermForecast', 'watchlistPriorities'],
+      }
+    );
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ...result.data, generatedAt: new Date().toISOString() });
+  });
+
+  // Live Multi-Language Translation Endpoint (text, captions, dossiers, reports)
+  app.post('/api/ai/translate', async (req: Request, res: Response) => {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const targetLanguage =
+      typeof req.body?.targetLanguage === 'string' ? req.body.targetLanguage.trim().slice(0, 60) : '';
+    const sourceLanguage =
+      typeof req.body?.sourceLanguage === 'string' ? req.body.sourceLanguage.trim().slice(0, 60) : 'Auto';
+
+    if (!text) {
+      res.status(400).json({ error: 'Provide text to translate.' });
+      return;
+    }
+    if (text.length > 16000) {
+      res.status(400).json({ error: 'Translation text must be under 16,000 characters.' });
+      return;
+    }
+    if (!targetLanguage) {
+      res.status(400).json({ error: 'Select a target language.' });
+      return;
+    }
+
+    const result = await runStructuredAi(
+      'You are an expert diplomatic and intelligence translator. Produce accurate, natural, faithful translations preserving tone, technical terms, numbers, coordinates, dates, proper nouns, bullet markers, and line breaks. Do not summarize or add commentary inside translatedText.',
+      `Source Language: ${sourceLanguage || 'Auto-detect'}\nTarget Language: ${targetLanguage}\n\nText to translate:\n${text}`,
+      {
+        type: 'object',
+        properties: {
+          translatedText: { type: 'string' },
+          detectedLanguage: { type: 'string' },
+        },
+        required: ['translatedText', 'detectedLanguage'],
+      }
+    );
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({
+      ...result.data,
+      targetLanguage,
+      generatedAt: new Date().toISOString(),
+    });
+  });
+
+  // Live Public Data Service: World Bank Open Data Indicators
+  app.get('/api/live/country', async (req: Request, res: Response) => {
+    const rawIso = typeof req.query?.iso === 'string' ? req.query.iso.trim().toUpperCase() : '';
+    if (!/^[A-Z]{2,3}$/.test(rawIso)) {
+      res.status(400).json({ error: 'Provide a valid 2- or 3-letter ISO country code.' });
+      return;
+    }
+
+    const indicatorDefs = [
+      {
+        code: 'SP.POP.TOTL',
+        category: 'Demographics',
+        label: 'Population (World Bank)',
+        format: (v: number) =>
+          v >= 1_000_000
+            ? `${(v / 1_000_000).toFixed(2)}M`
+            : v >= 1_000
+            ? `${Math.round(v / 1_000).toLocaleString()}k`
+            : String(Math.round(v)),
+        unit: 'people',
+      },
+      {
+        code: 'NY.GDP.MKTP.CD',
+        category: 'Economy',
+        label: 'GDP (Current USD)',
+        format: (v: number) =>
+          v >= 1_000_000_000
+            ? `$${(v / 1_000_000_000).toFixed(2)}B`
+            : `$${(v / 1_000_000).toFixed(1)}M`,
+        unit: 'USD',
+      },
+      {
+        code: 'EG.ELC.ACCS.ZS',
+        category: 'Energy',
+        label: 'Electricity Access',
+        format: (v: number) => `${v.toFixed(1)}%`,
+        unit: 'of population',
+      },
+      {
+        code: 'AG.LND.FRST.ZS',
+        category: 'Environment',
+        label: 'Forest Area',
+        format: (v: number) => `${v.toFixed(1)}%`,
+        unit: 'of land area',
+      },
+      {
+        code: 'SP.URB.TOTL.IN.ZS',
+        category: 'Demographics',
+        label: 'Urban Population Share',
+        format: (v: number) => `${v.toFixed(1)}%`,
+        unit: 'of total',
+      },
+    ];
+
+    try {
+      const results = await Promise.all(
+        indicatorDefs.map(async (def) => {
+          const url = `https://api.worldbank.org/v2/country/${encodeURIComponent(rawIso)}/indicator/${def.code}?format=json&per_page=8`;
+          const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+          if (!resp.ok) return null;
+          const json = (await resp.json()) as unknown;
+          if (!Array.isArray(json) || !Array.isArray(json[1])) return null;
+          const latest = (json[1] as Array<{ value: number | null; date: string }>).find(
+            (row) => row && typeof row.value === 'number'
+          );
+          if (!latest || typeof latest.value !== 'number') return null;
+          return {
+            category: def.category,
+            label: def.label,
+            value: def.format(latest.value),
+            unit: def.unit,
+            year: String(latest.date),
+            source: 'World Bank Open Data (Live)',
+          };
+        })
+      );
+
+      const indicators = results.filter(Boolean);
+      if (indicators.length === 0) {
+        res.status(404).json({ error: `No live World Bank indicators found for ISO code ${rawIso}.` });
+        return;
+      }
+      res.json({ iso: rawIso, indicators, fetchedAt: new Date().toISOString() });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reach World Bank Open Data API.';
+      res.status(502).json({ error: msg });
+    }
+  });
+
   if (!isProd) {
+    // Prevent Vite's middleware dev server from attempting HMR WebSockets through the reverse proxy.
+    process.env.DISABLE_HMR = 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: null,
+      },
       appType: 'spa',
+    });
+    // Serve a no-WebSocket client stub so Vite middleware mode never opens a failing HMR socket.
+    app.get('/@vite/client', (_req: Request, res: Response) => {
+      res.type('application/javascript').send(`
+const sheetsMap = new Map();
+let lastInsertedStyle;
+export class ErrorOverlay extends (globalThis.HTMLElement || class {}) {}
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement('afterend', style);
+    }
+    lastInsertedStyle = style;
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (!url || (url[0] !== '.' && url[0] !== '/')) return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+`);
     });
     app.use(vite.middlewares);
   } else {

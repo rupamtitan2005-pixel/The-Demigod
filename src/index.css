@@ -5,10 +5,13 @@
   --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --color-canvas: #f6f7f8;
+  --color-rail: #0b1220;
+  --color-rail-elevated: #111a2e;
+  --color-rail-border: #1e293b;
+  --color-canvas: #f3f5f8;
   --color-surface: #ffffff;
-  --color-surface-subtle: #f1f3f5;
-  --color-border-hairline: #e2e6ea;
+  --color-surface-subtle: #f8fafc;
+  --color-border-hairline: #dfe4ea;
   --color-ink: #0f172a;
   --color-ink-muted: #475569;
   --color-ink-subtle: #64748b;
@@ -44,6 +47,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Subtle cartographic graticule pattern for dark briefing surfaces */
+.desk-graticule {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
 /* Smooth crisp scrollbar for dense intelligence panels */
 .desk-scroll::-webkit-scrollbar {
   width: 6px;
@@ -59,6 +70,19 @@
 .desk-scroll::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+.rail-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.rail-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.rail-scroll::-webkit-scrollbar-thumb {
+  background: #23324a;
+  border-radius: 9999px;
+}
+.rail-scroll::-webkit-scrollbar-thumb:hover {
+  background: #334866;
+}
 
 @media print {
   aside,
@@ -69,8 +93,11 @@
   html,
   body,
   #root,
-  main {
+  main,
+  .print-shell {
+    display: block !important;
     height: auto !important;
+    min-height: 0 !important;
     overflow: visible !important;
     background: #ffffff !important;
   }
@@ -79,5 +106,9 @@
     box-shadow: none !important;
     padding: 0 !important;
     max-width: 100% !important;
+  }
+  .print-report section {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

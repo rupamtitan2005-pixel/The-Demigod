@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import {
   Compass,
+  PhoneCall,
   Plus,
+  RefreshCw,
   Search,
   Star,
   Trash2,
@@ -14,15 +16,20 @@ import {
   type CountryParameterKey,
   type CountryProfile,
   type EvidenceClass,
+  type RiskDependencyItem,
   type StatisticalIndicator,
   type TimelineEvent,
 } from '../types/intel';
 import { countByEvidenceClass } from '../utils/research';
+import { computeCountryRiskProfile } from '../utils/analytics';
+import { InlineTranslateButton } from './InlineTranslateButton';
+import type { CommsHubContext } from './LiveCommsModal';
 
 interface CountryProfilesViewProps {
   countries: CountryProfile[];
   activeCountryId: string;
   timelineEvents: TimelineEvent[];
+  riskDependencies?: RiskDependencyItem[];
   onSelectCountry: (id: string) => void;
   onAddCountry: (data: {
     name: string;
@@ -40,12 +47,14 @@ interface CountryProfilesViewProps {
     patch: { notes?: string; evidenceClass?: EvidenceClass; sources?: string }
   ) => void;
   onAddIndicator: (countryId: string, ind: Omit<StatisticalIndicator, 'id'>) => void;
+  onMergeLiveIndicators: (countryId: string, inds: Array<Omit<StatisticalIndicator, 'id'>>) => void;
   onDeleteIndicator: (countryId: string, indId: string) => void;
   onJumpToMap: (lat: number, lng: number, label: string) => void;
+  onOpenComms: (ctx: CommsHubContext) => void;
   onNotify: (msg: string) => void;
 }
 
-type DossierTab = 'parameters' | 'indicators' | 'timeline' | 'assessment';
+type DossierTab = 'parameters' | 'indicators' | 'timeline' | 'risk' | 'compare' | 'assessment';
 
 const INDICATOR_CATEGORIES: StatisticalIndicator['category'][] = [
   'Economy',
@@ -60,19 +69,27 @@ export function CountryProfilesView({
   countries,
   activeCountryId,
   timelineEvents,
+  riskDependencies = [],
   onSelectCountry,
   onAddCountry,
   onUpdateCountry,
   onUpdateParameter,
   onAddIndicator,
+  onMergeLiveIndicators,
   onDeleteIndicator,
   onJumpToMap,
+  onOpenComms,
   onNotify,
 }: CountryProfilesViewProps) {
   const [search, setSearch] = useState('');
   const [dossierTab, setDossierTab] = useState<DossierTab>('parameters');
+  const [compareIds, setCompareIds] = useState<string[]>(() =>
+    countries.slice(0, 3).map((c) => c.id)
+  );
   const [expandedParam, setExpandedParam] = useState<CountryParameterKey | 'all'>('all');
   const [showNewForm, setShowNewForm] = useState(false);
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
 
   const [newName, setNewName] = useState('');
   const [newIso, setNewIso] = useState('');
@@ -116,6 +133,19 @@ export function CountryProfilesView({
       )
     : null;
 
+  const selectedRisk = selected
+    ? computeCountryRiskProfile(selected, timelineEvents, riskDependencies)
+    : null;
+
+  const toggleCompareId = (id: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(id)) {
+        return prev.length > 1 ? prev.filter((x) => x !== id) : prev;
+      }
+      return prev.length >= 4 ? [...prev.slice(1), id] : [...prev, id];
+    });
+  };
+
   const handleCreateCountry = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim() || !newRegion.trim()) return;
@@ -156,6 +186,29 @@ export function CountryProfilesView({
     setIndValue('');
     setIndUnit('');
     onNotify(`Added indicator "${indLabel.trim()}" to ${selected.name}.`);
+  };
+
+  const handleFetchWorldBank = async () => {
+    if (!selected) return;
+    setLiveLoading(true);
+    setLiveError(null);
+    try {
+      const resp = await fetch(`/api/live/country?iso=${encodeURIComponent(selected.isoCode)}`);
+      const data = (await resp.json()) as {
+        indicators?: Array<Omit<StatisticalIndicator, 'id'>>;
+        error?: string;
+      };
+      if (!resp.ok || !Array.isArray(data.indicators)) {
+        setLiveError(data.error || 'Could not retrieve live World Bank indicators.');
+      } else {
+        onMergeLiveIndicators(selected.id, data.indicators);
+        onNotify(`Fetched ${data.indicators.length} live World Bank indicators for ${selected.name}.`);
+      }
+    } catch {
+      setLiveError('Offline or unable to reach the live World Bank data service.');
+    } finally {
+      setLiveLoading(false);
+    }
   };
 
   return (
@@ -366,7 +419,29 @@ export function CountryProfilesView({
                     <Compass className="h-3.5 w-3.5 text-[#0F4C5C]" />
                     Open in Atlas
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenComms({
+                        roomLabel: `${selected.isoCode.toLowerCase()}-country-brief`,
+                        initialTab: 'video',
+                        initialText: `${selected.name} (${selected.isoCode})\nOverview: ${selected.overview}\nAssessment: ${selected.analystAssessment}`,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0B1220] hover:bg-slate-800 text-xs font-medium text-white whitespace-nowrap"
+                  >
+                    <PhoneCall className="h-3.5 w-3.5 text-[#6FD0DF]" />
+                    Briefing Call
+                  </button>
                 </div>
+              </div>
+              <div>
+                <InlineTranslateButton
+                  text={`${selected.name}\n\nOverview:\n${selected.overview}\n\nAssessment:\n${selected.analystAssessment}`}
+                  label="Translate Dossier Brief"
+                  onNotify={onNotify}
+                />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E2E6EA] text-xs">
@@ -419,6 +494,8 @@ export function CountryProfilesView({
                   [
                     { id: 'parameters', label: '15 Research Parameters' },
                     { id: 'indicators', label: `Indicators (${selected.indicators.length})` },
+                    { id: 'risk', label: `Risk & Uncertainty${selectedRisk ? ` (${selectedRisk.compositeScore})` : ''}` },
+                    { id: 'compare', label: 'Compare Countries' },
                     { id: 'timeline', label: `Timeline (${countryEvents.length})` },
                     { id: 'assessment', label: 'Analyst Assessment' },
                   ] as const
@@ -531,6 +608,25 @@ export function CountryProfilesView({
 
             {dossierTab === 'indicators' && (
               <div className="p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-slate-600">
+                    Pull current official indicators live from World Bank Open Data ({selected.isoCode}) or add custom entries below.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={liveLoading}
+                    onClick={() => void handleFetchWorldBank()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#0F4C5C] text-[#0F4C5C] hover:bg-[#0F4C5C]/5 disabled:opacity-60 text-xs font-medium whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${liveLoading ? 'animate-spin' : ''}`} />
+                    {liveLoading ? 'Fetching Live Data...' : 'Fetch Live World Bank Data'}
+                  </button>
+                </div>
+                {liveError && (
+                  <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+                    {liveError}
+                  </p>
+                )}
                 <div className="overflow-x-auto border border-[#E2E6EA] rounded-lg">
                   <table className="w-full text-left border-collapse">
                     <thead>
@@ -675,6 +771,191 @@ export function CountryProfilesView({
                     ))}
                   </div>
                 )}
+              </div>
+            )}
+
+            {dossierTab === 'risk' && selectedRisk && (
+              <div className="p-5 space-y-5">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="p-4 rounded-lg border border-[#E2E6EA] bg-[#F8F9FA]">
+                    <p className="text-[11px] font-medium text-slate-500">Composite Risk Index</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                      {selectedRisk.compositeScore}
+                      <span className="text-xs font-normal text-slate-500"> / 100</span>
+                    </p>
+                    <p className={`text-[11px] font-semibold mt-0.5 ${selectedRisk.riskTier === 'Elevated' ? 'text-red-700' : selectedRisk.riskTier === 'Moderate' ? 'text-amber-700' : 'text-emerald-700'}`}>
+                      {selectedRisk.riskTier} Exposure
+                    </p>
+                  </div>
+                  <div className="p-4 rounded-lg border border-[#E2E6EA] bg-[#F8F9FA]">
+                    <p className="text-[11px] font-medium text-slate-500">Uncertainty Score</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                      {selectedRisk.uncertaintyScore}%
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">Lower is higher certainty</p>
+                  </div>
+                  <div className="p-4 rounded-lg border border-[#E2E6EA] bg-[#F8F9FA]">
+                    <p className="text-[11px] font-medium text-slate-500">Evidence Reliability</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-[#0F4C5C] tabular-nums">
+                      {selectedRisk.evidenceReliabilityAvg}
+                      <span className="text-xs font-normal text-slate-500"> / 100</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">Across 15 parameters</p>
+                  </div>
+                  <div className="p-4 rounded-lg border border-[#E2E6EA] bg-[#F8F9FA]">
+                    <p className="text-[11px] font-medium text-slate-500">Source Freshness</p>
+                    <p className="mt-1 font-mono text-sm font-semibold text-emerald-700 tabular-nums">
+                      {selectedRisk.freshnessCounts.Fresh} Fresh · {selectedRisk.freshnessCounts.Aging} Aging
+                    </p>
+                    <p className="font-mono text-[11px] text-amber-700 tabular-nums mt-0.5">
+                      {selectedRisk.freshnessCounts.Stale} Stale · {selectedRisk.freshnessCounts.Undated} Undated
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <h3 className="font-display text-sm font-semibold text-slate-900">
+                    6-Axis Vulnerability Breakdown
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {selectedRisk.axes.map((axis) => (
+                      <div key={axis.axis} className="p-3.5 rounded-lg border border-[#E2E6EA] space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-900">{axis.axis}</span>
+                          <span className="font-mono font-semibold tabular-nums text-slate-700">
+                            {axis.score} / 100
+                          </span>
+                        </div>
+                        <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${axis.score >= 65 ? 'bg-red-600' : axis.score >= 46 ? 'bg-amber-500' : 'bg-emerald-600'}`}
+                            style={{ width: `${axis.score}%` }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-slate-500">{axis.detail}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-lg border border-amber-200 bg-amber-50/60 space-y-1.5">
+                  <h3 className="text-xs font-semibold text-amber-900">Key Uncertainty Drivers</h3>
+                  <ul className="list-disc pl-4 space-y-1 text-xs text-amber-900/90">
+                    {selectedRisk.uncertaintyDrivers.map((d, idx) => (
+                      <li key={idx}>{d}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
+
+            {dossierTab === 'compare' && (
+              <div className="p-5 space-y-4">
+                <div className="space-y-2">
+                  <h3 className="font-display text-sm font-semibold text-slate-900">
+                    Country Comparison Engine (select up to 4 countries)
+                  </h3>
+                  <div className="flex flex-wrap gap-1.5">
+                    {countries.map((c) => {
+                      const active = compareIds.includes(c.id);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => toggleCompareId(c.id)}
+                          className={`px-2.5 py-1 rounded-md border text-xs font-medium transition-colors ${
+                            active
+                              ? 'border-[#0F4C5C] bg-[#0F4C5C] text-white'
+                              : 'border-[#E2E6EA] bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {c.isoCode} · {c.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto border border-[#E2E6EA] rounded-lg">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-[#F8F9FA] border-b border-[#E2E6EA]">
+                      <tr>
+                        <th className="py-2.5 px-3 font-semibold text-slate-700 min-w-[140px]">Metric</th>
+                        {countries
+                          .filter((c) => compareIds.includes(c.id))
+                          .map((c) => (
+                            <th key={c.id} className="py-2.5 px-3 font-semibold text-slate-900 min-w-[160px]">
+                              {c.name} ({c.isoCode})
+                            </th>
+                          ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E2E6EA]">
+                      {(() => {
+                        const chosen = countries.filter((c) => compareIds.includes(c.id));
+                        const risks = chosen.map((c) => computeCountryRiskProfile(c, timelineEvents, riskDependencies));
+                        return (
+                          <>
+                            <tr>
+                              <td className="py-2.5 px-3 font-medium text-slate-600">Composite Risk</td>
+                              {risks.map((r) => (
+                                <td key={r.countryId} className="py-2.5 px-3 font-mono tabular-nums font-semibold text-slate-900">
+                                  {r.compositeScore}/100 ({r.riskTier})
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="py-2.5 px-3 font-medium text-slate-600">Evidence Reliability</td>
+                              {risks.map((r) => (
+                                <td key={r.countryId} className="py-2.5 px-3 font-mono tabular-nums text-[#0F4C5C] font-semibold">
+                                  {r.evidenceReliabilityAvg}/100
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="py-2.5 px-3 font-medium text-slate-600">Uncertainty Score</td>
+                              {risks.map((r) => (
+                                <td key={r.countryId} className="py-2.5 px-3 font-mono tabular-nums text-slate-700">
+                                  {r.uncertaintyScore}%
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="py-2.5 px-3 font-medium text-slate-600">Analyst Confidence</td>
+                              {chosen.map((c) => (
+                                <td key={c.id} className="py-2.5 px-3 text-slate-800">{c.confidenceRating}</td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="py-2.5 px-3 font-medium text-slate-600">Indicators Logged</td>
+                              {chosen.map((c) => (
+                                <td key={c.id} className="py-2.5 px-3 font-mono tabular-nums text-slate-700">
+                                  {c.indicators.length}
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="py-2.5 px-3 font-medium text-slate-600 align-top">Energy Security</td>
+                              {chosen.map((c) => (
+                                <td key={c.id} className="py-2.5 px-3 text-slate-600 leading-relaxed">
+                                  {(c.parameters.energy.notes || 'Pending research.').slice(0, 140)}
+                                </td>
+                              ))}
+                            </tr>
+                            <tr>
+                              <td className="py-2.5 px-3 font-medium text-slate-600 align-top">Trade &amp; Maritime</td>
+                              {chosen.map((c) => (
+                                <td key={c.id} className="py-2.5 px-3 text-slate-600 leading-relaxed">
+                                  {(c.parameters.trade.notes || 'Pending research.').slice(0, 140)}
+                                </td>
+                              ))}
+                            </tr>
+                          </>
+                        );
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
 

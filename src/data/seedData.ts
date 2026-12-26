@@ -8,11 +8,11 @@ import type {
 export const AGENTS: AgentProfile[] = [
   {
     id: 'agent-elena',
-    name: 'Elena Vance',
+    name: 'The Demigod',
     role: 'Senior Intelligence Analyst',
     unit: 'Strategic & Maritime Desk',
-    avatarUrl: '/src/assets/images/avatar_lead_analyst_1798199244938.jpg',
-    initials: 'EV',
+    avatarUrl: '/src/assets/images/avatar_the_demigod_1798205032166.jpg',
+    initials: 'TD',
   },
   {
     id: 'agent-marcus',
@@ -592,7 +592,7 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       ],
       unansweredQuestion: 'Can open-source weekly port bulletins be standardized across both hubs in CSV format?',
       sourceUrl: 'https://ourworldindata.org/',
-      citationAuthor: 'Elena Vance',
+      citationAuthor: 'The Demigod',
       citationYear: '2026',
       tags: ['trade', 'comparison', 'maritime'],
       createdAt: '2026-12-20 12:00 UTC',

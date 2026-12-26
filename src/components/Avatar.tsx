@@ -4,6 +4,7 @@ import type { AgentProfile } from '../types/intel';
 interface AvatarProps {
   agent: AgentProfile;
   size?: 'sm' | 'md' | 'lg';
+  darkSurface?: boolean;
 }
 
 const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
@@ -12,7 +13,7 @@ const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
   lg: 'h-11 w-11 text-sm',
 };
 
-export function Avatar({ agent, size = 'md' }: AvatarProps) {
+export function Avatar({ agent, size = 'md', darkSurface = false }: AvatarProps) {
   const [failed, setFailed] = useState(false);
 
   if (failed) {
@@ -32,7 +33,11 @@ export function Avatar({ agent, size = 'md' }: AvatarProps) {
       alt={agent.name}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`${SIZE_CLASSES[size]} shrink-0 rounded-full object-cover object-top bg-slate-200 border border-slate-200`}
+      className={`${SIZE_CLASSES[size]} shrink-0 rounded-full object-cover object-top ${
+        darkSurface
+          ? 'bg-slate-800 border border-white/15'
+          : 'bg-slate-200 border border-slate-200'
+      }`}
     />
   );
 }

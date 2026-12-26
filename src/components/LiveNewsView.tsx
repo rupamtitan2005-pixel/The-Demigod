@@ -8,6 +8,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { IntelCase, NewsDispatch, NewsSourceLink } from '../types/intel';
+import { InlineTranslateButton } from './InlineTranslateButton';
 
 interface LiveNewsViewProps {
   cases: IntelCase[];
@@ -45,6 +46,7 @@ export function LiveNewsView({
     focus: string;
     summary: string;
     sources: NewsSourceLink[];
+    notice?: string;
     generatedAt: string;
   } | null>(null);
 
@@ -249,8 +251,20 @@ export function LiveNewsView({
           </div>
 
           <div className="p-5 grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-2 text-sm text-slate-700 whitespace-pre-wrap leading-relaxed">
-              {latestResult.summary}
+            <div className="lg:col-span-2 space-y-3">
+              {latestResult.notice && (
+                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                  {latestResult.notice}
+                </p>
+              )}
+              <div className="text-sm text-slate-700 whitespace-pre-wrap leading-relaxed">
+                {latestResult.summary}
+              </div>
+              <InlineTranslateButton
+                label="Translate Dispatch"
+                text={`${latestResult.query}\n\n${latestResult.summary}`}
+                onNotify={onNotify}
+              />
             </div>
             <div className="border-t lg:border-t-0 lg:border-l border-[#E2E6EA] pt-4 lg:pt-0 lg:pl-5 space-y-2.5">
               <h3 className="text-xs font-semibold text-slate-900">
@@ -325,6 +339,12 @@ export function LiveNewsView({
                   <p className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed line-clamp-4">
                     {d.summary}
                   </p>
+                  <InlineTranslateButton
+                    compact
+                    label="Translate"
+                    text={`${d.query}\n\n${d.summary}`}
+                    onNotify={onNotify}
+                  />
                   {d.sources.length > 0 && (
                     <div className="pt-1 flex flex-wrap gap-x-4 gap-y-1">
                       {d.sources.slice(0, 4).map((src) => (

@@ -5,21 +5,25 @@ import {
   Compass,
   FileBarChart2,
   FolderOpen,
+  GitFork,
   Globe2,
   LayoutDashboard,
-  MessageSquare,
+  Network,
   Newspaper,
   Radar,
   Scale,
+  TrendingUp,
   X,
 } from 'lucide-react';
-import type { NavSection } from '../types/intel';
+import type { LabTab, NavSection, OsintTab } from '../types/intel';
 import { getAgentById, CURRENT_AGENT_ID } from '../data/seedData';
 import { Avatar } from './Avatar';
 
 interface SidebarProps {
   activeSection: NavSection;
-  onSelect: (section: NavSection) => void;
+  activeOsintTab: OsintTab;
+  activeLabTab: LabTab;
+  onSelect: (section: NavSection, opts?: { osintTab?: OsintTab; labTab?: LabTab }) => void;
   activeCaseCount: number;
   countryCount: number;
   pinCount: number;
@@ -28,7 +32,11 @@ interface SidebarProps {
 }
 
 interface NavItem {
-  id: NavSection;
+  key: string;
+  section: NavSection;
+  osintTab?: OsintTab;
+  labTab?: LabTab;
+  code?: string;
   label: string;
   icon: typeof LayoutDashboard;
 }
@@ -40,36 +48,54 @@ interface NavGroup {
 
 const NAV_GROUPS: NavGroup[] = [
   {
-    heading: 'Command',
+    heading: 'Strategic Research Desk',
     items: [
-      { id: 'overview', label: 'Command Center', icon: LayoutDashboard },
-      { id: 'countries', label: 'Country Profiles', icon: Globe2 },
-      { id: 'library', label: 'Research Library', icon: Archive },
-    ],
-  },
-  {
-    heading: 'Atlas & Analysis',
-    items: [
-      { id: 'maps', label: 'Satellite & Atlas', icon: Compass },
-      { id: 'analysis', label: 'Analysis Lab', icon: Scale },
-      { id: 'timeline', label: 'Timeline Engine', icon: CalendarClock },
-      { id: 'reports', label: 'Report Studio', icon: FileBarChart2 },
+      { key: '01', code: '01', section: 'overview', label: 'Command Dashboard', icon: LayoutDashboard },
+      { key: '02', code: '02', section: 'osint', osintTab: 'admiralty', label: 'OSINT Centre', icon: Radar },
+      { key: '03', code: '03', section: 'maps', label: 'GEOINT Laboratory', icon: Compass },
+      { key: '04', code: '04', section: 'countries', label: 'Country Intelligence', icon: Globe2 },
+      { key: '05', code: '05', section: 'analysis', labTab: 'compare', label: 'Analysis Centre', icon: Scale },
+      { key: '06', code: '06', section: 'analysis', labTab: 'risk', label: 'Network Analysis', icon: Network },
+      { key: '07', code: '07', section: 'analysis', labTab: 'scenarios', label: 'Forecasting', icon: TrendingUp },
+      { key: '08', code: '08', section: 'osint', osintTab: 'graph', label: 'Knowledge Graph', icon: GitFork },
+      { key: '09', code: '09', section: 'library', label: 'Research Archive', icon: Archive },
+      { key: '10', code: '10', section: 'reports', label: 'Report Studio', icon: FileBarChart2 },
     ],
   },
   {
     heading: 'Operations',
     items: [
-      { id: 'news', label: 'Live News', icon: Newspaper },
-      { id: 'osint', label: 'OSINT & HUMINT', icon: Radar },
-      { id: 'cases', label: 'Cases', icon: FolderOpen },
-      { id: 'comms', label: 'Agency Comms', icon: MessageSquare },
-      { id: 'guide', label: 'Agent Guide', icon: BookOpen },
+      { key: 'news', section: 'news', label: 'Live News', icon: Newspaper },
+      { key: 'timeline', section: 'timeline', label: 'Timeline Engine', icon: CalendarClock },
+      { key: 'cases', section: 'cases', label: 'Cases', icon: FolderOpen },
+      { key: 'guide', section: 'guide', label: 'Agent Guide', icon: BookOpen },
     ],
   },
 ];
 
+function isItemActive(
+  item: NavItem,
+  activeSection: NavSection,
+  activeOsintTab: OsintTab,
+  activeLabTab: LabTab
+): boolean {
+  if (activeSection !== item.section) return false;
+  if (item.section === 'osint') {
+    if (item.osintTab === 'graph') return activeOsintTab === 'graph';
+    return activeOsintTab !== 'graph';
+  }
+  if (item.section === 'analysis') {
+    if (item.labTab === 'risk') return activeLabTab === 'risk';
+    if (item.labTab === 'scenarios') return activeLabTab === 'scenarios';
+    return activeLabTab !== 'risk' && activeLabTab !== 'scenarios';
+  }
+  return true;
+}
+
 export function Sidebar({
   activeSection,
+  activeOsintTab,
+  activeLabTab,
   onSelect,
   activeCaseCount,
   countryCount,
@@ -80,69 +106,86 @@ export function Sidebar({
   const currentAgent = getAgentById(CURRENT_AGENT_ID);
 
   const navContent = (
-    <div className="flex h-full flex-col bg-white border-r border-[#E2E6EA]">
-      <div className="flex items-center justify-between px-5 h-16 border-b border-[#E2E6EA] shrink-0">
+    <div className="flex h-full flex-col bg-[#0B1220] text-slate-200 border-r border-[#1E293B]">
+      <div className="flex items-center justify-between px-4 h-16 border-b border-[#1E293B] shrink-0">
         <button
           type="button"
           onClick={() => {
             onSelect('overview');
             onCloseMobile();
           }}
-          className="font-display text-lg font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C] rounded"
+          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 rounded-md pr-1"
         >
-          Meridian Desk
+          <img
+            src="/icon.svg"
+            alt="Meridian Desk mark"
+            className="h-7 w-7 rounded-md shrink-0 border border-white/10"
+          />
+          <span className="font-display text-[15px] font-bold tracking-tight text-white">
+            Meridian Desk
+          </span>
         </button>
         <button
           type="button"
           onClick={onCloseMobile}
           aria-label="Close navigation menu"
-          className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
+          className="lg:hidden p-1.5 text-slate-400 hover:text-white rounded-md"
         >
           <X className="h-5 w-5" />
         </button>
       </div>
 
-      <nav aria-label="Workspace navigation" className="flex-1 overflow-y-auto desk-scroll px-3 py-4 space-y-5">
+      <nav
+        aria-label="Workspace navigation"
+        className="flex-1 overflow-y-auto rail-scroll px-3 py-4 space-y-5"
+      >
         {NAV_GROUPS.map((group) => (
-          <div key={group.heading} className="space-y-1">
-            <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          <div key={group.heading} className="space-y-0.5">
+            <p className="px-3 pb-1.5 text-[11px] font-medium tracking-wide text-slate-500">
               {group.heading}
             </p>
             {group.items.map((item) => {
               const Icon = item.icon;
-              const active = activeSection === item.id;
+              const active = isItemActive(item, activeSection, activeOsintTab, activeLabTab);
               const count =
-                item.id === 'cases'
+                item.section === 'cases'
                   ? activeCaseCount
-                  : item.id === 'maps'
+                  : item.section === 'maps'
                   ? pinCount
-                  : item.id === 'countries'
+                  : item.section === 'countries'
                   ? countryCount
                   : null;
 
               return (
                 <button
-                  key={item.id}
+                  key={item.key}
                   type="button"
                   onClick={() => {
-                    onSelect(item.id);
+                    onSelect(item.section, {
+                      osintTab: item.osintTab,
+                      labTab: item.labTab,
+                    });
                     onCloseMobile();
                   }}
                   aria-current={active ? 'page' : undefined}
-                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C] ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                     active
-                      ? 'bg-[#0F4C5C]/10 text-[#0F4C5C]'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      ? 'bg-[#173042] text-white'
+                      : 'text-slate-300/85 hover:bg-white/[0.06] hover:text-white'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="h-4 w-4 shrink-0" />
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        active ? 'text-teal-300' : 'text-slate-400'
+                      }`}
+                    />
                     <span className="truncate">{item.label}</span>
                   </span>
                   {count !== null && (
                     <span
-                      className={`text-xs font-mono tabular-nums ${
-                        active ? 'text-[#0F4C5C]' : 'text-slate-400'
+                      className={`text-[11px] font-mono tabular-nums ${
+                        active ? 'text-teal-200' : 'text-slate-500'
                       }`}
                     >
                       {count}
@@ -155,12 +198,12 @@ export function Sidebar({
         ))}
       </nav>
 
-      <div className="p-4 border-t border-[#E2E6EA] shrink-0">
+      <div className="p-4 border-t border-[#1E293B] bg-[#0D1526] shrink-0">
         <div className="flex items-center gap-3">
-          <Avatar agent={currentAgent} size="md" />
+          <Avatar agent={currentAgent} size="md" darkSurface />
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-slate-900 truncate">{currentAgent.name}</p>
-            <p className="text-xs text-slate-500 truncate">{currentAgent.unit}</p>
+            <p className="text-xs font-semibold text-white truncate">{currentAgent.name}</p>
+            <p className="text-[11px] text-slate-400 truncate">{currentAgent.unit}</p>
           </div>
         </div>
       </div>
@@ -174,11 +217,11 @@ export function Sidebar({
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-slate-900/40"
+            className="fixed inset-0 bg-[#0B1220]/65"
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <div className="relative z-10 w-64 max-w-[80vw] h-full shadow-xl">{navContent}</div>
+          <div className="relative z-10 w-64 max-w-[82vw] h-full shadow-2xl">{navContent}</div>
         </div>
       )}
     </>
