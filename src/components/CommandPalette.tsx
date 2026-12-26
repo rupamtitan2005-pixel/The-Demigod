@@ -9,6 +9,7 @@ import {
   Crown,
   FileBarChart2,
   FolderOpen,
+  GitBranch,
   GitFork,
   Globe2,
   Languages,
@@ -61,8 +62,10 @@ const MODULE_ITEMS: Array<{
   { key: '03', id: 'maps', title: 'GEOINT Laboratory', subtitle: 'Satellite maps, 3D tilt, KML & Google Earth', icon: Compass },
   { key: '04', id: 'countries', title: 'Country Intelligence', subtitle: '15-parameter dossiers and live World Bank data', icon: Globe2 },
   { key: '05', id: 'analysis', labTab: 'compare', title: 'Analysis Centre', subtitle: 'Evidence comparisons, SWOT/PESTLE, weighted index', icon: Scale },
+  { key: '05b', id: 'analysis', labTab: 'ach', title: 'ACH & Bayesian Matrix', subtitle: 'Competing hypotheses matrix, inconsistency score, Bayesian updating', icon: Scale },
+  { key: '05c', id: 'analysis', labTab: 'conclusions', title: 'Evidence-to-Conclusion', subtitle: 'Supporting/contradictory trails, corroboration, Red-Team review', icon: GitBranch },
   { key: '06', id: 'analysis', labTab: 'risk', title: 'Network Analysis', subtitle: 'Relationships, risk matrix, and dependencies', icon: Network },
-  { key: '07', id: 'analysis', labTab: 'scenarios', title: 'Forecasting', subtitle: 'Scenarios, explicit assumptions, watch indicators', icon: TrendingUp },
+  { key: '07', id: 'analysis', labTab: 'scenarios', title: 'Forecasting', subtitle: 'Scenarios, backtesting Brier score, watch indicators', icon: TrendingUp },
   { key: '08', id: 'osint', osintTab: 'graph', title: 'Knowledge Graph', subtitle: 'Connected entity and relationship link graph', icon: GitFork },
   { key: '09', id: 'library', title: 'Research Archive', subtitle: 'Notes, documents, evidence grades, and audit trail', icon: Archive },
   { key: '10', id: 'reports', title: 'Report Studio', subtitle: 'PDF, HTML, Word, Markdown, CSV, GeoJSON, BibTeX & review', icon: FileBarChart2 },
@@ -198,6 +201,34 @@ export function CommandPalette({
         icon: CalendarClock,
         action: () => {
           onNavigate('timeline');
+          onClose();
+        },
+      });
+    }
+
+    for (const m of state.achMatrices ?? []) {
+      items.push({
+        id: `ach-${m.id}`,
+        group: 'Research Archive',
+        title: `ACH: ${m.title}`,
+        subtitle: `${m.hypotheses.length} hypotheses · ${m.evidenceRows.length} evidence rows`,
+        icon: Scale,
+        action: () => {
+          onNavigate('analysis', { labTab: 'ach' });
+          onClose();
+        },
+      });
+    }
+
+    for (const conc of state.conclusions ?? []) {
+      items.push({
+        id: `conc-${conc.id}`,
+        group: 'Research Archive',
+        title: conc.title,
+        subtitle: `${conc.confidence} confidence (${conc.probabilityPct}%) · ${conc.redTeamReviews.length} Red-Team review(s)`,
+        icon: GitBranch,
+        action: () => {
+          onNavigate('analysis', { labTab: 'conclusions' });
           onClose();
         },
       });

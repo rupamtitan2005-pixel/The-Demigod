@@ -338,7 +338,7 @@ service cloud.firestore {
     // Shared Users & Owner Club directory (zero PII; owner controls designations & tiers)
     match /clubMembers/{memberId} {
       allow get: if isValidId(memberId) && isVerified();
-      allow list: if isVerified() && existing().uid is string;
+      allow list: if isVerified();
       allow create: if isValidId(memberId)
         && isVerified()
         && isOwner(memberId)
@@ -376,7 +376,7 @@ service cloud.firestore {
     // Append-only shared Club activity ledger (zero PII)
     match /clubActivities/{activityId} {
       allow get: if isValidId(activityId) && isVerified();
-      allow list: if isVerified() && existing().actorUid is string;
+      allow list: if isVerified();
       allow create: if isValidId(activityId)
         && isVerified()
         && isValidClubActivity(incoming())

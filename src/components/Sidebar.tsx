@@ -7,6 +7,7 @@ import {
   Crown,
   FileBarChart2,
   FolderOpen,
+  GitBranch,
   GitFork,
   Globe2,
   Languages,
@@ -66,6 +67,8 @@ const NAV_GROUPS: NavGroup[] = [
       { key: '03', code: '03', section: 'maps', label: 'GEOINT Laboratory', icon: Compass },
       { key: '04', code: '04', section: 'countries', label: 'Country Intelligence', icon: Globe2 },
       { key: '05', code: '05', section: 'analysis', labTab: 'compare', label: 'Analysis Centre', icon: Scale },
+      { key: '05b', section: 'analysis', labTab: 'ach', label: 'ACH & Bayesian', icon: Scale },
+      { key: '05c', section: 'analysis', labTab: 'conclusions', label: 'Evidence Conclusions', icon: GitBranch },
       { key: '06', code: '06', section: 'analysis', labTab: 'risk', label: 'Network Analysis', icon: Network },
       { key: '07', code: '07', section: 'analysis', labTab: 'scenarios', label: 'Forecasting', icon: TrendingUp },
       { key: '08', code: '08', section: 'osint', osintTab: 'graph', label: 'Knowledge Graph', icon: GitFork },
@@ -108,9 +111,16 @@ function isItemActive(
     return activeOsintTab !== 'graph';
   }
   if (item.section === 'analysis') {
+    if (item.labTab === 'ach') return activeLabTab === 'ach';
+    if (item.labTab === 'conclusions') return activeLabTab === 'conclusions';
     if (item.labTab === 'risk') return activeLabTab === 'risk';
     if (item.labTab === 'scenarios') return activeLabTab === 'scenarios';
-    return activeLabTab !== 'risk' && activeLabTab !== 'scenarios';
+    return (
+      activeLabTab !== 'risk' &&
+      activeLabTab !== 'scenarios' &&
+      activeLabTab !== 'ach' &&
+      activeLabTab !== 'conclusions'
+    );
   }
   return true;
 }

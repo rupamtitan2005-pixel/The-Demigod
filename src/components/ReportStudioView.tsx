@@ -224,8 +224,27 @@ export function ReportStudioView({
       title = 'Strategic Intelligence Estimate (6–24 Months)';
       sections.push({
         heading: 'Estimate Scope & Method',
-        body: 'Synthesizes structured country dossiers, scenario projections, open early warning signals, and documented uncertainty ratings across the workspace.',
+        body: 'Synthesizes structured country dossiers, ACH Bayesian hypothesis weighting, calibrated evidence-to-conclusion trails, scenario projections, open early warning signals, and forecast backtesting metrics.',
       });
+      if ((state.achMatrices ?? []).length > 0) {
+        sections.push({
+          heading: 'Competing Hypotheses (ACH) Matrix Summary',
+          body: (state.achMatrices ?? [])
+            .map((m) => `• ${m.title}: ${m.question} (${m.hypotheses.length} hypotheses, ${m.evidenceRows.length} evidence rows)`)
+            .join('\n'),
+        });
+      }
+      if ((state.conclusions ?? []).length > 0) {
+        sections.push({
+          heading: 'Evidence-to-Conclusion Judgments & Calibration',
+          body: (state.conclusions ?? [])
+            .map(
+              (c) =>
+                `• ${c.title} [${c.confidence} confidence · ${c.probabilityPct}%] — Supporting: ${c.supportingEvidence.length} | Contradictory: ${c.contradictoryEvidence.length} | Red-Team Challenges: ${c.redTeamReviews.length}\n  ${c.conclusion}`
+            )
+            .join('\n'),
+        });
+      }
       for (const sc of state.scenarios) {
         const cname = state.countries.find((c) => c.id === sc.countryId)?.name ?? 'Global';
         sections.push({

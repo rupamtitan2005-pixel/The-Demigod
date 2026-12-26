@@ -3,6 +3,7 @@ import { APIProvider } from '@vis.gl/react-google-maps';
 import type { User } from 'firebase/auth';
 import { Mail, ShieldCheck, X } from 'lucide-react';
 import type {
+  AchMatrix,
   CaseNote,
   CasePriority,
   CaseStatus,
@@ -13,6 +14,9 @@ import type {
   DirectorateRunRecord,
   EntityLink,
   EvidenceClass,
+  EvidenceConclusion,
+  ForecastBacktestOutcome,
+  ForecastBacktestRecord,
   HistoricalObservation,
   HumintSource,
   IndicatorAlert,
@@ -1001,6 +1005,120 @@ export default function App() {
     notify('Removed scoring criterion.');
   };
 
+  const execSaveAchMatrix = (matrix: AchMatrix) => {
+    setState((prev) => {
+      const current = prev.achMatrices ?? [];
+      const exists = current.some((m) => m.id === matrix.id);
+      const updated = exists
+        ? current.map((m) => (m.id === matrix.id ? matrix : m))
+        : [matrix, ...current];
+      return {
+        ...prev,
+        achMatrices: updated,
+        auditLog: prependAudit(
+          prev,
+          exists ? 'Updated ACH Matrix' : 'Created ACH Matrix',
+          matrix.title,
+          `${matrix.hypotheses.length} hypotheses · ${matrix.evidenceRows.length} evidence rows`
+        ),
+      };
+    });
+    recordClubActivity(
+      'ACH Matrix Update',
+      matrix.title,
+      `${matrix.hypotheses.length} competing hypotheses evaluated`,
+      'Analysis Centre'
+    );
+  };
+
+  const execDeleteAchMatrix = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      achMatrices: (prev.achMatrices ?? []).filter((m) => m.id !== id),
+    }));
+    notify('Removed ACH matrix.');
+  };
+
+  const execSaveConclusion = (conclusion: EvidenceConclusion) => {
+    setState((prev) => {
+      const current = prev.conclusions ?? [];
+      const exists = current.some((c) => c.id === conclusion.id);
+      const updated = exists
+        ? current.map((c) => (c.id === conclusion.id ? conclusion : c))
+        : [conclusion, ...current];
+      return {
+        ...prev,
+        conclusions: updated,
+        auditLog: prependAudit(
+          prev,
+          exists ? 'Updated Analytical Conclusion' : 'Added Analytical Conclusion',
+          conclusion.title,
+          `${conclusion.confidence} (${conclusion.probabilityPct}%) · ${conclusion.supportingEvidence.length} supporting / ${conclusion.contradictoryEvidence.length} contradictory`
+        ),
+      };
+    });
+    recordClubActivity(
+      'Evidence-to-Conclusion Update',
+      conclusion.title,
+      `${conclusion.confidence} confidence (${conclusion.probabilityPct}%)`,
+      'Analysis Centre'
+    );
+  };
+
+  const execDeleteConclusion = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      conclusions: (prev.conclusions ?? []).filter((c) => c.id !== id),
+    }));
+    notify('Removed analytical conclusion.');
+  };
+
+  const execAddBacktest = (record: Omit<ForecastBacktestRecord, 'id'>) => {
+    setState((prev) => ({
+      ...prev,
+      forecastBacktests: [
+        { ...record, id: makeId('bt') },
+        ...(prev.forecastBacktests ?? []),
+      ],
+      auditLog: prependAudit(
+        prev,
+        'Logged Forecast Backtest',
+        record.question,
+        `${record.predictedPct}% (${record.horizon})`
+      ),
+    }));
+    notify('Logged forecast for Brier backtesting.');
+  };
+
+  const execResolveBacktest = (
+    id: string,
+    outcome: ForecastBacktestOutcome,
+    actualNotes?: string
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      forecastBacktests: (prev.forecastBacktests ?? []).map((r) =>
+        r.id === id
+          ? {
+              ...r,
+              outcome,
+              resolvedDate: new Date().toISOString().slice(0, 10),
+              actualNotes: actualNotes?.trim() || r.actualNotes,
+            }
+          : r
+      ),
+    }));
+    notify(`Resolved forecast outcome as "${outcome}".`);
+  };
+
+  const execDeleteBacktest = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      forecastBacktests: (prev.forecastBacktests ?? []).filter((r) => r.id !== id),
+    }));
+    notify('Removed forecast backtest entry.');
+  };
+
   const execAddPin = (pin: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>) => {
     setState((prev) => ({
       ...prev,
@@ -1797,6 +1915,114 @@ export default function App() {
     );
   };
 
+  const handleSaveAchMatrix = (matrix: AchMatrix) => {
+    const exists = (state.achMatrices ?? []).some((m) => m.id === matrix.id);
+    runOrRequest(
+      {
+        actionType: exists ? 'edit' : 'add',
+        entityType: 'ACH Matrix',
+        targetLabel: matrix.title,
+        summary: `${exists ? 'Update' : 'Create'} ACH matrix "${matrix.title}".`,
+        operation: 'saveAchMatrix',
+        payload: { matrix },
+      },
+      () => execSaveAchMatrix(matrix)
+    );
+  };
+
+  const handleDeleteAchMatrix = (id: string) => {
+    const target = (state.achMatrices ?? []).find((m) => m.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'ACH Matrix',
+        targetLabel: target?.title || id,
+        summary: `Delete ACH matrix "${target?.title || id}".`,
+        operation: 'deleteAchMatrix',
+        payload: { id },
+      },
+      () => execDeleteAchMatrix(id)
+    );
+  };
+
+  const handleSaveConclusion = (conclusion: EvidenceConclusion) => {
+    const exists = (state.conclusions ?? []).some((c) => c.id === conclusion.id);
+    runOrRequest(
+      {
+        actionType: exists ? 'edit' : 'add',
+        entityType: 'Evidence Conclusion',
+        targetLabel: conclusion.title,
+        summary: `${exists ? 'Update' : 'Create'} conclusion "${conclusion.title}" (${conclusion.confidence} · ${conclusion.probabilityPct}%).`,
+        operation: 'saveConclusion',
+        payload: { conclusion },
+      },
+      () => execSaveConclusion(conclusion)
+    );
+  };
+
+  const handleDeleteConclusion = (id: string) => {
+    const target = (state.conclusions ?? []).find((c) => c.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Evidence Conclusion',
+        targetLabel: target?.title || id,
+        summary: `Delete analytical conclusion "${target?.title || id}".`,
+        operation: 'deleteConclusion',
+        payload: { id },
+      },
+      () => execDeleteConclusion(id)
+    );
+  };
+
+  const handleAddBacktest = (record: Omit<ForecastBacktestRecord, 'id'>) => {
+    runOrRequest(
+      {
+        actionType: 'add',
+        entityType: 'Forecast Backtest',
+        targetLabel: record.question,
+        summary: `Log forecast "${record.question}" at ${record.predictedPct}%.`,
+        operation: 'addBacktest',
+        payload: { record },
+      },
+      () => execAddBacktest(record)
+    );
+  };
+
+  const handleResolveBacktest = (
+    id: string,
+    outcome: ForecastBacktestOutcome,
+    actualNotes?: string
+  ) => {
+    const target = (state.forecastBacktests ?? []).find((r) => r.id === id);
+    runOrRequest(
+      {
+        actionType: 'edit',
+        entityType: 'Forecast Backtest',
+        targetLabel: target?.question || id,
+        summary: `Resolve forecast "${target?.question || id}" as ${outcome}.`,
+        operation: 'resolveBacktest',
+        payload: { id, outcome, actualNotes },
+      },
+      () => execResolveBacktest(id, outcome, actualNotes)
+    );
+  };
+
+  const handleDeleteBacktest = (id: string) => {
+    const target = (state.forecastBacktests ?? []).find((r) => r.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Forecast Backtest',
+        targetLabel: target?.question || id,
+        summary: `Delete forecast backtest "${target?.question || id}".`,
+        operation: 'deleteBacktest',
+        payload: { id },
+      },
+      () => execDeleteBacktest(id)
+    );
+  };
+
   const handleAddPin = (pin: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>) => {
     runOrRequest(
       {
@@ -2313,6 +2539,37 @@ export default function App() {
       case 'deleteClubMember':
         execDeleteClubMember(String(p.memberId ?? ''), Boolean(p.isLiveCloud));
         break;
+      case 'saveAchMatrix':
+        if (p.matrix && typeof p.matrix === 'object') {
+          execSaveAchMatrix(p.matrix as AchMatrix);
+        }
+        break;
+      case 'deleteAchMatrix':
+        execDeleteAchMatrix(String(p.id ?? ''));
+        break;
+      case 'saveConclusion':
+        if (p.conclusion && typeof p.conclusion === 'object') {
+          execSaveConclusion(p.conclusion as EvidenceConclusion);
+        }
+        break;
+      case 'deleteConclusion':
+        execDeleteConclusion(String(p.id ?? ''));
+        break;
+      case 'addBacktest':
+        if (p.record && typeof p.record === 'object') {
+          execAddBacktest(p.record as Omit<ForecastBacktestRecord, 'id'>);
+        }
+        break;
+      case 'resolveBacktest':
+        execResolveBacktest(
+          String(p.id ?? ''),
+          (p.outcome as ForecastBacktestOutcome) ?? 'Occurred',
+          typeof p.actualNotes === 'string' ? p.actualNotes : undefined
+        );
+        break;
+      case 'deleteBacktest':
+        execDeleteBacktest(String(p.id ?? ''));
+        break;
       case 'resetWorkspace':
         setState(resetWorkspaceState());
         break;
@@ -2649,12 +2906,19 @@ export default function App() {
                 activeTab={labTab}
                 onTabChange={setLabTab}
                 countries={state.countries}
+                researchItems={state.researchItems}
+                humintSources={state.humintSources}
+                alerts={state.alerts}
+                pins={state.pins}
                 swotByCountry={state.swotByCountry}
                 pestleByCountry={state.pestleByCountry}
                 riskDependencies={state.riskDependencies}
                 scenarios={state.scenarios}
                 frameworkCriteria={state.frameworkCriteria}
                 frameworkScores={state.frameworkScores}
+                achMatrices={state.achMatrices ?? []}
+                conclusions={state.conclusions ?? []}
+                forecastBacktests={state.forecastBacktests ?? []}
                 onUpdateSwot={handleUpdateSwot}
                 onUpdatePestle={handleUpdatePestle}
                 onAddRisk={handleAddRisk}
@@ -2665,6 +2929,14 @@ export default function App() {
                 onUpdateFrameworkScore={handleUpdateFrameworkScore}
                 onAddCriterion={handleAddCriterion}
                 onDeleteCriterion={handleDeleteCriterion}
+                onSaveAchMatrix={handleSaveAchMatrix}
+                onDeleteAchMatrix={handleDeleteAchMatrix}
+                onSaveConclusion={handleSaveConclusion}
+                onDeleteConclusion={handleDeleteConclusion}
+                onAddBacktest={handleAddBacktest}
+                onResolveBacktest={handleResolveBacktest}
+                onDeleteBacktest={handleDeleteBacktest}
+                currentReviewerLabel={isOwner ? OWNER_DISPLAY_NAME : (user?.displayName || user?.email || 'Analyst')}
                 onNotify={notify}
               />
             )}

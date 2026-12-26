@@ -750,4 +750,65 @@ test('club engine enriches Owner and user designations, computes activities, fil
   assert.ok(sortedByActivity[0].metrics.totalActivityScore >= sortedByActivity[sortedByActivity.length - 1].metrics.totalActivityScore);
 });
 
+test('Stage 2 engine computes ACH inconsistency scores, Bayesian posteriors, conclusion calibration, and Brier backtests', async () => {
+  const {
+    computeAchEvaluation,
+    computeBacktestMetrics,
+    cycleAchScore,
+    evaluateConclusionRigor,
+  } = await import('./stage2Engine');
 
+  assert.equal(cycleAchScore('CC'), 'C');
+  assert.equal(cycleAchScore('II'), 'N/A');
+  assert.equal(cycleAchScore('N/A'), 'CC');
+
+  const sampleMatrix = INITIAL_WORKSPACE_STATE.achMatrices![0];
+  const achEval = computeAchEvaluation(sampleMatrix);
+  assert.equal(achEval.hypotheses.length, 3);
+  const posteriorSum = achEval.hypotheses.reduce((s, h) => s + h.posteriorPct, 0);
+  assert.ok(Math.abs(posteriorSum - 100) <= 0.3, `Expected ~100% posterior sum, got ${posteriorSum}`);
+
+  // H1 has zero inconsistencies and strongest CC alignment, so it must lead Bayesian posterior & least inconsistency
+  assert.equal(achEval.leastInconsistentHypothesisId, 'h-1');
+  assert.equal(achEval.leadingHypothesisId, 'h-1');
+  const h1 = achEval.hypotheses.find((h) => h.hypothesisId === 'h-1')!;
+  const h3 = achEval.hypotheses.find((h) => h.hypothesisId === 'h-3')!;
+  assert.equal(h1.inconsistencyScore, 0);
+  assert.ok(h3.inconsistencyScore >= 6);
+  assert.ok(h1.posteriorPct > h3.posteriorPct);
+
+  // Row ev-3 is C for all hypotheses => Non-Diagnostic
+  assert.equal(achEval.rowDiagnosticity['ev-3'].label, 'Non-Diagnostic');
+  assert.equal(achEval.rowDiagnosticity['ev-1'].label, 'High');
+
+  // Conclusion overconfidence & corroboration checks
+  const now = Date.parse('2026-12-26T00:00:00Z');
+  const rigorOk = evaluateConclusionRigor(
+    INITIAL_WORKSPACE_STATE.conclusions![1],
+    INITIAL_WORKSPACE_STATE.researchItems,
+    now
+  );
+  assert.equal(rigorOk.corroborationStatus, 'Corroborated');
+  assert.equal(rigorOk.calibrationStatus, 'Well-Calibrated');
+
+  const overconfidentConclusion = {
+    ...INITIAL_WORKSPACE_STATE.conclusions![0],
+    confidence: 'High' as const,
+    probabilityPct: 88,
+    supportingEvidence: [INITIAL_WORKSPACE_STATE.conclusions![0].supportingEvidence[1]],
+  };
+  const rigorWarn = evaluateConclusionRigor(
+    overconfidentConclusion,
+    INITIAL_WORKSPACE_STATE.researchItems,
+    now
+  );
+  assert.equal(rigorWarn.corroborationStatus, 'Single-Source Warning');
+  assert.equal(rigorWarn.calibrationStatus, 'Overconfident Warning');
+
+  // Backtesting Brier score calculation
+  const btSummary = computeBacktestMetrics(INITIAL_WORKSPACE_STATE.forecastBacktests!);
+  assert.equal(btSummary.resolvedCount, 3);
+  assert.equal(btSummary.pendingCount, 1);
+  assert.equal(btSummary.hitRatePct, 100);
+  assert.ok(btSummary.brierScore !== null && btSummary.brierScore > 0.05 && btSummary.brierScore < 0.12);
+});

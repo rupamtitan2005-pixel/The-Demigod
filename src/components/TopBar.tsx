@@ -38,6 +38,8 @@ const SECTION_TITLES: Record<NavSection, string> = {
 
 function resolveTopTitle(section: NavSection, osintTab: OsintTab, labTab: LabTab): string {
   if (section === 'osint' && osintTab === 'graph') return 'Knowledge Graph';
+  if (section === 'analysis' && labTab === 'ach') return 'ACH & Bayesian Matrix';
+  if (section === 'analysis' && labTab === 'conclusions') return 'Evidence Conclusions';
   if (section === 'analysis' && labTab === 'risk') return 'Network Analysis';
   if (section === 'analysis' && labTab === 'scenarios') return 'Forecasting';
   return SECTION_TITLES[section];

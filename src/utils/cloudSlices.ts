@@ -79,6 +79,9 @@ export function partitionWorkspaceSlices(
       frameworkCriteria: state.frameworkCriteria,
       frameworkScores: state.frameworkScores,
       directorateRuns: (state.directorateRuns ?? []).slice(0, 24),
+      achMatrices: (state.achMatrices ?? []).slice(0, 20),
+      conclusions: (state.conclusions ?? []).slice(0, 24),
+      forecastBacktests: (state.forecastBacktests ?? []).slice(0, 40),
     }),
     intel: stripUndefinedDeep({
       humintSources: state.humintSources,
@@ -162,6 +165,15 @@ export function mergeSlicesIntoWorkspace(
     }
     if (Array.isArray(a.directorateRuns)) {
       next.directorateRuns = a.directorateRuns as WorkspaceState['directorateRuns'];
+    }
+    if (Array.isArray(a.achMatrices)) {
+      next.achMatrices = a.achMatrices as WorkspaceState['achMatrices'];
+    }
+    if (Array.isArray(a.conclusions)) {
+      next.conclusions = a.conclusions as WorkspaceState['conclusions'];
+    }
+    if (Array.isArray(a.forecastBacktests)) {
+      next.forecastBacktests = a.forecastBacktests as WorkspaceState['forecastBacktests'];
     }
   }
 

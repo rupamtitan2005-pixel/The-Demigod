@@ -10,11 +10,19 @@ import {
 } from 'lucide-react';
 import {
   COUNTRY_PARAMETERS,
+  type AchMatrix,
   type CountryProfile,
+  type EvidenceConclusion,
+  type ForecastBacktestOutcome,
+  type ForecastBacktestRecord,
   type FrameworkCriterion,
   type FrameworkScoreRow,
+  type HumintSource,
+  type IndicatorAlert,
   type LabTab,
+  type MapPin,
   type PestleBoard,
+  type ResearchItem,
   type RiskDependencyItem,
   type ScenarioModel,
   type SwotBoard,
@@ -31,17 +39,27 @@ import {
   type RiskDraftItem,
   type SimulationResponse,
 } from '../utils/ai';
+import { AchMatrixPanel } from './AchMatrixPanel';
+import { EvidenceConclusionPanel } from './EvidenceConclusionPanel';
+import { ForecastBacktestPanel } from './ForecastBacktestPanel';
 
 interface AnalysisLabViewProps {
   activeTab: LabTab;
   onTabChange: (tab: LabTab) => void;
   countries: CountryProfile[];
+  researchItems: ResearchItem[];
+  humintSources: HumintSource[];
+  alerts: IndicatorAlert[];
+  pins: MapPin[];
   swotByCountry: Record<string, SwotBoard>;
   pestleByCountry: Record<string, PestleBoard>;
   riskDependencies: RiskDependencyItem[];
   scenarios: ScenarioModel[];
   frameworkCriteria: FrameworkCriterion[];
   frameworkScores: FrameworkScoreRow[];
+  achMatrices: AchMatrix[];
+  conclusions: EvidenceConclusion[];
+  forecastBacktests: ForecastBacktestRecord[];
   onUpdateSwot: (countryId: string, board: SwotBoard) => void;
   onUpdatePestle: (countryId: string, board: PestleBoard) => void;
   onAddRisk: (item: Omit<RiskDependencyItem, 'id'>) => void;
@@ -52,6 +70,14 @@ interface AnalysisLabViewProps {
   onUpdateFrameworkScore: (countryId: string, criterionId: string, score: number) => void;
   onAddCriterion: (label: string, weight: number) => void;
   onDeleteCriterion: (id: string) => void;
+  onSaveAchMatrix: (matrix: AchMatrix) => void;
+  onDeleteAchMatrix: (id: string) => void;
+  onSaveConclusion: (conclusion: EvidenceConclusion) => void;
+  onDeleteConclusion: (id: string) => void;
+  onAddBacktest: (record: Omit<ForecastBacktestRecord, 'id'>) => void;
+  onResolveBacktest: (id: string, outcome: ForecastBacktestOutcome, actualNotes?: string) => void;
+  onDeleteBacktest: (id: string) => void;
+  currentReviewerLabel?: string;
   onNotify: (msg: string) => void;
 }
 
@@ -69,12 +95,19 @@ export function AnalysisLabView({
   activeTab: tab,
   onTabChange: setTab,
   countries,
+  researchItems,
+  humintSources,
+  alerts,
+  pins,
   swotByCountry,
   pestleByCountry,
   riskDependencies,
   scenarios,
   frameworkCriteria,
   frameworkScores,
+  achMatrices,
+  conclusions,
+  forecastBacktests,
   onUpdateSwot,
   onUpdatePestle,
   onAddRisk,
@@ -85,6 +118,14 @@ export function AnalysisLabView({
   onUpdateFrameworkScore,
   onAddCriterion,
   onDeleteCriterion,
+  onSaveAchMatrix,
+  onDeleteAchMatrix,
+  onSaveConclusion,
+  onDeleteConclusion,
+  onAddBacktest,
+  onResolveBacktest,
+  onDeleteBacktest,
+  currentReviewerLabel,
   onNotify,
 }: AnalysisLabViewProps) {
   const [compareIds, setCompareIds] = useState<string[]>(() =>
@@ -397,9 +438,11 @@ export function AnalysisLabView({
         {(
           [
             { id: 'compare', label: 'Country Compare' },
+            { id: 'ach', label: `ACH & Bayesian (${achMatrices.length})` },
+            { id: 'conclusions', label: `Evidence-to-Conclusion (${conclusions.length})` },
             { id: 'risk', label: `Risk & Dependency (${riskDependencies.length})` },
             { id: 'swot', label: 'SWOT & PESTLE' },
-            { id: 'scenarios', label: `Scenario Simulator (${scenarios.length})` },
+            { id: 'scenarios', label: `Scenario & Backtesting (${scenarios.length})` },
             { id: 'framework', label: 'Custom Framework' },
           ] as const
         ).map((t) => (
@@ -419,6 +462,33 @@ export function AnalysisLabView({
           </button>
         ))}
       </div>
+
+      {tab === 'ach' && (
+        <AchMatrixPanel
+          matrices={achMatrices}
+          countries={countries}
+          researchItems={researchItems}
+          humintSources={humintSources}
+          onSaveMatrix={onSaveAchMatrix}
+          onDeleteMatrix={onDeleteAchMatrix}
+          onNotify={onNotify}
+        />
+      )}
+
+      {tab === 'conclusions' && (
+        <EvidenceConclusionPanel
+          conclusions={conclusions}
+          countries={countries}
+          researchItems={researchItems}
+          humintSources={humintSources}
+          alerts={alerts}
+          pins={pins}
+          onSaveConclusion={onSaveConclusion}
+          onDeleteConclusion={onDeleteConclusion}
+          onNotify={onNotify}
+          currentReviewerLabel={currentReviewerLabel}
+        />
+      )}
 
       {tab === 'compare' && (
         <div className="space-y-4">
@@ -1435,6 +1505,14 @@ export function AnalysisLabView({
               Save Scenario
             </button>
           </form>
+
+          <ForecastBacktestPanel
+            records={forecastBacktests}
+            countries={countries}
+            onAddBacktest={onAddBacktest}
+            onResolveBacktest={onResolveBacktest}
+            onDeleteBacktest={onDeleteBacktest}
+          />
         </div>
       )}
 

@@ -26,7 +26,14 @@ export type OsintTab =
   | 'graph'
   | 'synthesis';
 
-export type LabTab = 'compare' | 'risk' | 'swot' | 'scenarios' | 'framework';
+export type LabTab =
+  | 'compare'
+  | 'risk'
+  | 'swot'
+  | 'scenarios'
+  | 'framework'
+  | 'ach'
+  | 'conclusions';
 
 export type CaseStatus = 'Active' | 'Review' | 'Archived';
 export type CasePriority = 'High' | 'Elevated' | 'Routine';
@@ -558,6 +565,93 @@ export interface ClubActivityEntry {
   source: 'cloud' | 'workspace' | 'governance';
 }
 
+export type AchEvidenceType = 'Statement' | 'Report' | 'Assumption' | 'Absence of Evidence';
+export type AchCredibility = 'H' | 'M' | 'L';
+export type AchCellScore = 'CC' | 'C' | 'I' | 'II' | 'N/A';
+
+export interface AchHypothesis {
+  id: string;
+  code: string;
+  label: string;
+  priorPct: number;
+}
+
+export interface AchEvidenceRow {
+  id: string;
+  statement: string;
+  infoType: AchEvidenceType;
+  credibility: AchCredibility;
+  sourceRef: string;
+  sourceReliability?: SourceReliability;
+  dateStr?: string;
+  scores: Record<string, AchCellScore>;
+}
+
+export interface AchMatrix {
+  id: string;
+  title: string;
+  question: string;
+  countryId?: string;
+  caseId?: string;
+  updatedAt: string;
+  hypotheses: AchHypothesis[];
+  evidenceRows: AchEvidenceRow[];
+}
+
+export interface EvidenceLinkRef {
+  id: string;
+  label: string;
+  sourceType: 'Research' | 'HUMINT' | 'Alert' | 'Pin' | 'Custom';
+  evidenceClass: EvidenceClass;
+  reliability: SourceReliability;
+  dateStr: string;
+  sourceRef: string;
+  independentGroup: string;
+}
+
+export interface RedTeamChallenge {
+  id: string;
+  reviewer: string;
+  createdAt: string;
+  critique: string;
+  weakestAssumption: string;
+  alternativeHypothesis: string;
+  disconfirmingTrigger: string;
+  status: 'Open' | 'Addressed' | 'Revised';
+}
+
+export interface EvidenceConclusion {
+  id: string;
+  title: string;
+  conclusion: string;
+  countryId?: string;
+  caseId?: string;
+  confidence: ConfidenceRating;
+  probabilityPct: number;
+  assumptions: string[];
+  disconfirmingIndicators: string[];
+  supportingEvidence: EvidenceLinkRef[];
+  contradictoryEvidence: EvidenceLinkRef[];
+  redTeamReviews: RedTeamChallenge[];
+  updatedAt: string;
+}
+
+export type ForecastBacktestOutcome = 'Pending' | 'Occurred' | 'Did Not Occur';
+
+export interface ForecastBacktestRecord {
+  id: string;
+  question: string;
+  countryId?: string;
+  horizon: string;
+  forecastDate: string;
+  predictedPct: number;
+  rangeLow?: number;
+  rangeHigh?: number;
+  outcome: ForecastBacktestOutcome;
+  resolvedDate?: string;
+  actualNotes?: string;
+}
+
 export interface WorkspaceState {
   activeCaseId: string;
   activeCountryId: string;
@@ -587,4 +681,7 @@ export interface WorkspaceState {
   historicalObservations?: HistoricalObservation[];
   directorateRuns?: DirectorateRunRecord[];
   clubMembers?: ClubMemberRecord[];
+  achMatrices?: AchMatrix[];
+  conclusions?: EvidenceConclusion[];
+  forecastBacktests?: ForecastBacktestRecord[];
 }

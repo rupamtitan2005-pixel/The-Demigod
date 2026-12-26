@@ -8,7 +8,7 @@
 5. `ownerId`, `uid`, `sliceKey`, `schemaVersion`, and `createdAt` are immutable after creation.
 6. All `createdAt` and `updatedAt` timestamps must equal `request.time`.
 7. Audit logs under `/users/{userId}/auditLogs/{logId}` are append-only (no client updates or deletes).
-8. Every `allow list` rule enforces an explicit resource check (such as `resource.data.ownerId == request.auth.uid`, `resource.data.uid is string`, or `resource.data.actorUid is string`) on the rule side.
+8. Every `allow list` rule restricts reads either strictly to `resource.data.ownerId == request.auth.uid` (user-private collections) or to `email_verified == true` (`isVerified()`) on shared zero-PII collaboration collections (`/clubMembers`, `/clubActivities`, `/agentChat`).
 9. Shared `/clubMembers/{memberId}` directory stores strictly non-PII profile fields (`email` is prohibited), prevents non-owners from self-promoting `clubTier` or `designation`, and allows deletes only by verified owner `rupamtitan2005@gmail.com`.
 10. Shared `/clubActivities/{activityId}` stream is append-only (`update` and `delete` denied), enforces `actorUid == request.auth.uid`, and enforces server timestamp `createdAt == request.time`.
 
