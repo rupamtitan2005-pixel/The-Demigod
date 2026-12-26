@@ -1,4 +1,7 @@
-export function normalizeAudioMimeType(raw?: string | null): string {
+export function normalizeAudioMimeType(
+  raw?: string | null,
+  fallback: string = 'audio/webm'
+): string {
   const clean = (raw || '').split(';')[0].trim().toLowerCase();
   const allowed = new Set([
     'audio/webm',
@@ -14,7 +17,8 @@ export function normalizeAudioMimeType(raw?: string | null): string {
   if (clean.includes('mp4') || clean.includes('m4a')) return 'audio/mp4';
   if (clean.includes('ogg')) return 'audio/ogg';
   if (clean.includes('wav')) return 'audio/wav';
-  return 'audio/webm';
+  if (clean.includes('aac')) return 'audio/aac';
+  return allowed.has(fallback) ? fallback : 'audio/webm';
 }
 
 export function pickBestAudioMimeType(): string {

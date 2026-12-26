@@ -71,7 +71,7 @@ export function TopBar({
   }, []);
 
   return (
-    <header className="h-16 bg-white border-b border-[#DFE4EA] px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0">
+    <header className="min-h-16 pt-[env(safe-area-inset-top)] bg-white border-b border-[#DFE4EA] px-[max(1rem,env(safe-area-inset-left))] sm:px-6 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"

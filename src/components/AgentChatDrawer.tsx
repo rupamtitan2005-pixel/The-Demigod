@@ -444,7 +444,7 @@ export function AgentChatDrawer({
 
   if (embedded) {
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 h-[calc(100vh-4rem)] flex flex-col">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 h-[calc(100dvh-4rem-env(safe-area-inset-top))] flex flex-col">
         <div className="flex-1 min-h-[520px] bg-white rounded-xl border border-[#E2E6EA] shadow-xs overflow-hidden flex flex-col">
           {/* Header */}
           <div className="bg-[#0B1220] text-white px-5 py-4 flex items-center justify-between gap-2 shrink-0">

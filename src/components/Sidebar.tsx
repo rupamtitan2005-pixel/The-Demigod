@@ -143,7 +143,7 @@ export function Sidebar({
   const currentAgent = getAgentById(CURRENT_AGENT_ID);
 
   const navContent = (
-    <div className="flex h-full flex-col bg-[#0B1220] text-slate-200 border-r border-[#1E293B]">
+    <div className="flex h-full flex-col bg-[#0B1220] text-slate-200 border-r border-[#1E293B] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       <div className="flex items-center justify-between px-4 h-16 border-b border-[#1E293B] shrink-0">
         <button
           type="button"

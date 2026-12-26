@@ -24,9 +24,13 @@
   body,
   #root {
     height: 100%;
+    height: 100dvh;
     font-family: var(--font-sans);
     background-color: var(--color-canvas);
     color: var(--color-ink);
+    -webkit-text-size-adjust: 100%;
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1,
@@ -37,9 +41,24 @@
     text-wrap: balance;
   }
 
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
   button:not(:disabled),
   a[href] {
     cursor: pointer;
+  }
+}
+
+/* Prevent iOS Safari from auto-zooming the viewport when focusing compact form inputs */
+@supports (-webkit-touch-callout: none) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: max(16px, 1em);
   }
 }
 
@@ -56,6 +75,10 @@
 }
 
 /* Smooth crisp scrollbar for dense intelligence panels */
+.desk-scroll,
+.rail-scroll {
+  -webkit-overflow-scrolling: touch;
+}
 .desk-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;

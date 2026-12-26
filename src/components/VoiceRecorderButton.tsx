@@ -181,7 +181,8 @@ export function VoiceRecorderButton({
 
       recorder.onstop = async () => {
         const shouldDiscard = discardRef.current;
-        const rawMime = recorder.mimeType || mimeType || 'audio/webm';
+        const preferredFallback = mimeType ? normalizeAudioMimeType(mimeType) : 'audio/webm';
+        const rawMime = recorder.mimeType || mimeType || preferredFallback;
         const blobs = chunksRef.current.slice();
         chunksRef.current = [];
         cleanupStream();
@@ -203,7 +204,7 @@ export function VoiceRecorderButton({
         setStatus('transcribing');
         try {
           const base64 = await blobToBase64(blob);
-          const cleanMime = normalizeAudioMimeType(rawMime);
+          const cleanMime = normalizeAudioMimeType(blob.type || rawMime, preferredFallback);
           const res = await transcribeAudioAi({
             audioBase64: base64,
             mimeType: cleanMime,

@@ -903,3 +903,90 @@ test('AI ACH helpers normalize scores, seed hypotheses/rows, merge unique rows, 
   assert.equal(patched.evidenceRows[0].scores['ach-ai-1-h2'], 'II');
 });
 
+test('portable API dispatcher handles health, validation, and 404 consistently across Node/Vercel/Cloudflare', async () => {
+  const { handleApiRequest } = await import('../../server/apiRoutes');
+
+  const healthNoKey = await handleApiRequest({
+    method: 'GET',
+    pathname: '/api/health',
+    query: {},
+    body: {},
+  });
+  assert.equal(healthNoKey.status, 200);
+  assert.deepEqual(healthNoKey.data, { ok: true, geminiConfigured: false });
+
+  const healthWithKey = await handleApiRequest({
+    method: 'GET',
+    pathname: '/api/health/',
+    query: {},
+    body: {},
+    apiKey: 'demo-real-key',
+  });
+  assert.equal(healthWithKey.status, 200);
+  assert.deepEqual(healthWithKey.data, { ok: true, geminiConfigured: true });
+
+  const badCountry = await handleApiRequest({
+    method: 'GET',
+    pathname: '/api/live/country',
+    query: { iso: 'INVALID' },
+    body: {},
+  });
+  assert.equal(badCountry.status, 400);
+
+  const shortNews = await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/intel/news',
+    query: {},
+    body: { query: 'ab' },
+  });
+  assert.equal(shortNews.status, 400);
+
+  const missingRoute = await handleApiRequest({
+    method: 'GET',
+    pathname: '/api/does-not-exist',
+    query: {},
+    body: {},
+  });
+  assert.equal(missingRoute.status, 404);
+
+  const { resolveVercelApiTarget } = await import('../../api/index');
+  const rewritten = resolveVercelApiTarget('/api/index?__path=live/country&iso=JP', {
+    __path: 'live/country',
+    iso: 'JP',
+  });
+  assert.equal(rewritten.pathname, '/api/live/country');
+  assert.deepEqual(rewritten.query, { iso: 'JP' });
+});
+
+test('iOS device detection catches iPhone, iPad, iPadOS desktop UA, and preserves iOS MP4 audio MIME fallback', async () => {
+  const { isIOSDevice } = await import('../hooks/usePWAInstall');
+  const { normalizeAudioMimeType } = await import('./audioRecorder');
+
+  assert.equal(
+    isIOSDevice('Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15', 'iPhone', 5),
+    true
+  );
+  assert.equal(
+    isIOSDevice('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15', 'iPad', 5),
+    true
+  );
+  // iPadOS 13+ requests desktop site with MacIntel UA + multi-touch
+  assert.equal(
+    isIOSDevice('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', 'MacIntel', 5),
+    true
+  );
+  assert.equal(
+    isIOSDevice('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36', 'MacIntel', 0),
+    false
+  );
+  assert.equal(
+    isIOSDevice('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36', 'Linux armv8l', 5),
+    false
+  );
+
+  assert.equal(normalizeAudioMimeType('', 'audio/mp4'), 'audio/mp4');
+  assert.equal(normalizeAudioMimeType('video/mp4', 'audio/mp4'), 'audio/mp4');
+  assert.equal(normalizeAudioMimeType('audio/aac; codecs=mp4a.40.2', 'audio/mp4'), 'audio/aac');
+});
+
+

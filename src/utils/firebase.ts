@@ -1,9 +1,11 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -126,6 +128,10 @@ async function testConnection(): Promise<void> {
 }
 void testConnection();
 
+void getRedirectResult(auth).catch(() => {
+  // Ignore redirect cancellation or stale OAuth callback state
+});
+
 export function subscribeAuth(callback: (user: User | null) => void): Unsubscribe {
   return onAuthStateChanged(auth, callback);
 }
@@ -133,8 +139,35 @@ export function subscribeAuth(callback: (user: User | null) => void): Unsubscrib
 export async function signInWithGoogle(): Promise<User> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(auth, provider);
-  return cred.user;
+  const isStandalone =
+    typeof window !== 'undefined' &&
+    (window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true);
+
+  if (isStandalone) {
+    await signInWithRedirect(auth, provider);
+    throw new Error('Redirecting to Google Sign-In...');
+  }
+
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    return cred.user;
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code || '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      await signInWithRedirect(auth, provider);
+      throw new Error('Opening Google Sign-In redirect...');
+    }
+    if (code === 'auth/unauthorized-domain' && typeof window !== 'undefined') {
+      throw new Error(
+        `Add "${window.location.hostname}" to Firebase Authentication > Settings > Authorized domains to enable Google Sign-In on this host.`
+      );
+    }
+    throw err;
+  }
 }
 
 export async function signOutAnalyst(): Promise<void> {

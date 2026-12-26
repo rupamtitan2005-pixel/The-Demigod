@@ -5,6 +5,17 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+export function isIOSDevice(
+  userAgent: string,
+  platform = '',
+  maxTouchPoints = 0
+): boolean {
+  const ua = userAgent.toLowerCase();
+  if (/iphone|ipad|ipod/.test(ua)) return true;
+  // iPadOS 13+ reports Macintosh in userAgent while exposing multi-touch capability
+  return platform === 'MacIntel' && maxTouchPoints > 1;
+}
+
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
@@ -16,8 +27,13 @@ export function usePWAInstall() {
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
     setIsInstalled(isStandalone);
 
-    const ua = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(ua));
+    setIsIOS(
+      isIOSDevice(
+        window.navigator.userAgent || '',
+        window.navigator.platform || '',
+        window.navigator.maxTouchPoints || 0
+      )
+    );
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();

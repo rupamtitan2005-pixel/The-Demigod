@@ -99,15 +99,16 @@ export function PWAInstallButton() {
       <button
         type="button"
         onClick={handleClick}
-        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E2E6EA] bg-white hover:bg-slate-50 text-slate-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C]"
+        aria-label={isIOS ? 'Install on iPhone or iPad' : 'Install App'}
+        className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-2 rounded-lg border border-[#E2E6EA] bg-white hover:bg-slate-50 text-slate-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C]"
       >
         <Download className="h-3.5 w-3.5 text-[#0F4C5C]" />
-        <span className="hidden sm:inline">Install App</span>
+        <span className="hidden sm:inline">{isIOS ? 'Add to Home' : 'Install App'}</span>
       </button>
 
       {showGuide && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="install-guide-title"
@@ -122,10 +123,10 @@ export function PWAInstallButton() {
                 />
                 <div>
                   <h2 id="install-guide-title" className="font-display text-base font-bold text-slate-900">
-                    Install &amp; Download Meridian Desk
+                    {isIOS ? 'Install Meridian on iPhone & iPad' : 'Install & Download Meridian Desk'}
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Free — no publishing or payment required
+                    Free — runs full-screen with offline workspace cache
                   </p>
                 </div>
               </div>
@@ -190,9 +191,9 @@ export function PWAInstallButton() {
 
             {isIOS ? (
               <ol className="text-xs text-slate-700 space-y-1.5 list-decimal list-inside leading-relaxed">
-                <li>Tap <strong>Open in Own Tab</strong> (or paste the link in <strong>Safari</strong>).</li>
-                <li>Tap the <strong>Share</strong> button in the Safari toolbar.</li>
-                <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
+                <li>Tap <strong>Open in Own Tab</strong> if viewing inside an embedded frame (best in <strong>Safari</strong> on iOS/iPadOS).</li>
+                <li>Tap the <strong>Share</strong> icon (square with upward arrow) in the Safari or browser toolbar.</li>
+                <li>Scroll down and tap <strong>Add to Home Screen</strong>, then tap <strong>Add</strong> for full-screen iOS app mode.</li>
               </ol>
             ) : (
               <ol className="list-decimal list-inside space-y-1.5 text-xs text-slate-600 leading-relaxed">

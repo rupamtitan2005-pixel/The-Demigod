@@ -2633,7 +2633,7 @@ export default function App() {
   };
 
   return (
-    <div className="print-shell h-screen flex flex-col overflow-hidden bg-[#F6F7F8]">
+    <div className="print-shell h-[100dvh] flex flex-col overflow-hidden bg-[#F6F7F8]">
       {quotaExceeded && (
         <div className="no-print bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm shrink-0">
           <span>
@@ -2826,7 +2826,7 @@ export default function App() {
             </div>
           )}
 
-          <main className="flex-1 min-h-0 overflow-y-auto desk-scroll">
+          <main className="flex-1 min-h-0 overflow-y-auto desk-scroll pb-[env(safe-area-inset-bottom)]">
             {activeSection === 'overview' && (
               <OverviewView
                 state={state}
@@ -3193,7 +3193,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="no-print fixed bottom-4 right-4 z-50 bg-[#0F172A] text-white text-xs font-medium px-4 py-2.5 rounded-lg shadow-lg"
+          className="no-print fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] right-4 z-50 bg-[#0F172A] text-white text-xs font-medium px-4 py-2.5 rounded-lg shadow-lg max-w-[calc(100vw-2rem)]"
         >
           {toast}
         </div>

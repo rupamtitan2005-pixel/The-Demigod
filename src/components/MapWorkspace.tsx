@@ -612,7 +612,7 @@ export function MapWorkspace({
     loadingStatus === APILoadingStatus.AUTH_FAILURE;
 
   return (
-    <div className="h-[calc(100vh-4rem)] flex flex-col lg:flex-row overflow-hidden">
+    <div className="h-[calc(100dvh-4rem-env(safe-area-inset-top))] flex flex-col lg:flex-row overflow-hidden">
       {/* Left Collection Panel */}
       <div className="w-full lg:w-[340px] xl:w-[360px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E2E6EA] flex flex-col max-h-[42vh] lg:max-h-full overflow-hidden">
         <div className="p-4 border-b border-[#E2E6EA] space-y-3 shrink-0">
