@@ -3,9 +3,11 @@ import {
   AlertTriangle,
   CheckCircle2,
   GitBranch,
+  Loader2,
   Plus,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -24,6 +26,8 @@ import {
 } from '../types/intel';
 import { assessSourceFreshness } from '../utils/analytics';
 import { evaluateConclusionRigor } from '../utils/stage2Engine';
+import { normalizeConfidence, normalizeEvidenceClass, runRedTeamCritiqueAi } from '../utils/ai';
+import { AiAutofillBar } from './AiAutofillBar';
 
 interface EvidenceConclusionPanelProps {
   conclusions: EvidenceConclusion[];
@@ -63,6 +67,8 @@ export function EvidenceConclusionPanel({
   const [newConfidence, setNewConfidence] = useState<ConfidenceRating>('Moderate');
   const [newProbPct, setNewProbPct] = useState('65');
   const [newAssumption, setNewAssumption] = useState('');
+  const [aiPendingAssumptions, setAiPendingAssumptions] = useState<string[]>([]);
+  const [aiPendingTriggers, setAiPendingTriggers] = useState<string[]>([]);
 
   // Link evidence form
   const [evPolarity, setEvPolarity] = useState<'supporting' | 'contradictory'>('supporting');
@@ -78,11 +84,13 @@ export function EvidenceConclusionPanel({
   const [assumptionDraft, setAssumptionDraft] = useState('');
   const [indicatorDraft, setIndicatorDraft] = useState('');
 
-  // Red-Team Review form
+  // Red-Team Review form & AI loading
   const [rtCritique, setRtCritique] = useState('');
   const [rtWeakest, setRtWeakest] = useState('');
   const [rtAlt, setRtAlt] = useState('');
   const [rtTrigger, setRtTrigger] = useState('');
+  const [aiRedTeamLoading, setAiRedTeamLoading] = useState(false);
+  const [aiRedTeamError, setAiRedTeamError] = useState<string | null>(null);
 
   const rigor = useMemo(
     () =>
@@ -94,10 +102,70 @@ export function EvidenceConclusionPanel({
 
   const todayStr = () => new Date().toISOString().slice(0, 10);
 
+  const handleRunAiRedTeam = async (applySuggestionsToConclusion = false) => {
+    if (!activeConclusion) return;
+    setAiRedTeamLoading(true);
+    setAiRedTeamError(null);
+    try {
+      const res = await runRedTeamCritiqueAi({
+        title: activeConclusion.title,
+        conclusion: activeConclusion.conclusion,
+        confidence: activeConclusion.confidence,
+        probabilityPct: activeConclusion.probabilityPct,
+        supportingSummary: activeConclusion.supportingEvidence
+          .map((e) => `- [${e.reliability}] (${e.independentGroup}) ${e.label}`)
+          .join('\n'),
+        contradictorySummary: activeConclusion.contradictoryEvidence
+          .map((e) => `- [${e.reliability}] (${e.independentGroup}) ${e.label}`)
+          .join('\n'),
+        assumptions: activeConclusion.assumptions,
+        disconfirmingIndicators: activeConclusion.disconfirmingIndicators,
+      });
+      setRtCritique(res.critique || '');
+      setRtWeakest(res.weakestAssumption || '');
+      setRtAlt(res.alternativeHypothesis || '');
+      setRtTrigger(res.disconfirmingTrigger || '');
+
+      if (applySuggestionsToConclusion) {
+        const mergedAssumptions = Array.from(
+          new Set([
+            ...activeConclusion.assumptions,
+            ...(res.suggestedAssumptions ?? []).map((s) => s.trim()).filter(Boolean),
+          ])
+        );
+        const mergedTriggers = Array.from(
+          new Set([
+            ...activeConclusion.disconfirmingIndicators,
+            ...(res.suggestedDisconfirmingIndicators ?? []).map((s) => s.trim()).filter(Boolean),
+          ])
+        );
+        onSaveConclusion({
+          ...activeConclusion,
+          updatedAt: todayStr(),
+          assumptions: mergedAssumptions,
+          disconfirmingIndicators: mergedTriggers,
+        });
+        onNotify('Added AI-suggested assumptions, disconfirming triggers, and drafted Red-Team critique.');
+      } else {
+        onNotify('Drafted adversarial Red-Team critique — review fields before logging.');
+      }
+    } catch (err) {
+      setAiRedTeamError(err instanceof Error ? err.message : 'Red-Team AI draft failed.');
+    } finally {
+      setAiRedTeamLoading(false);
+    }
+  };
+
   const handleCreateConclusion = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim() || !newText.trim()) return;
     const id = `conc-${Date.now()}`;
+    const assumptions = Array.from(
+      new Set([
+        ...(newAssumption.trim() ? [newAssumption.trim()] : []),
+        ...aiPendingAssumptions,
+      ])
+    );
     const created: EvidenceConclusion = {
       id,
       title: newTitle.trim(),
@@ -105,8 +173,8 @@ export function EvidenceConclusionPanel({
       countryId: newCountryId || undefined,
       confidence: newConfidence,
       probabilityPct: Math.min(99, Math.max(1, Number(newProbPct) || 60)),
-      assumptions: newAssumption.trim() ? [newAssumption.trim()] : [],
-      disconfirmingIndicators: [],
+      assumptions,
+      disconfirmingIndicators: aiPendingTriggers,
       supportingEvidence: [],
       contradictoryEvidence: [],
       redTeamReviews: [],
@@ -117,6 +185,8 @@ export function EvidenceConclusionPanel({
     setNewTitle('');
     setNewText('');
     setNewAssumption('');
+    setAiPendingAssumptions([]);
+    setAiPendingTriggers([]);
     setShowNewForm(false);
     onNotify(`Created analytical conclusion "${created.title}".`);
   };
@@ -355,6 +425,31 @@ export function EvidenceConclusionPanel({
             onSubmit={handleCreateConclusion}
             className="p-4 rounded-lg bg-[#F8F9FA] border border-[#E2E6EA] space-y-3"
           >
+            <AiAutofillBar
+              kind="conclusion"
+              placeholder="Describe judgment topic (e.g. Dry-season Bhutan electricity import surge)..."
+              seedPrompt={newTitle || newText}
+              context={countryName(newCountryId)}
+              onNotify={onNotify}
+              onFill={(f) => {
+                if (typeof f.title === 'string') setNewTitle(f.title);
+                if (typeof f.conclusion === 'string') setNewText(f.conclusion);
+                if (typeof f.confidence === 'string') setNewConfidence(normalizeConfidence(f.confidence));
+                if (typeof f.probabilityPct === 'number') {
+                  setNewProbPct(String(Math.min(99, Math.max(1, Math.round(f.probabilityPct)))));
+                }
+                if (Array.isArray(f.assumptions)) {
+                  const arr = f.assumptions.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+                  if (arr[0]) setNewAssumption(arr[0]);
+                  setAiPendingAssumptions(arr.slice(1));
+                }
+                if (Array.isArray(f.disconfirmingIndicators)) {
+                  setAiPendingTriggers(
+                    f.disconfirmingIndicators.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+                  );
+                }
+              }}
+            />
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <input
                 type="text"
@@ -675,6 +770,25 @@ export function EvidenceConclusionPanel({
                 </div>
               </div>
 
+              <AiAutofillBar
+                kind="evidence_link"
+                placeholder="Paste raw evidence note or report snippet to auto-classify & grade..."
+                seedPrompt={evLabel}
+                context={activeConclusion.title}
+                onNotify={onNotify}
+                onFill={(f) => {
+                  if (typeof f.label === 'string') setEvLabel(f.label);
+                  if (typeof f.evidenceClass === 'string') {
+                    setEvClass(normalizeEvidenceClass(f.evidenceClass));
+                  }
+                  if (typeof f.reliability === 'string' && RELIABILITY_OPTIONS.includes(f.reliability as SourceReliability)) {
+                    setEvReliability(f.reliability as SourceReliability);
+                  }
+                  if (typeof f.independentGroup === 'string') setEvGroup(f.independentGroup);
+                  if (typeof f.sourceRef === 'string') setEvRef(f.sourceRef);
+                }}
+              />
+
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                 <select
                   value={evSourceChoice}
@@ -768,9 +882,24 @@ export function EvidenceConclusionPanel({
             {/* Analyst Assumptions & Disconfirming Indicators */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="border border-[#E2E6EA] rounded-lg p-4 space-y-3 bg-white">
-                <h4 className="font-display text-xs font-semibold uppercase tracking-wider text-slate-800">
-                  Explicit Analyst Assumptions ({activeConclusion.assumptions.length})
-                </h4>
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-display text-xs font-semibold uppercase tracking-wider text-slate-800">
+                    Explicit Analyst Assumptions ({activeConclusion.assumptions.length})
+                  </h4>
+                  <button
+                    type="button"
+                    disabled={aiRedTeamLoading}
+                    onClick={() => void handleRunAiRedTeam(true)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#0F4C5C]/30 text-[#0F4C5C] hover:bg-[#0F4C5C]/5 text-[11px] font-medium disabled:opacity-50"
+                  >
+                    {aiRedTeamLoading ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3 w-3" />
+                    )}
+                    AI Audit &amp; Suggest
+                  </button>
+                </div>
                 <ul className="space-y-1.5 text-xs text-slate-700">
                   {activeConclusion.assumptions.map((a, idx) => (
                     <li
@@ -977,7 +1106,27 @@ export function EvidenceConclusionPanel({
                 onSubmit={handleAddRedTeam}
                 className="p-4 rounded-lg bg-slate-900/70 border border-white/10 space-y-3"
               >
-                <p className="text-xs font-semibold text-white">Submit Adversarial Red-Team Critique</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-white">Submit Adversarial Red-Team Critique</p>
+                  <button
+                    type="button"
+                    disabled={aiRedTeamLoading}
+                    onClick={() => void handleRunAiRedTeam(false)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-[11px] font-medium disabled:opacity-50"
+                  >
+                    {aiRedTeamLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    AI Draft Red-Team Challenge
+                  </button>
+                </div>
+                {aiRedTeamError && (
+                  <p role="alert" className="text-xs text-rose-200 bg-rose-950/60 border border-rose-400/30 rounded px-2.5 py-1.5">
+                    {aiRedTeamError}
+                  </p>
+                )}
                 <textarea
                   rows={2}
                   required

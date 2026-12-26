@@ -18,6 +18,7 @@ import {
   type WarningStatus,
 } from '../types/intel';
 import { inferWarningCategory } from '../utils/intelEngines';
+import { AiAutofillBar } from './AiAutofillBar';
 
 interface EarlyWarningViewProps {
   alerts: IndicatorAlert[];
@@ -256,6 +257,33 @@ export function EarlyWarningView({
               <X className="h-4 w-4" />
             </button>
           </div>
+          <AiAutofillBar
+            kind="warning"
+            placeholder="Describe signal (e.g. Container queue at Rotterdam rose 6 to 11 ships)..."
+            seedPrompt={title || indicator}
+            context={countries.find((c) => c.id === countryId)?.name}
+            onNotify={onNotify}
+            onFill={(f) => {
+              if (typeof f.title === 'string') setTitle(f.title);
+              if (typeof f.indicator === 'string') setIndicator(f.indicator);
+              if (typeof f.category === 'string' && WARNING_CATEGORIES.includes(f.category as WarningCategory)) {
+                setCategory(f.category as WarningCategory);
+              }
+              if (f.severity === 'High' || f.severity === 'Elevated' || f.severity === 'Info') {
+                setSeverity(f.severity);
+              }
+              if (
+                typeof f.sourceReliability === 'string' &&
+                RELIABILITY_OPTIONS.some((o) => o.code === f.sourceReliability)
+              ) {
+                setSourceReliability(f.sourceReliability as SourceReliability);
+              }
+              if (typeof f.sourceReported === 'string') setSourceReported(f.sourceReported);
+              if (typeof f.previousBaseline === 'string') setPreviousBaseline(f.previousBaseline);
+              if (typeof f.currentReading === 'string') setCurrentReading(f.currentReading);
+              if (typeof f.changeNote === 'string') setChangeNote(f.changeNote);
+            }}
+          />
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
             <select
               value={countryId}

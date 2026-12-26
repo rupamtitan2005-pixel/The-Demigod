@@ -55,6 +55,7 @@ import { buildMaritimeAndInfraSummary } from '../utils/analytics';
 import { downloadTextFile } from '../utils/storage';
 import { useAutocompleteSuggestions } from './useAutocompleteSuggestions';
 import type { CommsHubContext } from './LiveCommsModal';
+import { AiAutofillBar } from './AiAutofillBar';
 
 interface MapWorkspaceProps {
   cases: IntelCase[];
@@ -807,6 +808,27 @@ export function MapWorkspace({
                   <X className="h-4 w-4" />
                 </button>
               </div>
+              <AiAutofillBar
+                kind="geoint_pin"
+                placeholder="Facility or landmark (e.g. Port Said East Terminal)..."
+                seedPrompt={pinTitle}
+                onFill={(f) => {
+                  if (typeof f.title === 'string') setPinTitle(f.title);
+                  if (typeof f.category === 'string' && CATEGORIES.includes(f.category as MapPinCategory)) {
+                    setPinCategory(f.category as MapPinCategory);
+                  }
+                  if (
+                    f.confidence === 'Verified' ||
+                    f.confidence === 'Probable' ||
+                    f.confidence === 'Unverified'
+                  ) {
+                    setPinConfidence(f.confidence);
+                  }
+                  if (typeof f.lat === 'number' && Number.isFinite(f.lat)) setPinLat(String(f.lat));
+                  if (typeof f.lng === 'number' && Number.isFinite(f.lng)) setPinLng(String(f.lng));
+                  if (typeof f.notes === 'string') setPinNotes(f.notes);
+                }}
+              />
               {pinFormError && (
                 <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-2.5 py-1.5">
                   {pinFormError}

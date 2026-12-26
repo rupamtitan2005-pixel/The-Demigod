@@ -812,3 +812,94 @@ test('Stage 2 engine computes ACH inconsistency scores, Bayesian posteriors, con
   assert.equal(btSummary.hitRatePct, 100);
   assert.ok(btSummary.brierScore !== null && btSummary.brierScore > 0.05 && btSummary.brierScore < 0.12);
 });
+
+test('AI ACH helpers normalize scores, seed hypotheses/rows, merge unique rows, and patch cell scores', async () => {
+  const {
+    applyAiAchCellUpdates,
+    buildAiAchSeedParts,
+    mergeAiSuggestedAchRows,
+    normalizeAchCellScore,
+  } = await import('./stage2Engine');
+
+  assert.equal(normalizeAchCellScore(' cc '), 'CC');
+  assert.equal(normalizeAchCellScore('na'), 'N/A');
+  assert.equal(normalizeAchCellScore('invalid'), 'N/A');
+
+  const seeded = buildAiAchSeedParts(
+    'ach-ai-1',
+    {
+      hypotheses: [
+        { label: 'Capacity bottleneck', priorPct: 60 },
+        { label: 'Demand spike', priorPct: 40 },
+      ],
+      starterRows: [
+        {
+          statement: 'Berth utilization at 96%',
+          infoType: 'Report',
+          credibility: 'H',
+          sourceRef: 'Port Desk',
+          cellScores: ['CC', 'I'],
+        },
+      ],
+    },
+    '2026-12-26'
+  );
+  assert.equal(seeded.hypotheses.length, 2);
+  assert.equal(seeded.hypotheses[0].code, 'H1');
+  assert.equal(seeded.evidenceRows.length, 1);
+  assert.equal(seeded.evidenceRows[0].scores['ach-ai-1-h1'], 'CC');
+  assert.equal(seeded.evidenceRows[0].scores['ach-ai-1-h2'], 'I');
+
+  const baseMatrix = {
+    id: 'ach-ai-1',
+    title: 'Test Matrix',
+    question: 'Cause?',
+    updatedAt: '2026-12-26',
+    hypotheses: seeded.hypotheses,
+    evidenceRows: seeded.evidenceRows,
+  };
+
+  const merged = mergeAiSuggestedAchRows(
+    baseMatrix,
+    [
+      {
+        statement: 'Berth utilization at 96%', // duplicate should be skipped
+        infoType: 'Report',
+        credibility: 'H',
+        sourceRef: 'Dup',
+        cellScores: [{ hypCode: 'H1', score: 'C' }],
+      },
+      {
+        statement: 'No customs overtime requests logged',
+        infoType: 'Absence of Evidence',
+        credibility: 'M',
+        sourceRef: 'AIS/Customs',
+        cellScores: [
+          { hypCode: 'H1', score: 'II' },
+          { hypCode: 'H2', score: 'C' },
+        ],
+      },
+    ],
+    '2026-12-26'
+  );
+  assert.equal(merged.evidenceRows.length, 2);
+  assert.equal(merged.evidenceRows[1].infoType, 'Absence of Evidence');
+  assert.equal(merged.evidenceRows[1].scores['ach-ai-1-h1'], 'II');
+
+  const patched = applyAiAchCellUpdates(
+    merged,
+    [
+      {
+        rowId: merged.evidenceRows[0].id,
+        cellScores: [
+          { hypCode: 'H1', score: 'C' },
+          { hypCode: 'H2', score: 'II' },
+        ],
+      },
+    ],
+    '2026-12-26'
+  );
+  assert.equal(patched.evidenceRows[0].scores['ach-ai-1-h1'], 'C');
+  assert.equal(patched.evidenceRows[0].scores['ach-ai-1-h2'], 'II');
+});
+

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { BarChart3, CheckCircle2, Plus, Trash2, XCircle } from 'lucide-react';
 import type { CountryProfile, ForecastBacktestOutcome, ForecastBacktestRecord } from '../types/intel';
 import { computeBacktestMetrics } from '../utils/stage2Engine';
+import { AiAutofillBar } from './AiAutofillBar';
 
 interface ForecastBacktestPanelProps {
   records: ForecastBacktestRecord[];
@@ -158,6 +159,27 @@ export function ForecastBacktestPanel({
           </svg>
         </div>
       </div>
+
+      {/* AI Forecast Question Structurer */}
+      <AiAutofillBar
+        kind="backtest"
+        placeholder="Describe forecast idea (e.g. Red Sea freight spikes or Bhutan hydro imports)..."
+        seedPrompt={question}
+        context={getCountryName(countryId)}
+        onFill={(f) => {
+          if (typeof f.question === 'string') setQuestion(f.question);
+          if (typeof f.horizon === 'string') setHorizon(f.horizon);
+          if (typeof f.predictedPct === 'number') {
+            setPredictedPct(String(Math.min(99, Math.max(1, Math.round(f.predictedPct)))));
+          }
+          if (typeof f.rangeLow === 'number') {
+            setRangeLow(String(Math.min(99, Math.max(1, Math.round(f.rangeLow)))));
+          }
+          if (typeof f.rangeHigh === 'number') {
+            setRangeHigh(String(Math.min(99, Math.max(1, Math.round(f.rangeHigh)))));
+          }
+        }}
+      />
 
       {/* Add Backtestable Forecast Form */}
       <form

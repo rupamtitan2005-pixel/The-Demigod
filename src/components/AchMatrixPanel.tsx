@@ -2,8 +2,10 @@ import { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  Loader2,
   Plus,
   Scale,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import type {
@@ -16,7 +18,15 @@ import type {
   HumintSource,
   ResearchItem,
 } from '../types/intel';
-import { computeAchEvaluation, cycleAchScore } from '../utils/stage2Engine';
+import {
+  applyAiAchCellUpdates,
+  buildAiAchSeedParts,
+  computeAchEvaluation,
+  cycleAchScore,
+  mergeAiSuggestedAchRows,
+} from '../utils/stage2Engine';
+import { buildCountryContext, runAchAssistAi } from '../utils/ai';
+import { AiAutofillBar } from './AiAutofillBar';
 
 interface AchMatrixPanelProps {
   matrices: AchMatrix[];
@@ -68,6 +78,11 @@ export function AchMatrixPanel({
   const [newTitle, setNewTitle] = useState('');
   const [newQuestion, setNewQuestion] = useState('');
   const [newCountryId, setNewCountryId] = useState(countries[0]?.id ?? '');
+  const [aiMatrixDraft, setAiMatrixDraft] = useState<Record<string, unknown> | null>(null);
+
+  // AI assist loading / error
+  const [aiLoadingMode, setAiLoadingMode] = useState<'suggest_rows' | 'evaluate_cells' | null>(null);
+  const [aiAssistError, setAiAssistError] = useState<string | null>(null);
 
   // New hypothesis form
   const [hypLabel, setHypLabel] = useState('');
@@ -89,26 +104,103 @@ export function AchMatrixPanel({
 
   const todayStr = () => new Date().toISOString().slice(0, 10);
 
+  const buildWorkspaceSnippet = (countryId?: string) => {
+    const c = countries.find((x) => x.id === countryId);
+    const parts: string[] = [];
+    if (c) parts.push(buildCountryContext(c).slice(0, 2000));
+    if (researchItems.length > 0) {
+      parts.push(
+        `Research Items:\n${researchItems
+          .slice(0, 6)
+          .map((r) => `- ${r.title}: ${r.facts.slice(0, 160)}`)
+          .join('\n')}`
+      );
+    }
+    if (humintSources.length > 0) {
+      parts.push(
+        `HUMINT Sources:\n${humintSources
+          .slice(0, 5)
+          .map((s) => `- ${s.codename} (${s.reliability}${s.credibility}): ${s.debriefSummary.slice(0, 140)}`)
+          .join('\n')}`
+      );
+    }
+    return parts.join('\n\n').slice(0, 5500);
+  };
+
+  const handleRunAchAi = async (mode: 'suggest_rows' | 'evaluate_cells') => {
+    if (!activeMatrix) return;
+    setAiLoadingMode(mode);
+    setAiAssistError(null);
+    try {
+      const res = await runAchAssistAi({
+        mode,
+        question: activeMatrix.question,
+        hypotheses: activeMatrix.hypotheses.map((h) => ({
+          id: h.id,
+          code: h.code,
+          label: h.label,
+        })),
+        existingRows: activeMatrix.evidenceRows.map((r) => ({
+          id: r.id,
+          statement: r.statement,
+          infoType: r.infoType,
+          credibility: r.credibility,
+        })),
+        workspaceContext: buildWorkspaceSnippet(activeMatrix.countryId),
+      });
+
+      if (mode === 'suggest_rows' && Array.isArray(res.suggestedRows)) {
+        const updated = mergeAiSuggestedAchRows(activeMatrix, res.suggestedRows, todayStr());
+        const addedCount = updated.evidenceRows.length - activeMatrix.evidenceRows.length;
+        onSaveMatrix(updated);
+        onNotify(
+          addedCount > 0
+            ? `Added ${addedCount} AI diagnostic evidence rows to "${activeMatrix.title}".`
+            : 'No new distinct rows added.'
+        );
+      } else if (mode === 'evaluate_cells' && Array.isArray(res.cellUpdates)) {
+        const updated = applyAiAchCellUpdates(activeMatrix, res.cellUpdates, todayStr());
+        onSaveMatrix(updated);
+        onNotify(
+          res.rationale
+            ? `AI evaluated ACH cells: ${res.rationale.slice(0, 120)}`
+            : `Updated ACH cell consistency scores for "${activeMatrix.title}".`
+        );
+      }
+    } catch (err) {
+      setAiAssistError(err instanceof Error ? err.message : 'ACH AI assistant request failed.');
+    } finally {
+      setAiLoadingMode(null);
+    }
+  };
+
   const handleCreateMatrix = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim() || !newQuestion.trim()) return;
     const id = `ach-${Date.now()}`;
+    const seeded = aiMatrixDraft
+      ? buildAiAchSeedParts(id, aiMatrixDraft, todayStr())
+      : {
+          hypotheses: [
+            { id: `${id}-h1`, code: 'H1', label: 'Primary institutional / structural driver', priorPct: 50 },
+            { id: `${id}-h2`, code: 'H2', label: 'External shock or deliberate actor intervention', priorPct: 50 },
+          ],
+          evidenceRows: [],
+        };
     const created: AchMatrix = {
       id,
       title: newTitle.trim(),
       question: newQuestion.trim(),
       countryId: newCountryId || undefined,
       updatedAt: todayStr(),
-      hypotheses: [
-        { id: `${id}-h1`, code: 'H1', label: 'Primary institutional / structural driver', priorPct: 50 },
-        { id: `${id}-h2`, code: 'H2', label: 'External shock or deliberate actor intervention', priorPct: 50 },
-      ],
-      evidenceRows: [],
+      hypotheses: seeded.hypotheses,
+      evidenceRows: seeded.evidenceRows,
     };
     onSaveMatrix(created);
     setSelectedId(id);
     setNewTitle('');
     setNewQuestion('');
+    setAiMatrixDraft(null);
     setShowNewMatrix(false);
     onNotify(`Created ACH matrix "${created.title}".`);
   };
@@ -367,46 +459,65 @@ export function AchMatrixPanel({
         {showNewMatrix && (
           <form
             onSubmit={handleCreateMatrix}
-            className="p-4 rounded-lg bg-[#F8F9FA] border border-[#E2E6EA] grid grid-cols-1 md:grid-cols-4 gap-3"
+            className="p-4 rounded-lg bg-[#F8F9FA] border border-[#E2E6EA] space-y-3"
           >
-            <input
-              type="text"
-              required
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-              placeholder="Matrix title (e.g. Canal Transit Delay Cause)"
-              aria-label="New ACH matrix title"
-              className="text-xs bg-white border border-[#E2E6EA] rounded px-3 py-2"
+            <AiAutofillBar
+              kind="ach"
+              placeholder="Describe competing hypotheses topic (e.g. Cause of Red Sea freight spike)..."
+              seedPrompt={newQuestion || newTitle}
+              context={countries.find((c) => c.id === newCountryId)?.name}
+              onNotify={onNotify}
+              onFill={(f) => {
+                if (typeof f.title === 'string') setNewTitle(f.title);
+                if (typeof f.question === 'string') setNewQuestion(f.question);
+                setAiMatrixDraft(f);
+              }}
             />
-            <input
-              type="text"
-              required
-              value={newQuestion}
-              onChange={(e) => setNewQuestion(e.target.value)}
-              placeholder="Key analytical question..."
-              aria-label="New ACH analytical question"
-              className="md:col-span-2 text-xs bg-white border border-[#E2E6EA] rounded px-3 py-2"
-            />
-            <div className="flex items-center gap-2">
-              <select
-                value={newCountryId}
-                onChange={(e) => setNewCountryId(e.target.value)}
-                aria-label="Linked country"
-                className="flex-1 text-xs bg-white border border-[#E2E6EA] rounded px-2.5 py-2"
-              >
-                <option value="">Global</option>
-                {countries.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="submit"
-                className="px-3 py-2 rounded bg-[#0F4C5C] text-white text-xs font-medium whitespace-nowrap"
-              >
-                Create
-              </button>
+            {aiMatrixDraft && (
+              <p className="text-[11px] font-mono text-[#0F4C5C]">
+                AI drafted competing hypotheses &amp; diagnostic starter rows — click Create to build full matrix.
+              </p>
+            )}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <input
+                type="text"
+                required
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder="Matrix title (e.g. Canal Transit Delay Cause)"
+                aria-label="New ACH matrix title"
+                className="text-xs bg-white border border-[#E2E6EA] rounded px-3 py-2"
+              />
+              <input
+                type="text"
+                required
+                value={newQuestion}
+                onChange={(e) => setNewQuestion(e.target.value)}
+                placeholder="Key analytical question..."
+                aria-label="New ACH analytical question"
+                className="md:col-span-2 text-xs bg-white border border-[#E2E6EA] rounded px-3 py-2"
+              />
+              <div className="flex items-center gap-2">
+                <select
+                  value={newCountryId}
+                  onChange={(e) => setNewCountryId(e.target.value)}
+                  aria-label="Linked country"
+                  className="flex-1 text-xs bg-white border border-[#E2E6EA] rounded px-2.5 py-2"
+                >
+                  <option value="">Global</option>
+                  {countries.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="px-3 py-2 rounded bg-[#0F4C5C] text-white text-xs font-medium whitespace-nowrap"
+                >
+                  Create
+                </button>
+              </div>
             </div>
           </form>
         )}
@@ -420,12 +531,45 @@ export function AchMatrixPanel({
                 </span>{' '}
                 <span className="font-semibold text-slate-900">{activeMatrix.question}</span>
               </div>
-              <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-600">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={aiLoadingMode !== null}
+                  onClick={() => void handleRunAchAi('suggest_rows')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#0F4C5C]/40 bg-white hover:bg-[#0F4C5C]/5 text-[#0F4C5C] text-xs font-medium disabled:opacity-50"
+                >
+                  {aiLoadingMode === 'suggest_rows' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  AI Suggest Disconfirming Rows
+                </button>
+                <button
+                  type="button"
+                  disabled={aiLoadingMode !== null || activeMatrix.evidenceRows.length === 0}
+                  onClick={() => void handleRunAchAi('evaluate_cells')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#0F4C5C]/40 bg-white hover:bg-[#0F4C5C]/5 text-[#0F4C5C] text-xs font-medium disabled:opacity-50"
+                >
+                  {aiLoadingMode === 'evaluate_cells' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  AI Score Matrix Cells
+                </button>
+              </div>
+              <div className="w-full flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-600 pt-1 border-t border-slate-200/70">
                 <span>CC = Very Consistent</span>
                 <span>C = Consistent</span>
                 <span>I = Inconsistent (1 pt)</span>
                 <span>II = Very Inconsistent (2 pts)</span>
               </div>
+              {aiAssistError && (
+                <p role="alert" className="w-full text-xs text-red-700 bg-red-50 border border-red-200 rounded px-2.5 py-1.5">
+                  {aiAssistError}
+                </p>
+              )}
             </div>
 
             {/* Bayesian Posterior & Hypothesis Summary Strip */}
@@ -734,6 +878,23 @@ export function AchMatrixPanel({
                 <h3 className="font-display text-xs font-semibold uppercase tracking-wider text-slate-700">
                   Add Relevant Information Row
                 </h3>
+                <AiAutofillBar
+                  kind="ach_row"
+                  placeholder="Describe observation (e.g. customs roster unchanged per union memo)..."
+                  seedPrompt={evStatement}
+                  context={activeMatrix.question}
+                  onNotify={onNotify}
+                  onFill={(f) => {
+                    if (typeof f.statement === 'string') setEvStatement(f.statement);
+                    if (typeof f.sourceRef === 'string') setEvSource(f.sourceRef);
+                    if (typeof f.infoType === 'string' && INFO_TYPES.includes(f.infoType as AchEvidenceType)) {
+                      setEvType(f.infoType as AchEvidenceType);
+                    }
+                    if (f.credibility === 'H' || f.credibility === 'M' || f.credibility === 'L') {
+                      setEvCred(f.credibility);
+                    }
+                  }}
+                />
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <input
                     type="text"

@@ -32,6 +32,7 @@ import {
   type EnrichedClubMember,
 } from '../utils/club';
 import type { ClubActivityEntry } from '../types/intel';
+import { AiAutofillBar } from './AiAutofillBar';
 
 interface UsersOwnerClubViewProps {
   state: WorkspaceState;
@@ -367,6 +368,39 @@ export function UsersOwnerClubView({
               <X className="h-4 w-4" />
             </button>
           </div>
+
+          <AiAutofillBar
+            kind="club_member"
+            placeholder="Describe role (e.g. Maritime choke-point fellow tracking Red Sea risk)..."
+            seedPrompt={editingMember ? formDesignation : formName}
+            onNotify={onNotify}
+            onFill={(f) => {
+              if (typeof f.displayName === 'string' && !editingMember) setFormName(f.displayName);
+              if (typeof f.designation === 'string' && !(editingMember?.isLiveAccount && !isOwner)) {
+                setFormDesignation(f.designation);
+              }
+              if (typeof f.unit === 'string') setFormUnit(f.unit);
+              if (
+                isOwner &&
+                typeof f.clubTier === 'string' &&
+                TIER_OPTIONS.includes(f.clubTier as ClubTier)
+              ) {
+                setFormTier(f.clubTier as ClubTier);
+              }
+              if (
+                typeof f.statusBadge === 'string' &&
+                STATUS_OPTIONS.includes(f.statusBadge as ClubMemberStatus)
+              ) {
+                setFormStatus(f.statusBadge as ClubMemberStatus);
+              }
+              if (typeof f.bio === 'string') setFormBio(f.bio);
+              if (Array.isArray(f.specialties)) {
+                setFormSpecialties(
+                  f.specialties.filter((s): s is string => typeof s === 'string').join(', ')
+                );
+              }
+            }}
+          />
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
             <label className="block space-y-1">

@@ -1143,6 +1143,259 @@ async function startServer() {
           required: ['codename', 'roleDescription', 'reliability', 'credibility', 'summary'],
         },
       },
+      ach: {
+        sys: 'You are an intelligence methodologist designing an Analysis of Competing Hypotheses (ACH) matrix. Create 3 mutually exclusive hypotheses with Bayesian prior weights summing to 100, plus 4 starter diagnostic rows spanning Statement, Report, Assumption, and Absence of Evidence with pre-scored CC/C/I/II/N/A alignment across H1..H3.',
+        user: `Analytical focus: ${prompt}${context ? `\nCountry / Workspace Context: ${context}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            question: { type: 'string' },
+            hypotheses: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  label: { type: 'string' },
+                  priorPct: { type: 'integer' },
+                },
+                required: ['label', 'priorPct'],
+              },
+            },
+            starterRows: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  statement: { type: 'string' },
+                  infoType: {
+                    type: 'string',
+                    enum: ['Statement', 'Report', 'Assumption', 'Absence of Evidence'],
+                  },
+                  credibility: { type: 'string', enum: ['H', 'M', 'L'] },
+                  sourceRef: { type: 'string' },
+                  cellScores: {
+                    type: 'array',
+                    items: { type: 'string', enum: ['CC', 'C', 'I', 'II', 'N/A'] },
+                  },
+                },
+                required: ['statement', 'infoType', 'credibility', 'sourceRef', 'cellScores'],
+              },
+            },
+          },
+          required: ['title', 'question', 'hypotheses', 'starterRows'],
+        },
+      },
+      ach_row: {
+        sys: 'You are an intelligence analyst structuring a single diagnostic evidence row for an Analysis of Competing Hypotheses (ACH) matrix.',
+        user: `Raw observation: ${prompt}${context ? `\nMatrix context: ${context}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            statement: { type: 'string' },
+            infoType: {
+              type: 'string',
+              enum: ['Statement', 'Report', 'Assumption', 'Absence of Evidence'],
+            },
+            credibility: { type: 'string', enum: ['H', 'M', 'L'] },
+            sourceRef: { type: 'string' },
+          },
+          required: ['statement', 'infoType', 'credibility', 'sourceRef'],
+        },
+      },
+      conclusion: {
+        sys: 'You are a senior intelligence estimator drafting a structured Evidence-to-Conclusion record with calibrated confidence, percentage probability, explicit keystone assumptions, and observable disconfirming triggers.',
+        user: `Analytical topic: ${prompt}${context ? `\nContext: ${context}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            conclusion: { type: 'string' },
+            confidence: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+            probabilityPct: { type: 'integer' },
+            assumptions: { type: 'array', items: { type: 'string' } },
+            disconfirmingIndicators: { type: 'array', items: { type: 'string' } },
+          },
+          required: [
+            'title',
+            'conclusion',
+            'confidence',
+            'probabilityPct',
+            'assumptions',
+            'disconfirmingIndicators',
+          ],
+        },
+      },
+      evidence_link: {
+        sys: 'You are an evidentiary reviewer formatting an evidence link entry with Admiralty source reliability (A-F), evidence class, and distinct independent source group name.',
+        user: `Evidence note: ${prompt}${context ? `\nConclusion context: ${context}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            label: { type: 'string' },
+            evidenceClass: {
+              type: 'string',
+              enum: [
+                'Verified fact',
+                'Multiple-source corroboration',
+                'Single-source reporting',
+                'Analytical inference',
+                'Unverified claim',
+                'Hypothesis',
+              ],
+            },
+            reliability: { type: 'string', enum: ['A', 'B', 'C', 'D', 'E', 'F'] },
+            independentGroup: { type: 'string' },
+            sourceRef: { type: 'string' },
+          },
+          required: ['label', 'evidenceClass', 'reliability', 'independentGroup', 'sourceRef'],
+        },
+      },
+      backtest: {
+        sys: 'You are a quantitative forecasting specialist converting a general topic into a sharp, binary, time-bound, verifiable forecast question with a calibrated point probability (1-99) and uncertainty band (rangeLow < predictedPct < rangeHigh).',
+        user: `Forecast topic: ${prompt}${context ? `\nContext: ${context}` : ''}\nCurrent UTC date: ${new Date().toISOString().slice(0, 10)}`,
+        schema: {
+          type: 'object',
+          properties: {
+            question: { type: 'string' },
+            horizon: { type: 'string' },
+            predictedPct: { type: 'integer' },
+            rangeLow: { type: 'integer' },
+            rangeHigh: { type: 'integer' },
+          },
+          required: ['question', 'horizon', 'predictedPct', 'rangeLow', 'rangeHigh'],
+        },
+      },
+      warning: {
+        sys: 'You are a strategic early-warning duty officer structuring a measurable indicator alert across geopolitical, trade, energy, maritime, political, policy, diplomatic, or natural disaster domains.',
+        user: `Signal / alert note: ${prompt}${context ? `\nCountry context: ${context}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            indicator: { type: 'string' },
+            category: {
+              type: 'string',
+              enum: [
+                'Economic deterioration',
+                'Trade disruptions',
+                'Energy crises',
+                'Maritime & chokepoint disruptions',
+                'Political instability',
+                'Policy shifts',
+                'Diplomatic tensions',
+                'Natural disaster impacts',
+              ],
+            },
+            severity: { type: 'string', enum: ['High', 'Elevated', 'Info'] },
+            sourceReliability: { type: 'string', enum: ['A', 'B', 'C', 'D', 'E', 'F'] },
+            sourceReported: { type: 'string' },
+            previousBaseline: { type: 'string' },
+            currentReading: { type: 'string' },
+            changeNote: { type: 'string' },
+          },
+          required: [
+            'title',
+            'indicator',
+            'category',
+            'severity',
+            'sourceReliability',
+            'sourceReported',
+            'previousBaseline',
+            'currentReading',
+            'changeNote',
+          ],
+        },
+      },
+      entity: {
+        sys: 'You are an intelligence knowledge-graph modeler creating a clean graph node with canonical name, exact entity type, and concise analytical context note.',
+        user: `Entity cue: ${prompt}${context ? `\nContext: ${context}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            type: {
+              type: 'string',
+              enum: [
+                'Country',
+                'Organization',
+                'Public Institution',
+                'Company',
+                'Person',
+                'Event',
+                'Location',
+                'Infrastructure',
+                'Document',
+                'Research Claim',
+                'Source',
+                'Vessel',
+                'Domain',
+              ],
+            },
+            notes: { type: 'string' },
+          },
+          required: ['name', 'type', 'notes'],
+        },
+      },
+      link: {
+        sys: 'You are an intelligence link analyst defining an evidence-backed relationship edge between two knowledge-graph entities.',
+        user: `Relationship note: ${prompt}${context ? `\nEntities / Case context: ${context}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            relationship: { type: 'string' },
+            confidence: { type: 'string', enum: ['Confirmed', 'Assessed', 'Possible'] },
+            source: { type: 'string' },
+            explanation: { type: 'string' },
+          },
+          required: ['relationship', 'confidence', 'source', 'explanation'],
+        },
+      },
+      club_member: {
+        sys: 'You are an intelligence desk roster coordinator drafting an analyst profile for the Users & Owner Club directory. Do not assign Owner tier; use Analyst, Senior Fellow, or Collaborator.',
+        user: `Role / member cue: ${prompt}${context ? `\nContext: ${context}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            displayName: { type: 'string' },
+            designation: { type: 'string' },
+            unit: { type: 'string' },
+            clubTier: { type: 'string', enum: ['Senior Fellow', 'Analyst', 'Collaborator'] },
+            statusBadge: { type: 'string', enum: ['Active', 'On Mission', 'Offline'] },
+            bio: { type: 'string' },
+            specialties: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['displayName', 'designation', 'unit', 'clubTier', 'statusBadge', 'bio', 'specialties'],
+        },
+      },
+      geoint_pin: {
+        sys: 'You are a GEOINT imagery and facility analyst returning accurate real-world decimal coordinates, standard facility category, confidence level, and neutral imagery cue note.',
+        user: `Facility / location: ${prompt}${context ? `\nContext: ${context}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            category: {
+              type: 'string',
+              enum: [
+                'Infrastructure',
+                'Port',
+                'Energy',
+                'Border Crossing',
+                'Logistics',
+                'Diplomatic',
+                'Agricultural',
+                'Observation',
+              ],
+            },
+            confidence: { type: 'string', enum: ['Verified', 'Probable', 'Unverified'] },
+            lat: { type: 'number' },
+            lng: { type: 'number' },
+            notes: { type: 'string' },
+          },
+          required: ['title', 'category', 'confidence', 'lat', 'lng', 'notes'],
+        },
+      },
     };
 
     const spec = specs[kind];
@@ -1161,6 +1414,228 @@ async function startServer() {
       fields: result.data,
       generatedAt: new Date().toISOString(),
     });
+  });
+
+  // AI ACH Diagnosticity & Matrix Scoring Assistant
+  app.post('/api/ai/ach-assist', async (req: Request, res: Response) => {
+    const mode = req.body?.mode === 'evaluate_cells' ? 'evaluate_cells' : 'suggest_rows';
+    const question =
+      typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 600) : '';
+    const workspaceContext =
+      typeof req.body?.workspaceContext === 'string'
+        ? req.body.workspaceContext.trim().slice(0, 6000)
+        : '';
+    const hypotheses = Array.isArray(req.body?.hypotheses)
+      ? (req.body.hypotheses as Array<{ id?: string; code?: string; label?: string }>)
+          .slice(0, 8)
+          .map((h, i) => ({
+            id: String(h.id ?? ''),
+            code: String(h.code ?? `H${i + 1}`),
+            label: String(h.label ?? '').slice(0, 240),
+          }))
+      : [];
+    const existingRows = Array.isArray(req.body?.existingRows)
+      ? (
+          req.body.existingRows as Array<{
+            id?: string;
+            statement?: string;
+            infoType?: string;
+            credibility?: string;
+          }>
+        )
+          .slice(0, 24)
+          .map((r) => ({
+            id: String(r.id ?? ''),
+            statement: String(r.statement ?? '').slice(0, 280),
+            infoType: String(r.infoType ?? 'Report'),
+            credibility: String(r.credibility ?? 'M'),
+          }))
+      : [];
+
+    if (!question || hypotheses.length < 2) {
+      res.status(400).json({ error: 'ACH question and at least 2 hypotheses are required.' });
+      return;
+    }
+
+    const hypLines = hypotheses.map((h) => `${h.code}: ${h.label}`).join('\n');
+
+    if (mode === 'evaluate_cells') {
+      const prompt = [
+        `Analytical Question: ${question}`,
+        `Hypotheses:\n${hypLines}`,
+        `Evidence Rows to Evaluate:\n${existingRows
+          .map((r) => `- [${r.id}] (${r.infoType}, Cred ${r.credibility}) ${r.statement}`)
+          .join('\n')}`,
+        workspaceContext ? `Workspace Evidence:\n${workspaceContext}` : '',
+        'Score every row against every hypothesis code using CC, C, I, II, or N/A based on disconfirming diagnosticity rather than confirmation bias.',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const result = await runStructuredAi(
+        'You are a structured-analytic techniques instructor evaluating Analysis of Competing Hypotheses (ACH) matrices. Emphasize falsification (I/II) where evidence contradicts a hypothesis.',
+        prompt,
+        {
+          type: 'object',
+          properties: {
+            rationale: { type: 'string' },
+            cellUpdates: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  rowId: { type: 'string' },
+                  cellScores: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        hypCode: { type: 'string' },
+                        score: { type: 'string', enum: ['CC', 'C', 'I', 'II', 'N/A'] },
+                      },
+                      required: ['hypCode', 'score'],
+                    },
+                  },
+                },
+                required: ['rowId', 'cellScores'],
+              },
+            },
+          },
+          required: ['rationale', 'cellUpdates'],
+        }
+      );
+
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json({ mode, ...result.data, generatedAt: new Date().toISOString() });
+      return;
+    }
+
+    const prompt = [
+      `Analytical Question: ${question}`,
+      `Competing Hypotheses:\n${hypLines}`,
+      existingRows.length > 0
+        ? `Already Logged Evidence:\n${existingRows.map((r) => `- ${r.statement}`).join('\n')}`
+        : '',
+      workspaceContext ? `Workspace Evidence:\n${workspaceContext}` : '',
+      'Propose 3 high-diagnosticity new rows (vary Statement, Report, Assumption, and Absence of Evidence) that sharply separate the hypotheses, along with CC/C/I/II/N/A scores per hypothesis code.',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const result = await runStructuredAi(
+      'You are a structured-analytic techniques instructor specializing in Analysis of Competing Hypotheses (ACH). Generate non-redundant, disconfirming, diagnostic evidence rows and notable absences of expected evidence.',
+      prompt,
+      {
+        type: 'object',
+        properties: {
+          suggestedRows: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                statement: { type: 'string' },
+                infoType: {
+                  type: 'string',
+                  enum: ['Statement', 'Report', 'Assumption', 'Absence of Evidence'],
+                },
+                credibility: { type: 'string', enum: ['H', 'M', 'L'] },
+                sourceRef: { type: 'string' },
+                cellScores: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      hypCode: { type: 'string' },
+                      score: { type: 'string', enum: ['CC', 'C', 'I', 'II', 'N/A'] },
+                    },
+                    required: ['hypCode', 'score'],
+                  },
+                },
+              },
+              required: ['statement', 'infoType', 'credibility', 'sourceRef', 'cellScores'],
+            },
+          },
+        },
+        required: ['suggestedRows'],
+      }
+    );
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ mode, ...result.data, generatedAt: new Date().toISOString() });
+  });
+
+  // AI Red-Team Devil's Advocate & Assumption Challenge Generator
+  app.post('/api/ai/redteam-critique', async (req: Request, res: Response) => {
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 300) : '';
+    const conclusion =
+      typeof req.body?.conclusion === 'string' ? req.body.conclusion.trim().slice(0, 2000) : '';
+    const confidence =
+      typeof req.body?.confidence === 'string' ? req.body.confidence.trim() : 'Moderate';
+    const probabilityPct = Number(req.body?.probabilityPct ?? 60);
+    const supportingSummary =
+      typeof req.body?.supportingSummary === 'string'
+        ? req.body.supportingSummary.trim().slice(0, 4000)
+        : '';
+    const contradictorySummary =
+      typeof req.body?.contradictorySummary === 'string'
+        ? req.body.contradictorySummary.trim().slice(0, 4000)
+        : '';
+    const assumptions = Array.isArray(req.body?.assumptions)
+      ? (req.body.assumptions as string[]).slice(0, 12)
+      : [];
+    const disconfirmingIndicators = Array.isArray(req.body?.disconfirmingIndicators)
+      ? (req.body.disconfirmingIndicators as string[]).slice(0, 12)
+      : [];
+
+    if (!title || !conclusion) {
+      res.status(400).json({ error: 'Provide an analytical conclusion headline and judgment first.' });
+      return;
+    }
+
+    const prompt = [
+      `Conclusion Headline: ${title}`,
+      `Judgment (${confidence} confidence, ${probabilityPct}%): ${conclusion}`,
+      `Supporting Evidence:\n${supportingSummary || 'None linked'}`,
+      `Contradictory Evidence:\n${contradictorySummary || 'None linked'}`,
+      `Current Assumptions:\n${assumptions.join('\n') || 'None'}`,
+      `Current Disconfirming Triggers:\n${disconfirmingIndicators.join('\n') || 'None'}`,
+    ].join('\n\n');
+
+    const result = await runStructuredAi(
+      'You are an institutional Red-Team Devil’s Advocate reviewing intelligence judgments for confirmation bias, circular reporting, brittle assumptions, and overconfidence. Provide sharp, falsifiable challenges and missing assumptions/triggers.',
+      prompt,
+      {
+        type: 'object',
+        properties: {
+          critique: { type: 'string' },
+          weakestAssumption: { type: 'string' },
+          alternativeHypothesis: { type: 'string' },
+          disconfirmingTrigger: { type: 'string' },
+          suggestedAssumptions: { type: 'array', items: { type: 'string' } },
+          suggestedDisconfirmingIndicators: { type: 'array', items: { type: 'string' } },
+        },
+        required: [
+          'critique',
+          'weakestAssumption',
+          'alternativeHypothesis',
+          'disconfirmingTrigger',
+          'suggestedAssumptions',
+          'suggestedDisconfirmingIndicators',
+        ],
+      }
+    );
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ...result.data, generatedAt: new Date().toISOString() });
   });
 
   // Meridian AI Directorate — 8 Specialized Evidence-Linked Analyst Workflows

@@ -3,6 +3,7 @@ import { Link2, Plus, Route, Trash2 } from 'lucide-react';
 import type { EntityLink, EntityType, IntelEntity } from '../types/intel';
 import { computeNetworkCentrality } from '../utils/analytics';
 import { findShortestEntityPath } from '../utils/intelEngines';
+import { AiAutofillBar } from './AiAutofillBar';
 
 interface LinkGraphPanelProps {
   caseId: string;
@@ -517,6 +518,18 @@ export function LinkGraphPanel({
               <Plus className="h-3.5 w-3.5 text-[#0F4C5C]" />
               Add Knowledge Graph Node
             </h3>
+            <AiAutofillBar
+              kind="entity"
+              placeholder="Describe node (e.g. Port of Rotterdam Authority)..."
+              seedPrompt={newName}
+              onFill={(f) => {
+                if (typeof f.name === 'string') setNewName(f.name);
+                if (typeof f.type === 'string' && ENTITY_TYPES.includes(f.type as EntityType)) {
+                  setNewType(f.type as EntityType);
+                }
+                if (typeof f.notes === 'string') setNewNotes(f.notes);
+              }}
+            />
             <input
               type="text"
               value={newName}
@@ -562,6 +575,22 @@ export function LinkGraphPanel({
               <Link2 className="h-3.5 w-3.5 text-[#0F4C5C]" />
               Connect Entities (Evidence-Linked)
             </h3>
+            <AiAutofillBar
+              kind="link"
+              placeholder="Describe connection (e.g. regulates cold-chain inspection slots)..."
+              seedPrompt={relationship}
+              context={`${entities.find((e) => e.id === fromId)?.name ?? 'Source'} -> ${
+                entities.find((e) => e.id === toId)?.name ?? 'Target'
+              }`}
+              onFill={(f) => {
+                if (typeof f.relationship === 'string') setRelationship(f.relationship);
+                if (f.confidence === 'Confirmed' || f.confidence === 'Assessed' || f.confidence === 'Possible') {
+                  setConfidence(f.confidence);
+                }
+                if (typeof f.source === 'string') setLinkSource(f.source);
+                if (typeof f.explanation === 'string') setLinkExplanation(f.explanation);
+              }}
+            />
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={fromId}

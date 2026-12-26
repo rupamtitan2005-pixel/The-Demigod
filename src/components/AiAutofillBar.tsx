@@ -8,7 +8,7 @@ interface AiAutofillBarProps {
   context?: string;
   seedPrompt?: string;
   buttonLabel?: string;
-  onFill: (fields: Record<string, string | number | string[]>) => void;
+  onFill: (fields: Record<string, unknown>) => void;
   onNotify?: (msg: string) => void;
 }
 

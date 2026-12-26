@@ -295,11 +295,26 @@ export function buildConferenceRoomUrl(roomId: string, audioOnly = false): strin
   return `https://meet.jit.si/${safeRoom}${hash}`;
 }
 
-export type AutofillKind = 'case' | 'country' | 'research' | 'timeline' | 'humint';
+export type AutofillKind =
+  | 'case'
+  | 'country'
+  | 'research'
+  | 'timeline'
+  | 'humint'
+  | 'ach'
+  | 'ach_row'
+  | 'conclusion'
+  | 'evidence_link'
+  | 'backtest'
+  | 'warning'
+  | 'entity'
+  | 'link'
+  | 'club_member'
+  | 'geoint_pin';
 
 export interface AutofillResponse {
   kind: AutofillKind;
-  fields: Record<string, string | number | string[]>;
+  fields: Record<string, unknown>;
   generatedAt: string;
 }
 
@@ -309,4 +324,58 @@ export async function autofillEntryAi(payload: {
   context?: string;
 }): Promise<AutofillResponse> {
   return postJson<AutofillResponse>('/api/ai/autofill', payload);
+}
+
+export interface AchAssistCellPair {
+  hypCode: string;
+  score: 'CC' | 'C' | 'I' | 'II' | 'N/A';
+}
+
+export interface AchSuggestedRow {
+  statement: string;
+  infoType: 'Statement' | 'Report' | 'Assumption' | 'Absence of Evidence';
+  credibility: 'H' | 'M' | 'L';
+  sourceRef: string;
+  cellScores: AchAssistCellPair[];
+}
+
+export interface AchAssistResponse {
+  mode: 'suggest_rows' | 'evaluate_cells';
+  suggestedRows?: AchSuggestedRow[];
+  rationale?: string;
+  cellUpdates?: Array<{ rowId: string; cellScores: AchAssistCellPair[] }>;
+  generatedAt: string;
+}
+
+export async function runAchAssistAi(payload: {
+  mode: 'suggest_rows' | 'evaluate_cells';
+  question: string;
+  hypotheses: Array<{ id: string; code: string; label: string }>;
+  existingRows: Array<{ id: string; statement: string; infoType: string; credibility: string }>;
+  workspaceContext?: string;
+}): Promise<AchAssistResponse> {
+  return postJson<AchAssistResponse>('/api/ai/ach-assist', payload);
+}
+
+export interface RedTeamCritiqueResponse {
+  critique: string;
+  weakestAssumption: string;
+  alternativeHypothesis: string;
+  disconfirmingTrigger: string;
+  suggestedAssumptions: string[];
+  suggestedDisconfirmingIndicators: string[];
+  generatedAt: string;
+}
+
+export async function runRedTeamCritiqueAi(payload: {
+  title: string;
+  conclusion: string;
+  confidence: string;
+  probabilityPct: number;
+  supportingSummary: string;
+  contradictorySummary: string;
+  assumptions: string[];
+  disconfirmingIndicators: string[];
+}): Promise<RedTeamCritiqueResponse> {
+  return postJson<RedTeamCritiqueResponse>('/api/ai/redteam-critique', payload);
 }

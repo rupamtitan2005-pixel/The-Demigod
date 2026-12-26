@@ -445,3 +445,181 @@ export function computeBacktestMetrics(
     calibrationBuckets,
   };
 }
+
+const VALID_CELL_SCORES: AchCellScore[] = ['CC', 'C', 'I', 'II', 'N/A'];
+const VALID_INFO_TYPES: AchMatrix['evidenceRows'][number]['infoType'][] = [
+  'Statement',
+  'Report',
+  'Assumption',
+  'Absence of Evidence',
+];
+
+export function normalizeAchCellScore(raw: unknown): AchCellScore {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().toUpperCase();
+    if (trimmed === 'N/A' || trimmed === 'NA') return 'N/A';
+    if (VALID_CELL_SCORES.includes(trimmed as AchCellScore)) {
+      return trimmed as AchCellScore;
+    }
+  }
+  return 'N/A';
+}
+
+export function normalizeAchCredibility(raw: unknown): AchCredibility {
+  if (typeof raw === 'string') {
+    const upper = raw.trim().toUpperCase();
+    if (upper === 'H' || upper === 'M' || upper === 'L') return upper;
+  }
+  return 'M';
+}
+
+export function normalizeAchInfoType(
+  raw: unknown
+): AchMatrix['evidenceRows'][number]['infoType'] {
+  if (typeof raw === 'string') {
+    const found = VALID_INFO_TYPES.find((t) => t.toLowerCase() === raw.trim().toLowerCase());
+    if (found) return found;
+  }
+  return 'Report';
+}
+
+export function buildAiAchSeedParts(
+  matrixId: string,
+  fields: Record<string, unknown>,
+  dateStr: string
+): {
+  hypotheses: AchMatrix['hypotheses'];
+  evidenceRows: AchMatrix['evidenceRows'];
+} {
+  const rawHyps = Array.isArray(fields.hypotheses) ? fields.hypotheses : [];
+  const hypotheses: AchMatrix['hypotheses'] =
+    rawHyps.length >= 2
+      ? rawHyps.slice(0, 6).map((item, idx) => {
+          const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+          return {
+            id: `${matrixId}-h${idx + 1}`,
+            code: `H${idx + 1}`,
+            label:
+              typeof obj.label === 'string' && obj.label.trim()
+                ? obj.label.trim()
+                : `Competing Hypothesis ${idx + 1}`,
+            priorPct: Math.min(99, Math.max(1, Number(obj.priorPct) || Math.round(100 / Math.max(2, rawHyps.length)))),
+          };
+        })
+      : [
+          { id: `${matrixId}-h1`, code: 'H1', label: 'Primary institutional / structural driver', priorPct: 50 },
+          { id: `${matrixId}-h2`, code: 'H2', label: 'External shock or deliberate actor intervention', priorPct: 50 },
+        ];
+
+  const rawRows = Array.isArray(fields.starterRows) ? fields.starterRows : [];
+  const evidenceRows: AchMatrix['evidenceRows'] = rawRows
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .slice(0, 10)
+    .map((obj, rIdx) => {
+      const cellArray = Array.isArray(obj.cellScores) ? obj.cellScores : [];
+      const scores: Record<string, AchCellScore> = {};
+      hypotheses.forEach((h, hIdx) => {
+        scores[h.id] = normalizeAchCellScore(cellArray[hIdx]);
+      });
+      return {
+        id: `${matrixId}-ev-${rIdx + 1}`,
+        statement:
+          typeof obj.statement === 'string' && obj.statement.trim()
+            ? obj.statement.trim()
+            : 'Desk observation',
+        infoType: normalizeAchInfoType(obj.infoType),
+        credibility: normalizeAchCredibility(obj.credibility),
+        sourceRef:
+          typeof obj.sourceRef === 'string' && obj.sourceRef.trim()
+            ? obj.sourceRef.trim()
+            : 'AI Structured Draft',
+        dateStr,
+        scores,
+      };
+    });
+
+  return { hypotheses, evidenceRows };
+}
+
+export function mergeAiSuggestedAchRows(
+  matrix: AchMatrix,
+  suggestedRows: Array<{
+    statement: string;
+    infoType: unknown;
+    credibility: unknown;
+    sourceRef: string;
+    cellScores: Array<{ hypCode: string; score: unknown }>;
+  }>,
+  dateStr: string
+): AchMatrix {
+  const existingNormalized = new Set(
+    matrix.evidenceRows.map((r) => r.statement.trim().toLowerCase())
+  );
+  const newRows: AchMatrix['evidenceRows'] = [];
+
+  suggestedRows.forEach((sr, idx) => {
+    const cleanStatement = String(sr.statement || '').trim();
+    if (!cleanStatement || existingNormalized.has(cleanStatement.toLowerCase())) return;
+    existingNormalized.add(cleanStatement.toLowerCase());
+
+    const byCode = new Map<string, AchCellScore>();
+    for (const pair of sr.cellScores || []) {
+      byCode.set(String(pair.hypCode || '').trim().toUpperCase(), normalizeAchCellScore(pair.score));
+    }
+
+    const scores: Record<string, AchCellScore> = {};
+    for (const h of matrix.hypotheses) {
+      scores[h.id] = byCode.get(h.code.toUpperCase()) ?? 'N/A';
+    }
+
+    newRows.push({
+      id: `ev-${Date.now()}-${idx}`,
+      statement: cleanStatement,
+      infoType: normalizeAchInfoType(sr.infoType),
+      credibility: normalizeAchCredibility(sr.credibility),
+      sourceRef: String(sr.sourceRef || '').trim() || 'AI Diagnostic Assist',
+      dateStr,
+      scores,
+    });
+  });
+
+  return {
+    ...matrix,
+    updatedAt: dateStr,
+    evidenceRows: [...matrix.evidenceRows, ...newRows],
+  };
+}
+
+export function applyAiAchCellUpdates(
+  matrix: AchMatrix,
+  cellUpdates: Array<{
+    rowId: string;
+    cellScores: Array<{ hypCode: string; score: unknown }>;
+  }>,
+  dateStr: string
+): AchMatrix {
+  const updateMap = new Map<string, Map<string, AchCellScore>>();
+  for (const u of cellUpdates || []) {
+    const inner = new Map<string, AchCellScore>();
+    for (const pair of u.cellScores || []) {
+      inner.set(String(pair.hypCode || '').trim().toUpperCase(), normalizeAchCellScore(pair.score));
+    }
+    updateMap.set(u.rowId, inner);
+  }
+
+  return {
+    ...matrix,
+    updatedAt: dateStr,
+    evidenceRows: matrix.evidenceRows.map((row) => {
+      const patch = updateMap.get(row.id);
+      if (!patch) return row;
+      const nextScores = { ...row.scores };
+      for (const h of matrix.hypotheses) {
+        const val = patch.get(h.code.toUpperCase());
+        if (val) nextScores[h.id] = val;
+      }
+      return { ...row, scores: nextScores };
+    }),
+  };
+}
+
