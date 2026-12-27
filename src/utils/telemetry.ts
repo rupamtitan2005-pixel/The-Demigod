@@ -1,0 +1,280 @@
+export type LiveRouteDisplayMode = 'off' | 'selected' | 'all';
+export type LiveDomainKey = 'FLT' | 'MIL' | 'SEA' | 'SAT' | 'REF';
+
+export interface LiveAssetVisibility {
+  FLT: boolean;
+  MIL: boolean;
+  SEA: boolean;
+  SAT: boolean;
+  REF: boolean;
+}
+
+export interface LiveTelemetryFilters {
+  query: string;
+  country: string;
+  departure: string;
+  landing: string;
+}
+
+export interface TelemetryAirportInfo {
+  icao: string;
+  iata?: string;
+  name: string;
+  countryCode?: string;
+  regionName?: string;
+  lat?: number;
+  lng?: number;
+}
+
+export interface LiveAssetDetailsResponse {
+  id: string;
+  callsign: string;
+  type: 'flight' | 'vessel' | 'satellite' | 'submarine';
+  registry: {
+    registration?: string;
+    manufacturer?: string;
+    model?: string;
+    icaoType?: string;
+    registeredOwner?: string;
+    operatorFlagCode?: string;
+    modeS?: string;
+    mmsi?: string;
+    imo?: string;
+    shipType?: string;
+    flagCountry?: string;
+    source: string;
+  };
+  route: {
+    raw?: string;
+    origin?: TelemetryAirportInfo;
+    destination?: TelemetryAirportInfo;
+    destinationLabel?: string;
+    source: string;
+  };
+  crewPrivacyNotice: string;
+  fetchedAt: string;
+}
+
+export interface AssetDossierAiResponse {
+  crewStatus: string;
+  typicalCrewRoles: string[];
+  homeBaseHangar: string;
+  maintenanceHub: string;
+  operatorOverview: string;
+  aircraftOrVesselSpecs: string;
+  typicalRoutes: string;
+  dataTransparency: string;
+  generatedAt: string;
+}
+
+export interface TelemetrySearchAiResponse {
+  country: string;
+  departure: string;
+  landing: string;
+  keyword: string;
+  domain: 'ALL' | LiveDomainKey;
+  scanLat?: number;
+  scanLng?: number;
+  scanLabel?: string;
+  rationale: string;
+  generatedAt: string;
+}
+
+export interface GeoHubRef {
+  label: string;
+  country: string;
+  code: string;
+  lat: number;
+  lng: number;
+  aliases: string[];
+}
+
+export const GLOBAL_TELEMETRY_HUBS: GeoHubRef[] = [
+  { label: 'United States (East / JFK)', country: 'United States', code: 'KJFK', lat: 40.6413, lng: -73.7781, aliases: ['usa', 'us', 'united states', 'america', 'jfk', 'new york', 'nyc', 'kjfk'] },
+  { label: 'United States (West / LAX)', country: 'United States', code: 'KLAX', lat: 33.9416, lng: -118.4085, aliases: ['lax', 'los angeles', 'california', 'klax'] },
+  { label: 'United States (ORD / Chicago)', country: 'United States', code: 'KORD', lat: 41.9742, lng: -87.9073, aliases: ['ord', 'chicago', 'kord'] },
+  { label: 'United States (DFW / Dallas)', country: 'United States', code: 'KDFW', lat: 32.8998, lng: -97.0403, aliases: ['dfw', 'dallas', 'kdfw'] },
+  { label: 'United Kingdom (London / LHR)', country: 'United Kingdom', code: 'EGLL', lat: 51.47, lng: -0.4543, aliases: ['uk', 'gb', 'britain', 'england', 'united kingdom', 'london', 'heathrow', 'lhr', 'egll'] },
+  { label: 'France (Paris / CDG)', country: 'France', code: 'LFPG', lat: 49.0097, lng: 2.5479, aliases: ['france', 'fr', 'paris', 'cdg', 'lfpg'] },
+  { label: 'Germany (Frankfurt / FRA)', country: 'Germany', code: 'EDDF', lat: 50.0379, lng: 8.5622, aliases: ['germany', 'de', 'frankfurt', 'fra', 'eddf', 'berlin', 'munich'] },
+  { label: 'Netherlands (Amsterdam / AMS)', country: 'Netherlands', code: 'EHAM', lat: 52.3105, lng: 4.7683, aliases: ['netherlands', 'nl', 'holland', 'amsterdam', 'schiphol', 'ams', 'eham', 'rotterdam'] },
+  { label: 'Spain (Madrid / MAD)', country: 'Spain', code: 'LEMD', lat: 40.4983, lng: -3.5676, aliases: ['spain', 'es', 'madrid', 'mad', 'lemd', 'barcelona'] },
+  { label: 'Italy (Rome / FCO)', country: 'Italy', code: 'LIRF', lat: 41.8003, lng: 12.2389, aliases: ['italy', 'it', 'rome', 'fco', 'lirf', 'milan'] },
+  { label: 'Turkey (Istanbul / IST)', country: 'Turkey', code: 'LTFM', lat: 41.2753, lng: 28.7519, aliases: ['turkey', 'tr', 'istanbul', 'ist', 'ltfm', 'ankara'] },
+  { label: 'Russia (Moscow / SVO)', country: 'Russia', code: 'UUEE', lat: 55.9726, lng: 37.4146, aliases: ['russia', 'ru', 'moscow', 'svo', 'uuee'] },
+  { label: 'UAE (Dubai / DXB)', country: 'United Arab Emirates', code: 'OMDB', lat: 25.2532, lng: 55.3657, aliases: ['uae', 'ae', 'dubai', 'dxb', 'omdb', 'abu dhabi', 'auh', 'emirates'] },
+  { label: 'Qatar (Doha / DOH)', country: 'Qatar', code: 'OTHH', lat: 25.2731, lng: 51.6081, aliases: ['qatar', 'qa', 'doha', 'doh', 'othh', 'hamad'] },
+  { label: 'Saudi Arabia (Riyadh / RUH)', country: 'Saudi Arabia', code: 'OERK', lat: 24.9576, lng: 46.6988, aliases: ['saudi', 'saudi arabia', 'sa', 'riyadh', 'ruh', 'oerk', 'jeddah'] },
+  { label: 'Israel (Tel Aviv / TLV)', country: 'Israel', code: 'LLBG', lat: 32.0055, lng: 34.8854, aliases: ['israel', 'il', 'tel aviv', 'tlv', 'llbg'] },
+  { label: 'Egypt (Cairo / CAI)', country: 'Egypt', code: 'HECA', lat: 30.1219, lng: 31.4056, aliases: ['egypt', 'eg', 'cairo', 'cai', 'heca', 'suez'] },
+  { label: 'India (Delhi / DEL)', country: 'India', code: 'VIDP', lat: 28.5562, lng: 77.1, aliases: ['india', 'in', 'delhi', 'new delhi', 'del', 'vidp'] },
+  { label: 'India (Mumbai / BOM)', country: 'India', code: 'VABB', lat: 19.0896, lng: 72.8656, aliases: ['mumbai', 'bom', 'vabb', 'bombay'] },
+  { label: 'India (Bengaluru / BLR)', country: 'India', code: 'VOBL', lat: 13.1986, lng: 77.7066, aliases: ['bengaluru', 'bangalore', 'blr', 'vobl'] },
+  { label: 'India (Kolkata / CCU)', country: 'India', code: 'VECC', lat: 22.652, lng: 88.4463, aliases: ['kolkata', 'ccu', 'vecc', 'calcutta'] },
+  { label: 'Pakistan (Karachi / KHI)', country: 'Pakistan', code: 'OPKC', lat: 24.9065, lng: 67.1608, aliases: ['pakistan', 'pk', 'karachi', 'khi', 'opkc', 'islamabad'] },
+  { label: 'Singapore (Changi / SIN)', country: 'Singapore', code: 'WSSS', lat: 1.3644, lng: 103.9915, aliases: ['singapore', 'sg', 'changi', 'sin', 'wsss', 'malacca'] },
+  { label: 'Malaysia (Kuala Lumpur / KUL)', country: 'Malaysia', code: 'WMKK', lat: 2.7456, lng: 101.7099, aliases: ['malaysia', 'my', 'kuala lumpur', 'kul', 'wmkk'] },
+  { label: 'Thailand (Bangkok / BKK)', country: 'Thailand', code: 'VTBS', lat: 13.69, lng: 100.7501, aliases: ['thailand', 'th', 'bangkok', 'bkk', 'vtbs'] },
+  { label: 'China (Beijing / PEK)', country: 'China', code: 'ZBAA', lat: 40.0799, lng: 116.6031, aliases: ['china', 'cn', 'beijing', 'pek', 'zbaa', 'shanghai', 'pvg'] },
+  { label: 'Hong Kong (HKG)', country: 'Hong Kong', code: 'VHHH', lat: 22.308, lng: 113.9185, aliases: ['hong kong', 'hk', 'hkg', 'vhhh'] },
+  { label: 'Japan (Tokyo / HND)', country: 'Japan', code: 'RJTT', lat: 35.5494, lng: 139.7798, aliases: ['japan', 'jp', 'tokyo', 'haneda', 'narita', 'hnd', 'nrt', 'rjtt', 'rjaa'] },
+  { label: 'South Korea (Seoul / ICN)', country: 'South Korea', code: 'RKSI', lat: 37.4602, lng: 126.4407, aliases: ['south korea', 'korea', 'kr', 'seoul', 'incheon', 'icn', 'rksi'] },
+  { label: 'Taiwan (Taipei / TPE)', country: 'Taiwan', code: 'RCTP', lat: 25.0777, lng: 121.2328, aliases: ['taiwan', 'tw', 'taipei', 'tpe', 'rctp'] },
+  { label: 'Australia (Sydney / SYD)', country: 'Australia', code: 'YSSY', lat: -33.9399, lng: 151.1753, aliases: ['australia', 'au', 'sydney', 'syd', 'yssy', 'melbourne'] },
+  { label: 'Brazil (São Paulo / GRU)', country: 'Brazil', code: 'SBGR', lat: -23.4356, lng: -46.4731, aliases: ['brazil', 'br', 'sao paulo', 'gru', 'sbgr', 'rio'] },
+  { label: 'South Africa (Johannesburg / JNB)', country: 'South Africa', code: 'FAOR', lat: -26.1367, lng: 28.2411, aliases: ['south africa', 'za', 'johannesburg', 'jnb', 'faor', 'cape town'] },
+  { label: 'Canada (Toronto / YYZ)', country: 'Canada', code: 'CYYZ', lat: 43.6777, lng: -79.6248, aliases: ['canada', 'ca', 'toronto', 'yyz', 'cyyz', 'vancouver'] },
+  { label: 'Finland (Helsinki / HEL)', country: 'Finland', code: 'EFHK', lat: 60.3172, lng: 24.9633, aliases: ['finland', 'fi', 'helsinki', 'hel', 'efhk', 'fihel', 'baltic'] },
+  { label: 'Sweden (Stockholm / ARN)', country: 'Sweden', code: 'ESSA', lat: 59.6519, lng: 17.9186, aliases: ['sweden', 'se', 'stockholm', 'arn', 'essa', 'sesto'] },
+  { label: 'Poland (Gdansk / GDN)', country: 'Poland', code: 'EPGD', lat: 54.3776, lng: 18.4662, aliases: ['poland', 'pl', 'gdansk', 'plgdn', 'warsaw'] },
+  { label: 'Norway (Oslo / OSL)', country: 'Norway', code: 'ENGM', lat: 60.1976, lng: 11.1004, aliases: ['norway', 'no', 'oslo', 'osl', 'engm'] },
+  { label: 'Switzerland (Zurich / ZRH)', country: 'Switzerland', code: 'LSZH', lat: 47.4647, lng: 8.5492, aliases: ['switzerland', 'ch', 'zurich', 'zrh', 'lszh', 'geneva'] },
+  { label: 'Ukraine (Kyiv Region)', country: 'Ukraine', code: 'UKBB', lat: 50.345, lng: 30.8947, aliases: ['ukraine', 'ua', 'kyiv', 'kiev', 'ukbb'] },
+  { label: 'Indonesia (Jakarta / CGK)', country: 'Indonesia', code: 'WIII', lat: -6.1256, lng: 106.6559, aliases: ['indonesia', 'id', 'jakarta', 'cgk', 'wiii'] },
+  { label: 'Iran (Tehran / IKA)', country: 'Iran', code: 'OIIE', lat: 35.4161, lng: 51.1522, aliases: ['iran', 'ir', 'tehran', 'ika', 'oiie', 'hormuz'] },
+];
+
+export const DEFAULT_ASSET_VISIBILITY: LiveAssetVisibility = {
+  FLT: true,
+  MIL: true,
+  SEA: true,
+  SAT: true,
+  REF: false,
+};
+
+export interface FilterableAsset {
+  id: string;
+  callsign: string;
+  type: 'Satellite' | 'Vessel' | 'Airborne' | 'Submarine' | 'Ground Unit';
+  military?: boolean;
+  verifiedLive?: boolean;
+  originCountry?: string;
+  organization?: string;
+  registration?: string;
+  aircraftOrVesselType?: string;
+  destination?: string;
+  origin?: string;
+  routeLabel?: string;
+  mission: string;
+  mmsi?: string;
+  imo?: string;
+  squawk?: string;
+}
+
+export function getAssetDomainKey(asset: FilterableAsset): LiveDomainKey {
+  if (asset.verifiedLive === false) return 'REF';
+  if (asset.type === 'Satellite') return 'SAT';
+  if (asset.type === 'Airborne' && asset.military) return 'MIL';
+  if (asset.type === 'Airborne') return 'FLT';
+  return 'SEA';
+}
+
+export function resolveGeoHub(query: string): GeoHubRef | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+  const exact = GLOBAL_TELEMETRY_HUBS.find(
+    (h) =>
+      h.code.toLowerCase() === q ||
+      h.country.toLowerCase() === q ||
+      h.aliases.some((a) => a === q)
+  );
+  if (exact) return exact;
+  return (
+    GLOBAL_TELEMETRY_HUBS.find(
+      (h) =>
+        h.country.toLowerCase().includes(q) ||
+        h.label.toLowerCase().includes(q) ||
+        h.aliases.some((a) => a.includes(q) || q.includes(a))
+    ) ?? null
+  );
+}
+
+export function inferCountryKeywords(countryInput: string): string[] {
+  const q = countryInput.trim().toLowerCase();
+  if (!q) return [];
+  const terms = new Set<string>([q]);
+  for (const hub of GLOBAL_TELEMETRY_HUBS) {
+    if (
+      hub.country.toLowerCase().includes(q) ||
+      hub.aliases.some((a) => a === q || (q.length >= 3 && a.includes(q)))
+    ) {
+      terms.add(hub.country.toLowerCase());
+      terms.add(hub.code.toLowerCase());
+      hub.aliases.forEach((a) => {
+        if (a.length >= 2) terms.add(a);
+      });
+    }
+  }
+  return Array.from(terms);
+}
+
+export function matchesAssetFilters(
+  asset: FilterableAsset,
+  visibility: LiveAssetVisibility,
+  filters: LiveTelemetryFilters,
+  domainFocus: 'ALL' | LiveDomainKey = 'ALL'
+): boolean {
+  const dk = getAssetDomainKey(asset);
+  if (!visibility[dk]) return false;
+  if (domainFocus !== 'ALL' && dk !== domainFocus) return false;
+
+  const haystack = [
+    asset.callsign,
+    asset.originCountry,
+    asset.organization,
+    asset.registration,
+    asset.aircraftOrVesselType,
+    asset.origin,
+    asset.destination,
+    asset.routeLabel,
+    asset.mission,
+    asset.mmsi,
+    asset.imo,
+    asset.squawk,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  const q = filters.query.trim().toLowerCase();
+  if (q && !haystack.includes(q)) return false;
+
+  const countryTerms = inferCountryKeywords(filters.country);
+  if (countryTerms.length > 0 && !countryTerms.some((t) => haystack.includes(t))) {
+    return false;
+  }
+
+  const dep = filters.departure.trim().toLowerCase();
+  if (dep) {
+    const depTerms = inferCountryKeywords(dep);
+    const depText = [asset.origin, asset.originCountry, asset.routeLabel, asset.mission, asset.organization]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if (!depTerms.some((t) => depText.includes(t))) return false;
+  }
+
+  const arr = filters.landing.trim().toLowerCase();
+  if (arr) {
+    const arrTerms = inferCountryKeywords(arr);
+    const arrText = [asset.destination, asset.routeLabel, asset.mission, asset.originCountry]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if (!arrTerms.some((t) => arrText.includes(t))) return false;
+  }
+
+  return true;
+}
+
+export function parseRoutePair(rawRoute?: string): { originCode?: string; destinationCode?: string } {
+  if (!rawRoute) return {};
+  const cleaned = rawRoute.trim().toUpperCase();
+  const m = cleaned.match(/^([A-Z0-9]{3,4})\s*[-→/>]\s*([A-Z0-9]{3,4})$/);
+  if (!m) return {};
+  return { originCode: m[1], destinationCode: m[2] };
+}
+
+export function countEnabledDomains(visibility: LiveAssetVisibility): number {
+  return Object.values(visibility).filter(Boolean).length;
+}

@@ -76,6 +76,16 @@ import { downloadReportPdf } from '../utils/pdf';
 import { useAutocompleteSuggestions } from './useAutocompleteSuggestions';
 import type { CommsHubContext } from './LiveCommsModal';
 import { AiAutofillBar } from './AiAutofillBar';
+import { TelemetryHud } from './TelemetryHud';
+import {
+  DEFAULT_ASSET_VISIBILITY,
+  matchesAssetFilters,
+  type LiveAssetVisibility,
+  type LiveDomainKey,
+  type LiveRouteDisplayMode,
+  type LiveTelemetryFilters,
+} from '../utils/telemetry';
+import { Eye, EyeOff } from 'lucide-react';
 
 interface MapWorkspaceProps {
   cases: IntelCase[];
@@ -614,9 +624,11 @@ function RealTimeGpsCircle({
 function RealTimeAssetTrailsLayer({
   assets,
   selectedAssetId,
+  routeMode,
 }: {
   assets: RealTimeAsset[];
   selectedAssetId: string | null;
+  routeMode: LiveRouteDisplayMode;
 }) {
   const map = useMap();
   const polylinesRef = useRef<Map<string, google.maps.Polyline>>(new Map());
@@ -624,9 +636,11 @@ function RealTimeAssetTrailsLayer({
   useEffect(() => {
     if (!map) return;
 
-    // Only draw full trails for selected asset, satellites (orbit arc), and reference corridors so global view stays sharp & fast
-    const shouldDraw = (a: RealTimeAsset) =>
-      a.id === selectedAssetId || a.type === 'Satellite' || a.verifiedLive === false;
+    const shouldDraw = (a: RealTimeAsset) => {
+      if (routeMode === 'off') return false;
+      if (routeMode === 'selected') return a.id === selectedAssetId;
+      return true;
+    };
 
     const activeIds = new Set<string>();
 
@@ -674,7 +688,7 @@ function RealTimeAssetTrailsLayer({
         polylinesRef.current.delete(id);
       }
     });
-  }, [map, assets, selectedAssetId]);
+  }, [map, assets, selectedAssetId, routeMode]);
 
   useEffect(() => {
     return () => {
@@ -913,7 +927,15 @@ export function MapWorkspace({
 
   // Real-Time Global Multi-Domain Intelligence Tracking Stream
   const [realtimeAssets, setRealtimeAssets] = useState<RealTimeAsset[]>(INITIAL_REALTIME_ASSETS);
-  const [assetDomainFilter, setAssetDomainFilter] = useState<'ALL' | 'FLT' | 'MIL' | 'SEA' | 'SAT' | 'REF'>('ALL');
+  const [assetDomainFilter, setAssetDomainFilter] = useState<'ALL' | LiveDomainKey>('ALL');
+  const [assetVisibility, setAssetVisibility] = useState<LiveAssetVisibility>(DEFAULT_ASSET_VISIBILITY);
+  const [routeMode, setRouteMode] = useState<LiveRouteDisplayMode>('selected');
+  const [telemetryFilters, setTelemetryFilters] = useState<LiveTelemetryFilters>({
+    query: '',
+    country: '',
+    departure: '',
+    landing: '',
+  });
   const [isAssetStreaming, setIsAssetStreaming] = useState(true);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
   const [showTrackingHud, setShowTrackingHud] = useState(false);
@@ -1256,6 +1278,10 @@ export function MapWorkspace({
     caseFilter === 'all' ? overlays : overlays.filter((o) => o.caseId === caseFilter);
 
   const selectedPin = visiblePins.find((p) => p.id === selectedPinId) ?? null;
+  const filteredRealtimeAssets = realtimeAssets.filter((a) =>
+    matchesAssetFilters(a, assetVisibility, telemetryFilters, assetDomainFilter)
+  );
+  const anyLiveVisible = Object.values(assetVisibility).some(Boolean);
   const selectedAsset = realtimeAssets.find((a) => a.id === selectedAssetId) ?? null;
 
   const handleExportGeoJson = () => {
@@ -1984,7 +2010,7 @@ export function MapWorkspace({
             </button>
 
             {/* Quick Map Mode Badge */}
-            <div className="hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0B1220]/80 backdrop-blur-sm border border-[#1E293B] text-slate-300 text-[11px] font-mono">
+            <div className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0B1220]/80 backdrop-blur-sm border border-[#1E293B] text-slate-300 text-[11px] font-mono">
               <span className="text-teal-400 capitalize">{mapType}</span>
               <span className="text-slate-500">·</span>
               <span>{cameraTilt >= 30 ? '3D 45°' : '2D'}</span>
@@ -1995,6 +2021,60 @@ export function MapWorkspace({
                 </>
               )}
             </div>
+
+            {/* One-Click Decongestion Controls: Show/Hide Live Targets & Routes */}
+            <button
+              type="button"
+              onClick={() => {
+                if (anyLiveVisible) {
+                  setAssetVisibility({ FLT: false, MIL: false, SEA: false, SAT: false, REF: false });
+                  setRouteMode('off');
+                  onNotify('Hid all live planes, vessels, satellites, and routes.');
+                } else {
+                  setAssetVisibility(DEFAULT_ASSET_VISIBILITY);
+                  setRouteMode('selected');
+                  onNotify('Restored live planes, vessels, and satellites.');
+                }
+              }}
+              title="Toggle all live targets & routes on/off to decongest map"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                anyLiveVisible
+                  ? 'bg-[#0B1220]/90 text-slate-200 border-slate-700 hover:bg-[#162238]'
+                  : 'bg-amber-600 text-white border-amber-500 hover:bg-amber-500'
+              }`}
+            >
+              {anyLiveVisible ? <Eye className="h-3.5 w-3.5 text-teal-400" /> : <EyeOff className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{anyLiveVisible ? `Live: ${filteredRealtimeAssets.length}` : 'Live Hidden'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next: LiveRouteDisplayMode =
+                  routeMode === 'off' ? 'selected' : routeMode === 'selected' ? 'all' : 'off';
+                setRouteMode(next);
+                onNotify(
+                  next === 'off'
+                    ? 'All live route lines hidden.'
+                    : next === 'selected'
+                      ? 'Showing route line for selected target only.'
+                      : 'Showing all live routes & orbital arcs.'
+                );
+              }}
+              title="Cycle route lines: Hidden → Selected Only → All Routes"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                routeMode === 'all'
+                  ? 'bg-teal-700 text-white border-teal-500'
+                  : routeMode === 'selected'
+                    ? 'bg-[#0B1220]/90 text-amber-300 border-slate-700 hover:bg-[#162238]'
+                    : 'bg-white/95 text-slate-600 border-[#DFE4EA] hover:bg-white'
+              }`}
+            >
+              <Route className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">
+                {routeMode === 'off' ? 'Routes Off' : routeMode === 'selected' ? 'Route: Sel' : 'Routes All'}
+              </span>
+            </button>
           </div>
 
           {/* Right Group: 4 Elegant Dropdowns + HUD quick button */}
@@ -2221,6 +2301,53 @@ export function MapWorkspace({
                     </button>
                   </div>
 
+                  <div className="border-t border-[#E2E6EA] pt-2 space-y-1.5">
+                    <span className="font-semibold text-slate-900 text-[10px] uppercase tracking-wider block">
+                      Quick Map Visibility
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                      {(
+                        [
+                          { k: 'FLT', label: 'Civil Planes' },
+                          { k: 'MIL', label: 'Mil / State' },
+                          { k: 'SEA', label: 'Vessels' },
+                          { k: 'SAT', label: 'Satellites' },
+                        ] as const
+                      ).map((item) => (
+                        <label
+                          key={item.k}
+                          className="flex items-center justify-between gap-1 px-2 py-1 rounded border border-slate-200 bg-slate-50 cursor-pointer"
+                        >
+                          <span className="font-medium text-slate-700">{item.label}</span>
+                          <input
+                            type="checkbox"
+                            checked={assetVisibility[item.k]}
+                            onChange={(e) =>
+                              setAssetVisibility((prev) => ({ ...prev, [item.k]: e.target.checked }))
+                            }
+                            className="accent-[#0F4C5C]"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 pt-1">
+                      {(['off', 'selected', 'all'] as LiveRouteDisplayMode[]).map((rm) => (
+                        <button
+                          key={rm}
+                          type="button"
+                          onClick={() => setRouteMode(rm)}
+                          className={`py-1 rounded text-[10px] font-semibold capitalize border ${
+                            routeMode === rm
+                              ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {rm === 'off' ? 'No Routes' : rm === 'selected' ? 'Sel Route' : 'All Routes'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="border-t border-[#E2E6EA] pt-2">
                     <button
                       type="button"
@@ -2233,7 +2360,7 @@ export function MapWorkspace({
                       className="w-full py-1.5 rounded bg-[#0B1220] hover:bg-[#162238] text-white text-xs font-medium flex items-center justify-center gap-1.5"
                     >
                       <Activity className="h-3.5 w-3.5 text-teal-400" />
-                      <span>{showTrackingHud ? 'Close Telemetry HUD' : 'Open Telemetry HUD Drawer'}</span>
+                      <span>{showTrackingHud ? 'Close Telemetry HUD' : 'Open Telemetry Command HUD'}</span>
                     </button>
                   </div>
                 </div>
@@ -2678,7 +2805,11 @@ export function MapWorkspace({
               <LiveEarthquakesLayer earthquakes={liveEarthquakes} enabled={showEarthquakesLayer} />
               <RealTimeGpsCircle position={gpsPosition} accuracy={gpsPosition?.accuracy ?? null} />
               <GpsTrailLayer trail={gpsTrail} />
-              <RealTimeAssetTrailsLayer assets={realtimeAssets} selectedAssetId={selectedAssetId} />
+              <RealTimeAssetTrailsLayer
+                assets={filteredRealtimeAssets}
+                selectedAssetId={selectedAssetId}
+                routeMode={routeMode}
+              />
 
               {/* Real-time GPS User Position Marker */}
               {gpsPosition && (
@@ -2706,17 +2837,7 @@ export function MapWorkspace({
               )}
 
               {/* Compact High-Density Global Tracked Intelligence Assets Markers */}
-              {realtimeAssets
-                .filter((a) => {
-                  if (assetDomainFilter === 'ALL') return true;
-                  if (assetDomainFilter === 'FLT') return a.type === 'Airborne' && !a.military;
-                  if (assetDomainFilter === 'MIL') return a.type === 'Airborne' && Boolean(a.military);
-                  if (assetDomainFilter === 'SEA') return a.type === 'Vessel' && a.verifiedLive !== false;
-                  if (assetDomainFilter === 'SAT') return a.type === 'Satellite';
-                  if (assetDomainFilter === 'REF') return a.verifiedLive === false;
-                  return true;
-                })
-                .map((asset) => {
+              {filteredRealtimeAssets.map((asset) => {
                   const isSelected = selectedAssetId === asset.id;
                   const bg =
                     asset.type === 'Satellite'
@@ -2865,16 +2986,29 @@ export function MapWorkspace({
                         Source: {selectedAsset.source}
                       </p>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        focusCoords(selectedAsset.lat, selectedAsset.lng, selectedAsset.type === 'Satellite' ? 5 : 10);
-                        onNotify(`Locked camera on ${selectedAsset.callsign}`);
-                      }}
-                      className="w-full py-1 text-center text-[10px] font-semibold bg-[#0F4C5C] hover:bg-[#0A3642] text-white rounded transition-colors"
-                    >
-                      Center Camera on Target
-                    </button>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          focusCoords(selectedAsset.lat, selectedAsset.lng, selectedAsset.type === 'Satellite' ? 5 : 10);
+                          onNotify(`Locked camera on ${selectedAsset.callsign}`);
+                        }}
+                        className="py-1 text-center text-[10px] font-semibold bg-[#0F4C5C] hover:bg-[#0A3642] text-white rounded transition-colors"
+                      >
+                        Center Target
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowTrackingHud(true);
+                          setShowLayerMatrix(false);
+                          setShowChangeDrawer(false);
+                        }}
+                        className="py-1 text-center text-[10px] font-semibold bg-[#0B1220] hover:bg-slate-800 text-teal-300 rounded transition-colors"
+                      >
+                        Crew &amp; Hangar
+                      </button>
+                    </div>
                   </div>
                 </InfoWindow>
               )}
@@ -2934,265 +3068,79 @@ export function MapWorkspace({
           </div>
         )}
 
-        {/* Real-Time Tracking Telemetry HUD */}
+        {/* Upgraded Telemetry Command HUD */}
         {showTrackingHud && (
-          <div className="absolute top-14 right-3 z-30 w-[330px] max-w-[92vw] max-h-[80vh] overflow-y-auto desk-scroll bg-[#0B1220]/97 backdrop-blur-md border border-[#1E293B] rounded-xl shadow-2xl p-4 space-y-3 text-slate-200">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-              <div className="flex items-center gap-1.5">
-                <Radar className="h-4 w-4 text-emerald-400 animate-spin" />
-                <span className="text-xs font-bold text-white uppercase tracking-wider font-mono">
-                  Live Telemetry HUD
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  LIVE
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowTrackingHud(false)}
-                  className="text-slate-400 hover:text-white p-0.5"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5 text-[11px] font-mono">
-              <div className="flex justify-between items-center text-slate-400">
-                <span>Satellite Feed:</span>
-                <span className="text-teal-300 font-medium truncate max-w-[150px]">
-                  {satelliteFeed === 'none'
-                    ? 'Google Satellite'
-                    : satelliteFeed === 'nasa-gibs-truecolor'
-                    ? 'NASA GIBS (Live)'
-                    : satelliteFeed === 'viirs-thermal'
+          <TelemetryHud
+            assets={realtimeAssets}
+            filteredAssets={filteredRealtimeAssets}
+            selectedAsset={selectedAsset}
+            liveCounts={liveCounts}
+            liveFeedStatus={liveFeedStatus}
+            liveTrackLoading={liveTrackLoading}
+            liveEarthquakeCount={liveEarthquakes.length}
+            satelliteFeedLabel={
+              satelliteFeed === 'none'
+                ? 'Google Sat'
+                : satelliteFeed === 'nasa-gibs-truecolor'
+                  ? 'NASA GIBS'
+                  : satelliteFeed === 'viirs-thermal'
                     ? 'VIIRS Thermal'
-                    : 'Cloud Radar'}
-                </span>
-              </div>
-              <div className="flex justify-between items-center text-slate-400">
-                <span>GPS Device:</span>
-                <span className={isGpsTracking ? 'text-sky-300 font-bold' : 'text-slate-500'}>
-                  {isGpsTracking
-                    ? gpsPosition
-                      ? `Locked (±${Math.round(gpsPosition.accuracy ?? 0)}m)`
-                      : 'Acquiring...'
-                    : 'Standby'}
-                </span>
-              </div>
-              <div className="flex justify-between items-center text-slate-400">
-                <span>Active Targets:</span>
-                <span className="text-emerald-300 font-bold">{realtimeAssets.length} In-Transit</span>
-              </div>
-            </div>
-
-            {selectedAsset ? (
-              <div className="p-2.5 rounded-lg bg-slate-900/95 border border-slate-700 space-y-2 text-xs">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <span className="font-semibold text-white truncate block">
-                      {selectedAsset.callsign}
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      {selectedAsset.type} · {selectedAsset.originCountry || 'Global'}
-                    </span>
-                  </div>
-                  <span
-                    className={`text-[9px] font-mono px-1.5 py-0.5 rounded shrink-0 font-bold ${
-                      selectedAsset.verifiedLive
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                    }`}
-                  >
-                    {selectedAsset.verifiedLive ? 'VERIFIED LIVE' : 'REF CORRIDOR'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-slate-300 bg-slate-950/60 rounded p-1.5">
-                  <span>{selectedAsset.speedKnots} kt</span>
-                  <span>HDG {selectedAsset.heading}°</span>
-                  <span>{Math.round((selectedAsset.altitudeMeters ?? 0) / 1000 * 10) / 10} km</span>
-                </div>
-                <p className="text-[10px] text-teal-200/90 leading-snug">{selectedAsset.mission}</p>
-                {selectedAsset.source && (
-                  <p className="text-[9px] font-mono text-slate-400">Source: {selectedAsset.source}</p>
-                )}
-                {selectedAsset.waypoints && selectedAsset.waypoints.length > 0 && (
-                  <div className="space-y-1 pt-1 border-t border-slate-800 max-h-28 overflow-y-auto desk-scroll">
-                    <p className="text-[9px] font-mono uppercase text-slate-400">Path Journey &amp; Timings (UTC)</p>
-                    {selectedAsset.waypoints.slice(0, 6).map((wp, idx) => (
-                      <div key={idx} className="flex items-center justify-between text-[9px] font-mono text-slate-300">
-                        <span className="truncate">{wp.label || `WP-${idx + 1}`}</span>
-                        <span className="text-slate-400 shrink-0">
-                          {new Date(wp.timestamp).toISOString().slice(11, 16)}Z
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ) : gpsPosition ? (
-              <div className="p-2 rounded bg-slate-900/90 border border-slate-800 space-y-1 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-sky-300">My Coordinates</span>
-                  <span className="text-[10px] text-slate-300 font-mono">
-                    {gpsPosition.speedKnots ?? 0} kt
-                  </span>
-                </div>
-                <p className="text-[10px] font-mono text-slate-400">
-                  {formatCoordPair(gpsPosition.lat, gpsPosition.lng)} (±{Math.round(gpsPosition.accuracy ?? 0)}m)
-                </p>
-              </div>
-            ) : (
-              <p className="text-[10px] text-slate-400 italic">
-                Select any live flight, satellite, or corridor below, or tap Track GPS for your device lock.
-              </p>
-            )}
-
-            {/* Verified Live & Reference Track Selector List with Domain Filters & Viewport Scan */}
-            <div className="space-y-2 pt-1 border-t border-slate-800">
-              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                <span>GLOBAL TRACKS ({realtimeAssets.length})</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={liveTrackLoading}
-                    onClick={() =>
-                      void fetchVerifiedLiveTracks({
-                        viewport: { lat: cameraCenter.lat, lng: cameraCenter.lng, dist: 250 },
-                      })
-                    }
-                    className="text-amber-300 hover:text-amber-200 underline disabled:opacity-50"
-                  >
-                    Scan View
-                  </button>
-                  <button
-                    type="button"
-                    disabled={liveTrackLoading}
-                    onClick={() => void fetchVerifiedLiveTracks()}
-                    className="text-teal-300 hover:text-teal-200 underline disabled:opacity-50"
-                  >
-                    {liveTrackLoading ? 'Syncing...' : 'Refresh All'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-6 gap-1 text-[9px] font-mono">
-                {(
-                  [
-                    { id: 'ALL', label: `ALL` },
-                    { id: 'FLT', label: `FLT ${liveCounts.flights - liveCounts.militaryFlights}` },
-                    { id: 'MIL', label: `MIL ${liveCounts.militaryFlights}` },
-                    { id: 'SEA', label: `SEA ${liveCounts.vessels}` },
-                    { id: 'SAT', label: `SAT ${liveCounts.satellites}` },
-                    { id: 'REF', label: `REF ${liveCounts.referenceCorridors}` },
-                  ] as const
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setAssetDomainFilter(f.id)}
-                    className={`py-1 rounded border text-center transition-colors ${
-                      assetDomainFilter === f.id
-                        ? 'bg-[#0F4C5C] border-teal-400 text-white font-bold'
-                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="max-h-40 overflow-y-auto desk-scroll space-y-1">
-                {realtimeAssets
-                  .filter((a) => {
-                    if (assetDomainFilter === 'ALL') return true;
-                    if (assetDomainFilter === 'FLT') return a.type === 'Airborne' && !a.military;
-                    if (assetDomainFilter === 'MIL') return a.type === 'Airborne' && Boolean(a.military);
-                    if (assetDomainFilter === 'SEA') return a.type === 'Vessel' && a.verifiedLive !== false;
-                    if (assetDomainFilter === 'SAT') return a.type === 'Satellite';
-                    if (assetDomainFilter === 'REF') return a.verifiedLive === false;
-                    return true;
-                  })
-                  .slice(0, 60)
-                  .map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedAssetId(a.id);
-                        focusCoords(a.lat, a.lng, a.type === 'Satellite' ? 4 : a.type === 'Submarine' ? 5 : 8);
-                      }}
-                      className={`w-full text-left px-2 py-1.5 rounded border text-[10px] transition-colors flex items-center justify-between gap-2 ${
-                        selectedAssetId === a.id
-                          ? 'bg-teal-900/50 border-teal-500/60 text-white'
-                          : 'bg-slate-900/60 border-slate-800 hover:border-slate-700 text-slate-300'
-                      }`}
-                    >
-                      <span className="min-w-0">
-                        <span className="truncate font-medium block">{a.callsign}</span>
-                        {a.organization && (
-                          <span className="truncate text-[8px] text-slate-400 block">{a.organization}</span>
-                        )}
-                      </span>
-                      <span
-                        className={`text-[9px] font-mono shrink-0 font-bold ${
-                          a.military
-                            ? 'text-red-300'
-                            : a.verifiedLive
-                              ? 'text-emerald-300'
-                              : 'text-amber-300'
-                        }`}
-                      >
-                        {a.type === 'Satellite'
-                          ? 'SAT'
-                          : a.military
-                            ? 'MIL'
-                            : a.type === 'Airborne'
-                              ? 'FLT'
-                              : a.type === 'Submarine'
-                                ? 'SUB*'
-                                : 'SEA'}
-                      </span>
-                    </button>
-                  ))}
-              </div>
-              <p className="text-[9px] font-mono text-slate-500 leading-snug">
-                ADSB.lol: {liveFeedStatus.flights || 'syncing'} · AIS: {liveFeedStatus.vessels || 'syncing'} · Satellites: {liveFeedStatus.satellites || 'syncing'} · USGS EQ: {liveEarthquakes.length}
-                {liveFeedNote ? ' · *Real military submarines are classified.' : ''}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-1.5 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  if (selectedAsset) {
-                    focusCoords(selectedAsset.lat, selectedAsset.lng, selectedAsset.type === 'Satellite' ? 4 : 10);
-                  } else if (gpsPosition) {
-                    focusCoords(gpsPosition.lat, gpsPosition.lng, 14);
-                  } else {
-                    onNotify('Select an asset to focus.');
-                  }
-                }}
-                className="flex-1 py-1 text-center text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded transition-colors"
-              >
-                Center Target
-              </button>
-              <button
-                type="button"
-                onClick={() => setFollowGps((f) => !f)}
-                className={`px-2 py-1 text-center text-[10px] font-semibold rounded transition-colors ${
-                  followGps
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-800 text-slate-400 hover:text-white'
-                }`}
-              >
-                {followGps ? 'Following' : 'Free Cam'}
-              </button>
-            </div>
-          </div>
+                    : satelliteFeed === 'rainviewer-radar'
+                      ? 'RainViewer'
+                      : 'Cloud Radar'
+            }
+            isGpsTracking={isGpsTracking}
+            gpsAccuracy={gpsPosition?.accuracy ?? null}
+            followGps={followGps}
+            visibility={assetVisibility}
+            routeMode={routeMode}
+            filters={telemetryFilters}
+            domainFocus={assetDomainFilter}
+            onChangeVisibility={setAssetVisibility}
+            onChangeRouteMode={setRouteMode}
+            onChangeFilters={setTelemetryFilters}
+            onChangeDomainFocus={setAssetDomainFilter}
+            onSelectAsset={(asset, shouldFocus) => {
+              setSelectedAssetId(asset.id);
+              setSelectedPinId(null);
+              if (shouldFocus) {
+                focusCoords(asset.lat, asset.lng, asset.type === 'Satellite' ? 4 : asset.type === 'Submarine' ? 5 : 8);
+              }
+            }}
+            onScanViewport={(coords) => {
+              const targetLat = coords?.lat ?? cameraCenter.lat;
+              const targetLng = coords?.lng ?? cameraCenter.lng;
+              if (coords) {
+                focusCoords(targetLat, targetLng, 6);
+              }
+              void fetchVerifiedLiveTracks({
+                viewport: { lat: targetLat, lng: targetLng, dist: coords?.dist ?? 250 },
+              });
+            }}
+            onRefreshAll={() => void fetchVerifiedLiveTracks()}
+            onToggleFollowGps={() => setFollowGps((f) => !f)}
+            onCenterTarget={() => {
+              if (selectedAsset) {
+                focusCoords(selectedAsset.lat, selectedAsset.lng, selectedAsset.type === 'Satellite' ? 4 : 10);
+              } else if (gpsPosition) {
+                focusCoords(gpsPosition.lat, gpsPosition.lng, 14);
+              } else {
+                onNotify('Select an asset to focus.');
+              }
+            }}
+            onPinAsset={(asset) => {
+              setPinTitle(`${asset.callsign} (${asset.organization || asset.type})`);
+              setPinCategory(asset.type === 'Airborne' ? 'Aviation' : asset.type === 'Vessel' ? 'Maritime' : 'Observation');
+              setPinLat(asset.lat.toFixed(5));
+              setPinLng(asset.lng.toFixed(5));
+              setPinNotes(asset.mission);
+              setPanelCollapsed(false);
+              setShowPinForm(true);
+              onNotify(`Prepared pin for ${asset.callsign}.`);
+            }}
+            onClose={() => setShowTrackingHud(false)}
+            onNotify={onNotify}
+          />
         )}
 
         {/* Smooth Floating GPS Live Dock */}

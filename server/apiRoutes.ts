@@ -3200,6 +3200,288 @@ Generate:
     };
   }
 
+  // Live Aircraft Registry, Route & Airport Lookup (HexDB open aviation DB) + Vessel/Sat Metadata
+  if (method === 'GET' && pathname === '/api/live/asset-details') {
+    const rawHex = (query.hex || '').replace(/^flt-/i, '').replace(/[^a-fA-F0-9]/g, '').toUpperCase();
+    const rawCallsign = (query.callsign || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+    const assetType = (query.type || 'flight').toLowerCase() as 'flight' | 'vessel' | 'satellite' | 'submarine';
+    const headers = { 'User-Agent': 'MeridianDesk/2.0 (OSINT Workbench)' };
+
+    const crewPrivacyNotice =
+      assetType === 'vessel'
+        ? 'Individual captain/master and crew names are not publicly broadcast over AIS for maritime privacy and security. Typical bridge/engine crew roles and operator home-port context are available via the Operator & Port Brief.'
+        : assetType === 'satellite'
+          ? 'Uncrewed orbital platform (except crewed stations such as ISS / Tiangong, whose official expedition rosters are published separately by NASA/ESA/CNSA).'
+          : 'Individual pilot, co-pilot, and cabin crew names are not publicly broadcast over ADS-B for aviation privacy and security. Real airframe registration, owner, route airports, and operator hangar/hub base details are shown below.';
+
+    interface AirportInfo {
+      icao: string;
+      iata?: string;
+      name: string;
+      countryCode?: string;
+      regionName?: string;
+      lat?: number;
+      lng?: number;
+    }
+
+    const fetchAirport = async (icao: string): Promise<AirportInfo | undefined> => {
+      if (!icao || icao.length < 3) return undefined;
+      try {
+        const r = await fetch(`https://hexdb.io/api/v1/airport/icao/${encodeURIComponent(icao)}`, {
+          headers,
+          signal: AbortSignal.timeout(4500),
+        });
+        if (!r.ok) return { icao, name: icao };
+        const a = (await r.json()) as {
+          icao?: string;
+          iata?: string;
+          airport?: string;
+          country_code?: string;
+          region_name?: string;
+          latitude?: number;
+          longitude?: number;
+        };
+        return {
+          icao: a.icao || icao,
+          iata: a.iata || undefined,
+          name: a.airport || icao,
+          countryCode: a.country_code || undefined,
+          regionName: a.region_name || undefined,
+          lat: typeof a.latitude === 'number' ? a.latitude : undefined,
+          lng: typeof a.longitude === 'number' ? a.longitude : undefined,
+        };
+      } catch {
+        return { icao, name: icao };
+      }
+    };
+
+    if (assetType === 'flight' && (rawHex || rawCallsign)) {
+      const [acRes, rtRes] = await Promise.allSettled([
+        rawHex
+          ? fetch(`https://hexdb.io/api/v1/aircraft/${encodeURIComponent(rawHex)}`, {
+              headers,
+              signal: AbortSignal.timeout(5000),
+            }).then((r) => (r.ok ? r.json() : null))
+          : Promise.resolve(null),
+        rawCallsign && rawCallsign.length >= 3
+          ? fetch(`https://hexdb.io/api/v1/route/icao/${encodeURIComponent(rawCallsign)}`, {
+              headers,
+              signal: AbortSignal.timeout(5000),
+            }).then((r) => (r.ok ? r.json() : null))
+          : Promise.resolve(null),
+      ]);
+
+      const ac = (acRes.status === 'fulfilled' ? acRes.value : null) as {
+        ModeS?: string;
+        Registration?: string;
+        Manufacturer?: string;
+        ICAOTypeCode?: string;
+        Type?: string;
+        RegisteredOwners?: string;
+        OperatorFlagCode?: string;
+      } | null;
+
+      const rt = (rtRes.status === 'fulfilled' ? rtRes.value : null) as {
+        flight?: string;
+        route?: string;
+      } | null;
+
+      let origin: AirportInfo | undefined;
+      let destination: AirportInfo | undefined;
+      if (rt?.route && typeof rt.route === 'string') {
+        const parts = rt.route.trim().toUpperCase().split('-').filter(Boolean);
+        if (parts.length >= 2) {
+          const [o, d] = await Promise.all([fetchAirport(parts[0]), fetchAirport(parts[parts.length - 1])]);
+          origin = o;
+          destination = d;
+        }
+      }
+
+      return {
+        status: 200,
+        data: {
+          id: query.id || `flt-${rawHex || rawCallsign}`,
+          callsign: rawCallsign || rawHex,
+          type: 'flight',
+          registry: {
+            modeS: ac?.ModeS || rawHex || undefined,
+            registration: ac?.Registration || (query.reg || undefined),
+            manufacturer: ac?.Manufacturer || undefined,
+            model: ac?.Type || undefined,
+            icaoType: ac?.ICAOTypeCode || undefined,
+            registeredOwner: ac?.RegisteredOwners || (query.org || undefined),
+            operatorFlagCode: ac?.OperatorFlagCode || undefined,
+            source: ac ? 'HexDB Open Aircraft Registry (Live)' : 'ADSB.lol Transponder Feed',
+          },
+          route: {
+            raw: rt?.route || undefined,
+            origin,
+            destination,
+            destinationLabel: destination
+              ? `${destination.name}${destination.iata ? ` (${destination.iata})` : ''}`
+              : undefined,
+            source: rt?.route ? 'HexDB Flight Route DB (Live)' : 'No filed route in public HexDB',
+          },
+          crewPrivacyNotice,
+          fetchedAt: new Date().toISOString(),
+        },
+      };
+    }
+
+    return {
+      status: 200,
+      data: {
+        id: query.id || rawCallsign || 'asset',
+        callsign: rawCallsign || query.callsign || 'Unknown',
+        type: assetType,
+        registry: {
+          registration: query.reg || undefined,
+          mmsi: query.mmsi || undefined,
+          imo: query.imo || undefined,
+          shipType: query.shipType || undefined,
+          registeredOwner: query.org || undefined,
+          source:
+            assetType === 'vessel'
+              ? 'Fintraffic Digitraffic AIS Registry (Live)'
+              : 'NASA/NORAD Orbital Catalog',
+        },
+        route: {
+          destinationLabel: query.dest || undefined,
+          source: assetType === 'vessel' ? 'AIS Broadcast Destination' : 'Orbital Ephemeris',
+        },
+        crewPrivacyNotice,
+        fetchedAt: new Date().toISOString(),
+      },
+    };
+  }
+
+  // AI Natural-Language Country / Depart / Landing Telemetry Search & Autofill
+  if (method === 'POST' && pathname === '/api/ai/telemetry-search') {
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 400) : '';
+    if (!prompt || prompt.length < 2) {
+      return {
+        status: 400,
+        data: { error: 'Enter a country, airport, departure/landing route, or tracking query.' },
+      };
+    }
+
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an aviation, maritime, and geospatial telemetry search parser. Convert the user query into structured live map filters and real-world decimal coordinates for the target country, airport, or maritime hub so the live tracking scanner can pan there. Use empty strings for fields not implied by the query. Never fabricate imaginary airports.',
+      `User telemetry search query: "${prompt}"
+Extract:
+- country (country name if mentioned or implied, e.g. "India", "United Kingdom", "United States")
+- departure (departure airport ICAO/IATA, city, or port if mentioned, e.g. "DEL", "JFK", "LHR", "Rotterdam")
+- landing (landing/destination airport ICAO/IATA, city, or port if mentioned, e.g. "DXB", "CDG", "Helsinki")
+- keyword (airline/callsign/vessel/satellite keyword if mentioned, e.g. "QTR", "SENTINEL", "tanker")
+- domain (strictly one of: "ALL", "FLT", "MIL", "SEA", "SAT", "REF")
+- scanLat and scanLng (real decimal coordinates of the primary country/airport/port to scan live ADS-B traffic around; use 0 and 0 only if truly global/orbital)
+- scanLabel (short label of the scan area, e.g. "London Heathrow (EGLL)" or "India")
+- rationale (1 short sentence explaining the autofill)`,
+      {
+        type: 'object',
+        properties: {
+          country: { type: 'string' },
+          departure: { type: 'string' },
+          landing: { type: 'string' },
+          keyword: { type: 'string' },
+          domain: { type: 'string', enum: ['ALL', 'FLT', 'MIL', 'SEA', 'SAT', 'REF'] },
+          scanLat: { type: 'number' },
+          scanLng: { type: 'number' },
+          scanLabel: { type: 'string' },
+          rationale: { type: 'string' },
+        },
+        required: ['country', 'departure', 'landing', 'keyword', 'domain', 'scanLat', 'scanLng', 'scanLabel', 'rationale'],
+      }
+    );
+
+    if (!result.ok) {
+      return { status: result.status, data: { error: result.error } };
+    }
+    return {
+      status: 200,
+      data: { ...result.data, generatedAt: new Date().toISOString() },
+    };
+  }
+
+  // AI Operator, Standard Crew Roles & Hangar / Home-Base Intelligence Dossier
+  // STRICT PRIVACY RULE: Never invent personal pilot, captain, or crew member names!
+  if (method === 'POST' && pathname === '/api/ai/asset-dossier') {
+    const callsign = typeof body.callsign === 'string' ? body.callsign.trim().slice(0, 80) : '';
+    const type = typeof body.type === 'string' ? body.type.trim().slice(0, 40) : 'Airborne';
+    const organization = typeof body.organization === 'string' ? body.organization.trim().slice(0, 140) : '';
+    const registration = typeof body.registration === 'string' ? body.registration.trim().slice(0, 40) : '';
+    const aircraftOrVesselType =
+      typeof body.aircraftOrVesselType === 'string' ? body.aircraftOrVesselType.trim().slice(0, 120) : '';
+    const originLabel = typeof body.originLabel === 'string' ? body.originLabel.trim().slice(0, 140) : '';
+    const destinationLabel = typeof body.destinationLabel === 'string' ? body.destinationLabel.trim().slice(0, 140) : '';
+    const country = typeof body.country === 'string' ? body.country.trim().slice(0, 100) : '';
+    const mmsi = typeof body.mmsi === 'string' ? body.mmsi.trim().slice(0, 30) : '';
+    const imo = typeof body.imo === 'string' ? body.imo.trim().slice(0, 30) : '';
+    const squawk = typeof body.squawk === 'string' ? body.squawk.trim().slice(0, 16) : '';
+    const military = Boolean(body.military);
+
+    if (!callsign) {
+      return { status: 400, data: { error: 'Select a live target with a valid callsign or identifier.' } };
+    }
+
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an open-source aviation and maritime intelligence analyst. Produce factual operator, standard crew-complement role structure, and known main operating base / hangar / home-port context. CRITICAL PRIVACY RULE: NEVER invent, guess, or fabricate individual pilot, co-pilot, captain, or crew member names. Explicitly state that personal crew identities are not broadcast via ADS-B or AIS.',
+      `Target Asset:
+- Callsign / Name: ${callsign}
+- Domain Type: ${type}${military ? ' (Public Military / State)' : ''}
+- Operator / Organization: ${organization || 'Unknown'}
+- Registration / Tail: ${registration || 'N/A'}
+- Model / Vessel Class: ${aircraftOrVesselType || 'N/A'}
+- Region / Flag Context: ${country || 'Global'}
+- Origin: ${originLabel || 'Unknown'}
+- Destination: ${destinationLabel || 'Unknown'}
+- MMSI: ${mmsi || 'N/A'} | IMO: ${imo || 'N/A'} | Squawk: ${squawk || 'N/A'}
+
+Return concise, accurate open-source context:
+1. crewStatus: Explicitly state that individual pilot/captain names are not publicly broadcast via ADS-B/AIS, and summarize who operates this class of craft in general terms.
+2. typicalCrewRoles: 3-5 standard operating roles & typical complement (e.g., "Captain (PIC) — Left seat", "First Officer (SIC)", "Master", "Chief Engineer").
+3. homeBaseHangar: The operator's real known primary hub airport / main operating base / hangar complex (or military wing/base if public, or home port / flag registry for vessels). Be honest if unverified for private registrations.
+4. maintenanceHub: Known MRO / hangar / shipyard maintenance center if widely documented for this operator, otherwise "Not publicly verified for this tail/hull".
+5. operatorOverview: 2 crisp sentences on the airline, military command, shipping line, or space agency.
+6. aircraftOrVesselSpecs: Typical range, cruise speed, capacity/tonnage class, and mission profile.
+7. typicalRoutes: Typical corridors or theaters operated by this carrier/class.
+8. dataTransparency: 1 short sentence distinguishing verified transponder/registry fields from general open-source operator context.`,
+      {
+        type: 'object',
+        properties: {
+          crewStatus: { type: 'string' },
+          typicalCrewRoles: { type: 'array', items: { type: 'string' } },
+          homeBaseHangar: { type: 'string' },
+          maintenanceHub: { type: 'string' },
+          operatorOverview: { type: 'string' },
+          aircraftOrVesselSpecs: { type: 'string' },
+          typicalRoutes: { type: 'string' },
+          dataTransparency: { type: 'string' },
+        },
+        required: [
+          'crewStatus',
+          'typicalCrewRoles',
+          'homeBaseHangar',
+          'maintenanceHub',
+          'operatorOverview',
+          'aircraftOrVesselSpecs',
+          'typicalRoutes',
+          'dataTransparency',
+        ],
+      }
+    );
+
+    if (!result.ok) {
+      return { status: result.status, data: { error: result.error } };
+    }
+    return {
+      status: 200,
+      data: { ...result.data, generatedAt: new Date().toISOString() },
+    };
+  }
+
   return {
     status: 404,
     data: { error: `API endpoint not found: ${method} ${pathname}` },

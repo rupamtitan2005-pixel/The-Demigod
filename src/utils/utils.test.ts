@@ -1041,3 +1041,115 @@ test('firebase module exports signInWithApple function for iOS / Apple ID authen
   const { signInWithApple } = await import('./firebase');
   assert.equal(typeof signInWithApple, 'function');
 });
+
+test('telemetry helpers filter by visibility, country, departure, landing, and parse route pairs', async () => {
+  const {
+    DEFAULT_ASSET_VISIBILITY,
+    getAssetDomainKey,
+    matchesAssetFilters,
+    parseRoutePair,
+    resolveGeoHub,
+  } = await import('./telemetry');
+
+  const sampleFlight = {
+    id: 'flt-06A0B4',
+    callsign: 'QTR1',
+    type: 'Airborne' as const,
+    military: false,
+    verifiedLive: true,
+    originCountry: 'Qatar',
+    organization: 'Qatar Airways',
+    aircraftOrVesselType: 'B788',
+    destination: 'EGLL',
+    routeLabel: 'OTHH-EGLL · Doha to London Heathrow',
+    mission: 'OTHH-EGLL Doha LHR',
+  };
+
+  const sampleSat = {
+    id: 'sat-25544',
+    callsign: 'ISS (ZARYA)',
+    type: 'Satellite' as const,
+    verifiedLive: true,
+    originCountry: 'International',
+    mission: 'LEO Orbit',
+  };
+
+  assert.equal(getAssetDomainKey(sampleFlight), 'FLT');
+  assert.equal(getAssetDomainKey(sampleSat), 'SAT');
+
+  // Visibility toggle hides satellites cleanly
+  assert.equal(
+    matchesAssetFilters(
+      sampleSat,
+      { ...DEFAULT_ASSET_VISIBILITY, SAT: false },
+      { query: '', country: '', departure: '', landing: '' }
+    ),
+    false
+  );
+
+  // Country + departure + landing matching
+  assert.equal(
+    matchesAssetFilters(sampleFlight, DEFAULT_ASSET_VISIBILITY, {
+      query: '',
+      country: 'Qatar',
+      departure: 'DOH',
+      landing: 'London',
+    }),
+    true
+  );
+
+  assert.equal(
+    matchesAssetFilters(sampleFlight, DEFAULT_ASSET_VISIBILITY, {
+      query: '',
+      country: 'Japan',
+      departure: '',
+      landing: '',
+    }),
+    false
+  );
+
+  const hub = resolveGeoHub('delhi');
+  assert.ok(hub && hub.code === 'VIDP');
+  assert.deepEqual(parseRoutePair('OTHH-EGLL'), { originCode: 'OTHH', destinationCode: 'EGLL' });
+  assert.deepEqual(parseRoutePair('invalid'), {});
+});
+
+test('telemetry AI and asset-details endpoints enforce validation and privacy notice', async () => {
+  const { handleApiRequest } = await import('../../server/apiRoutes');
+
+  const badSearch = await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/ai/telemetry-search',
+    query: {},
+    body: { prompt: 'x' },
+  });
+  assert.equal(badSearch.status, 400);
+
+  const noKeySearch = await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/ai/telemetry-search',
+    query: {},
+    body: { prompt: 'flights from Delhi to London' },
+  });
+  assert.equal(noKeySearch.status, 503);
+
+  const badDossier = await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/ai/asset-dossier',
+    query: {},
+    body: { callsign: '' },
+  });
+  assert.equal(badDossier.status, 400);
+
+  const vesselDetails = await handleApiRequest({
+    method: 'GET',
+    pathname: '/api/live/asset-details',
+    query: { id: 'ves-123', callsign: 'MAERSK', type: 'vessel', mmsi: '219000123', dest: 'FIHEL' },
+    body: {},
+  });
+  assert.equal(vesselDetails.status, 200);
+  const vData = vesselDetails.data as { crewPrivacyNotice?: string; route?: { destinationLabel?: string } };
+  assert.ok(vData.crewPrivacyNotice?.includes('not publicly broadcast'));
+  assert.equal(vData.route?.destinationLabel, 'FIHEL');
+});
+

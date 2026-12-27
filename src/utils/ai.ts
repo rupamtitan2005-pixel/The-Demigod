@@ -496,3 +496,53 @@ export async function generateDailyIntelDispatchAi(payload: {
 }): Promise<DailyIntelDispatch> {
   return postJson<DailyIntelDispatch>('/api/ai/daily-intel-dispatch', payload);
 }
+
+export async function parseTelemetrySearchAi(prompt: string): Promise<import('./telemetry').TelemetrySearchAiResponse> {
+  return postJson<import('./telemetry').TelemetrySearchAiResponse>('/api/ai/telemetry-search', {
+    prompt,
+  });
+}
+
+export async function generateAssetDossierAi(payload: {
+  callsign: string;
+  type: string;
+  organization?: string;
+  registration?: string;
+  aircraftOrVesselType?: string;
+  originLabel?: string;
+  destinationLabel?: string;
+  country?: string;
+  mmsi?: string;
+  imo?: string;
+  squawk?: string;
+  military?: boolean;
+}): Promise<import('./telemetry').AssetDossierAiResponse> {
+  return postJson<import('./telemetry').AssetDossierAiResponse>('/api/ai/asset-dossier', payload);
+}
+
+export async function fetchLiveAssetDetails(params: {
+  id: string;
+  callsign: string;
+  type: 'flight' | 'vessel' | 'satellite' | 'submarine';
+  hex?: string;
+  reg?: string;
+  org?: string;
+  mmsi?: string;
+  imo?: string;
+  shipType?: string;
+  dest?: string;
+}): Promise<import('./telemetry').LiveAssetDetailsResponse> {
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v) qs.set(k, String(v));
+  });
+  const resp = await fetch(`/api/live/asset-details?${qs.toString()}`);
+  const data = (await resp.json().catch(() => ({}))) as import('./telemetry').LiveAssetDetailsResponse & {
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(data.error || `Asset lookup failed (${resp.status})`);
+  }
+  return data;
+}
+
