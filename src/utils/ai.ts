@@ -562,3 +562,23 @@ export async function fetchLiveAssetDetails(params: {
   return data;
 }
 
+export interface LiveRouteEnrichmentItem {
+  origin?: string;
+  originName?: string;
+  destination?: string;
+  destinationName?: string;
+  rawRoute?: string;
+  registration?: string;
+  owner?: string;
+  model?: string;
+}
+
+export async function enrichLiveRoutesBatch(
+  items: Array<{ id: string; callsign: string; hex?: string }>
+): Promise<{ routes: Record<string, LiveRouteEnrichmentItem>; enrichedAt: string }> {
+  return postJson<{ routes: Record<string, LiveRouteEnrichmentItem>; enrichedAt: string }>(
+    '/api/live/enrich-routes',
+    { items }
+  );
+}
+

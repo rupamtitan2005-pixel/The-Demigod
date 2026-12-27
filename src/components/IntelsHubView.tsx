@@ -20,6 +20,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { NavSection, WorkspaceState } from '../types/intel';
+import { formatIstDateTime, nowIstDate } from '../utils/time';
 import {
   generateDailyIntelDispatchAi,
   type DailyIntelDispatch,
@@ -62,7 +63,7 @@ interface AlertStatusData {
 }
 
 function getTodayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
+  return nowIstDate();
 }
 
 function loadSavedDispatches(): DailyIntelDispatch[] {
@@ -389,7 +390,7 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
         body: [
           `Date: ${activeDispatch.date}`,
           `Threat Level: ${activeDispatch.threatLevel}`,
-          `Generated: ${new Date(activeDispatch.generatedAt).toISOString()}`,
+          `Generated: ${formatIstDateTime(activeDispatch.generatedAt)}`,
           activeDispatch.liveFeedsUsed?.length
             ? `Live Databases Pulled: ${activeDispatch.liveFeedsUsed.join(', ')}`
             : '',
@@ -510,7 +511,7 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
                 Automated Daily Email &amp; SMS Alerts
               </h2>
               <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
-                {alertStatus?.scheduleLabel || 'Daily at 07:00 UTC'}
+                {alertStatus?.scheduleLabel || 'Daily at 12:30 IST'}
               </span>
             </div>
             <p className="text-xs text-slate-600">
@@ -571,7 +572,7 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 border-t border-slate-100 pt-2.5">
           <span>
             {alertStatus?.lastDelivery
-              ? `Last run ${new Date(alertStatus.lastDelivery.sentAt).toLocaleString()} · Email: ${alertStatus.lastDelivery.emailStatus} · SMS: ${alertStatus.lastDelivery.smsStatus}`
+              ? `Last run ${formatIstDateTime(alertStatus.lastDelivery.sentAt)} · Email: ${alertStatus.lastDelivery.emailStatus} · SMS: ${alertStatus.lastDelivery.smsStatus}`
               : 'Configure RESEND_API_KEY (or SENDGRID_API_KEY) and/or Twilio keys in Settings > Secrets to activate live delivery.'}
           </span>
           <span className="font-mono text-[10px] text-slate-400">
@@ -805,7 +806,7 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
                 <p className="text-[11px] text-slate-500 border-t border-[#E2E6EA] pt-2.5 flex flex-wrap items-center justify-between gap-2">
                   <span>{activeDispatch.confidenceNote}</span>
                   <span className="font-mono">
-                    {new Date(activeDispatch.generatedAt).toLocaleString()}
+                    {formatIstDateTime(activeDispatch.generatedAt)}
                   </span>
                 </p>
 

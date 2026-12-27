@@ -7,6 +7,7 @@ import {
   encryptWorkspaceBackup,
 } from '../utils/crypto';
 import { downloadTextFile } from '../utils/storage';
+import { nowIstDate } from '../utils/time';
 
 export type WorkspaceAccessRole = 'Lead Analyst' | 'Analyst' | 'Viewer';
 
@@ -109,7 +110,7 @@ export function AgentGuideView({
     setCryptoMsg(null);
     try {
       const envelope = await encryptWorkspaceBackup(JSON.stringify(workspaceState), passphrase);
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = nowIstDate();
       downloadTextFile(
         `meridian-backup-${stamp}.meridian.enc`,
         JSON.stringify(envelope, null, 2),

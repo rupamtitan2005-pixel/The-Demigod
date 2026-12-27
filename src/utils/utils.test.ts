@@ -1215,7 +1215,7 @@ test('daily Intel alert formatter escapes HTML, bounds SMS length, and hides sec
   assert.equal(statusRes.status, 200);
   const sData = statusRes.data as { ownerEmail?: string; scheduleLabel?: string };
   assert.ok(typeof sData.ownerEmail === 'string' && sData.ownerEmail.includes('@'));
-  assert.ok(sData.scheduleLabel?.includes('UTC'));
+  assert.ok(sData.scheduleLabel?.includes('IST'));
 });
 
 test('satelliteFeeds resolves Esri, Sentinel-2, and NASA tiles with bounds and wrapping', async () => {
@@ -1387,3 +1387,143 @@ test('Server WebRTC room signaling syncs peers, isolates rooms, and relays SDP o
   resetRtcSignalingForTest();
 });
 
+test('24-hour IST timing helpers convert UTC timestamps, hours, and legacy labels accurately', async () => {
+  const {
+    formatIstClock,
+    formatIstShortTime,
+    formatIstDate,
+    formatIstDateTime,
+    formatUtcHourAsIst,
+    parseTimestamp,
+  } = await import('./time');
+
+  // 18:30:00Z = 00:00:00 IST next calendar day (strictly 24-hour, no AM/PM)
+  assert.equal(formatIstClock('2026-12-27T18:30:00Z'), '00:00:00 IST');
+  assert.equal(formatIstDate('2026-12-27T18:30:00Z'), '2026-12-28');
+  assert.equal(formatIstDateTime('2026-12-27T18:30:00Z'), '2026-12-28 00:00 IST');
+
+  // 13:45:09Z = 19:15:09 IST (24-hour afternoon/evening)
+  assert.equal(formatIstClock('2026-12-27T13:45:09Z'), '19:15:09 IST');
+  assert.equal(formatIstShortTime('2026-12-27T13:45:09Z'), '19:15 IST');
+
+  // Legacy formatted strings (both UTC and IST) parse and normalize cleanly
+  const fromUtc = parseTimestamp('2026-12-24 16:40 UTC');
+  const fromIst = parseTimestamp('2026-12-24 22:10 IST');
+  assert.ok(fromUtc && fromIst);
+  assert.equal(fromUtc.getTime(), fromIst.getTime());
+  assert.equal(formatIstDateTime('2026-12-24 16:40 UTC'), '2026-12-24 22:10 IST');
+
+  // UTC hour schedule conversion (e.g., 7 UTC -> 12:30 IST, 20 UTC -> 01:30 IST)
+  assert.equal(formatUtcHourAsIst(7), '12:30 IST');
+  assert.equal(formatUtcHourAsIst(20), '01:30 IST');
+
+  // Freshness scoring understands IST-formatted timestamps
+  const { assessSourceFreshness } = await import('./analytics');
+  const recentIst = formatIstDateTime(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000));
+  const freshness = assessSourceFreshness(recentIst);
+  assert.equal(freshness.label, 'Fresh');
+});
+
+test('upgraded telemetry filters support geo-proximity airspace matching, route sorting, and brief formatting', async () => {
+  const {
+    buildTelemetryBriefText,
+    DEFAULT_ASSET_VISIBILITY,
+    matchesAssetFilters,
+    sortTelemetryAssets,
+  } = await import('./telemetry');
+  const { handleApiRequest } = await import('../../server/apiRoutes');
+
+  const delhiOverflight = {
+    id: 'flt-800123',
+    callsign: 'AIC112',
+    type: 'Airborne' as const,
+    lat: 28.61,
+    lng: 77.21,
+    heading: 120,
+    speedKnots: 465,
+    altitudeMeters: 10800,
+    military: false,
+    verifiedLive: true,
+    originCountry: 'South Asia',
+    mission: 'ADS-B live transponder',
+    lastPingIso: '2026-12-27T13:45:00Z',
+  };
+
+  const tokyoMil = {
+    id: 'flt-ae9999',
+    callsign: 'REACH01',
+    type: 'Airborne' as const,
+    lat: 35.62,
+    lng: 139.78,
+    heading: 90,
+    speedKnots: 410,
+    altitudeMeters: 9500,
+    military: true,
+    verifiedLive: true,
+    originCountry: 'United States',
+    origin: 'RJTT',
+    destination: 'KLAX',
+    mission: 'Military transport',
+  };
+
+  // Country search "India" matches flights in Indian airspace via hub geo-proximity even if originCountry says "South Asia"
+  assert.equal(
+    matchesAssetFilters(delhiOverflight, DEFAULT_ASSET_VISIBILITY, {
+      query: '',
+      country: 'India',
+      departure: '',
+      landing: '',
+    }),
+    true
+  );
+  assert.equal(
+    matchesAssetFilters(tokyoMil, DEFAULT_ASSET_VISIBILITY, {
+      query: '',
+      country: 'India',
+      departure: '',
+      landing: '',
+    }),
+    false
+  );
+
+  // Explicit route matching vs unfiled hub proximity
+  assert.equal(
+    matchesAssetFilters(tokyoMil, DEFAULT_ASSET_VISIBILITY, {
+      query: '',
+      country: '',
+      departure: 'RJTT',
+      landing: 'LAX',
+    }),
+    true
+  );
+  assert.equal(
+    matchesAssetFilters(delhiOverflight, DEFAULT_ASSET_VISIBILITY, {
+      query: '',
+      country: '',
+      departure: 'VIDP',
+      landing: '',
+    }),
+    true
+  );
+
+  // Sorting: military first, distance from Delhi, speed
+  const sortedMil = sortTelemetryAssets([delhiOverflight, tokyoMil], 'military');
+  assert.equal(sortedMil[0].id, tokyoMil.id);
+
+  const sortedDist = sortTelemetryAssets([tokyoMil, delhiOverflight], 'distance', { lat: 28.55, lng: 77.1 });
+  assert.equal(sortedDist[0].id, delhiOverflight.id);
+
+  // 24-hour IST brief text
+  const brief = buildTelemetryBriefText(delhiOverflight);
+  assert.ok(brief.includes('AIC112'));
+  assert.ok(brief.includes('19:15 IST'));
+
+  // Batch route enrichment endpoint returns valid 200 payload on empty batch
+  const enrichRes = await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/live/enrich-routes',
+    query: {},
+    body: { items: [] },
+  });
+  assert.equal(enrichRes.status, 200);
+});

@@ -26,6 +26,7 @@ import {
   RELIABILITY_SCALE,
 } from '../utils/admiralty';
 import { buildOsintPivots, parseEmailHeaders } from '../utils/forensics';
+import { nowIstDate } from '../utils/time';
 import {
   compassDirection,
   decimalToDMS,
@@ -153,7 +154,7 @@ export function OsintHumintView({
       roleDescription: roleDesc.trim() || 'Field contact',
       reliability,
       credibility,
-      lastContact: new Date().toISOString().slice(0, 10),
+      lastContact: nowIstDate(),
       linkedPinId: linkedPinId || undefined,
       debriefSummary: debriefSummary.trim(),
       handlingNotes: handlingNotes.trim() || 'Verify via independent channel.',

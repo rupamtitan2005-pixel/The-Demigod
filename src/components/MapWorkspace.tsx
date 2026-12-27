@@ -83,8 +83,11 @@ import { downloadTextFile } from '../utils/storage';
 import { downloadReportPdf } from '../utils/pdf';
 import { useAutocompleteSuggestions } from './useAutocompleteSuggestions';
 import type { CommsHubContext } from './LiveCommsModal';
+import { formatIstShortTime, nowIstDate } from '../utils/time';
 import { AiAutofillBar } from './AiAutofillBar';
 import { TelemetryHud } from './TelemetryHud';
+import { TacticalRadarFallback } from './TacticalRadarFallback';
+import type { LiveRouteEnrichmentItem } from '../utils/ai';
 import {
   DEFAULT_ASSET_VISIBILITY,
   matchesAssetFilters,
@@ -103,6 +106,7 @@ interface MapWorkspaceProps {
   overlays: MapOverlay[];
   historicalObservations?: HistoricalObservation[];
   apiKeyAvailable: boolean;
+  quotaExceeded?: boolean;
   focusRequest?: { lat: number; lng: number; label: string; nonce: number } | null;
   onAddPin: (pin: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>) => void;
   onDeletePin: (pinId: string) => void;
@@ -248,6 +252,7 @@ export interface RealTimeAsset {
   organization?: string;
   registration?: string;
   aircraftOrVesselType?: string;
+  origin?: string;
   destination?: string;
   imo?: string;
   mmsi?: string;
@@ -852,6 +857,7 @@ export function MapWorkspace({
   overlays,
   historicalObservations = [],
   apiKeyAvailable,
+  quotaExceeded = false,
   focusRequest,
   onAddPin,
   onDeletePin,
@@ -882,7 +888,7 @@ export function MapWorkspace({
   const [showChangeDrawer, setShowChangeDrawer] = useState(false);
   const [obsTitle, setObsTitle] = useState('');
   const [obsBaseDate, setObsBaseDate] = useState('2024-06-01');
-  const [obsCurrDate, setObsCurrDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [obsCurrDate, setObsCurrDate] = useState(() => nowIstDate());
   const [obsBaseSum, setObsBaseSum] = useState('');
   const [obsCurrSum, setObsCurrSum] = useState('');
   const [obsChange, setObsChange] = useState('');
@@ -963,10 +969,24 @@ export function MapWorkspace({
   });
   const [isAssetStreaming, setIsAssetStreaming] = useState(true);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  const [trackLock, setTrackLock] = useState(false);
+  const [radarModeOverride, setRadarModeOverride] = useState(false);
+  const [gmpQuotaHit, setGmpQuotaHit] = useState(false);
   const [showTrackingHud, setShowTrackingHud] = useState(false);
   const [panelCollapsed, setPanelCollapsed] = useState(true);
   const [activeDropdown, setActiveDropdown] = useState<'none' | 'imagery' | 'tracking' | 'layers' | 'tools'>('none');
   const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const routeEnrichmentRef = useRef<Record<string, LiveRouteEnrichmentItem>>({});
+
+  useEffect(() => {
+    const onQuota = () => setGmpQuotaHit(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedAssetId && trackLock) setTrackLock(false);
+  }, [selectedAssetId, trackLock]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -990,6 +1010,25 @@ export function MapWorkspace({
     satellites: number;
     referenceCorridors: number;
   }>({ flights: 0, militaryFlights: 0, vessels: 0, satellites: 0, referenceCorridors: 0 });
+
+  const handleEnrichAssets = useCallback((routes: Record<string, LiveRouteEnrichmentItem>) => {
+    if (!routes || Object.keys(routes).length === 0) return;
+    routeEnrichmentRef.current = { ...routeEnrichmentRef.current, ...routes };
+    setRealtimeAssets((prev) =>
+      prev.map((asset) => {
+        const patch = routes[asset.id];
+        if (!patch) return asset;
+        return {
+          ...asset,
+          origin: patch.origin || asset.origin,
+          destination: patch.destination || asset.destination,
+          registration: patch.registration || asset.registration,
+          organization: patch.owner || asset.organization,
+          aircraftOrVesselType: patch.model || asset.aircraftOrVesselType,
+        };
+      })
+    );
+  }, []);
 
   const fetchVerifiedLiveTracks = useCallback(
     async (opts?: { silent?: boolean; viewport?: { lat: number; lng: number; dist?: number } }) => {
@@ -1024,6 +1063,7 @@ export function MapWorkspace({
             organization?: string;
             registration?: string;
             aircraftOrVesselType?: string;
+            origin?: string;
             destination?: string;
             imo?: string;
             mmsi?: string;
@@ -1039,48 +1079,80 @@ export function MapWorkspace({
           }>;
         };
         if (Array.isArray(data.tracks)) {
-          const mapped: RealTimeAsset[] = data.tracks.map((t) => ({
-            id: t.id,
-            callsign: t.callsign,
-            type:
-              t.type === 'satellite'
-                ? 'Satellite'
-                : t.type === 'flight'
-                  ? 'Airborne'
-                  : t.type === 'submarine'
-                    ? 'Submarine'
-                    : 'Vessel',
-            lat: t.lat,
-            lng: t.lng,
-            heading: t.heading,
-            speedKnots: t.speedKnots,
-            altitudeMeters: t.altitudeMeters,
-            mission: t.routeLabel,
-            status: t.verifiedLive ? 'Transmitting' : 'Transit',
-            lastPingIso: t.lastContactUtc,
-            etaUtc: t.etaUtc,
-            originCountry: t.originCountry,
-            organization: t.organization,
-            registration: t.registration,
-            aircraftOrVesselType: t.aircraftOrVesselType,
-            destination: t.destination,
-            imo: t.imo,
-            mmsi: t.mmsi,
-            squawk: t.squawk,
-            military: t.military,
-            source: t.source,
-            verifiedLive: t.verifiedLive,
-            waypoints: t.path,
-            trail: (t.path || []).map((p) => ({ lat: p.lat, lng: p.lng })),
-          }));
+          const enrichedCache = routeEnrichmentRef.current;
+          const mapped: RealTimeAsset[] = data.tracks.map((t) => {
+            const enr = enrichedCache[t.id];
+            return {
+              id: t.id,
+              callsign: t.callsign,
+              type:
+                t.type === 'satellite'
+                  ? 'Satellite'
+                  : t.type === 'flight'
+                    ? 'Airborne'
+                    : t.type === 'submarine'
+                      ? 'Submarine'
+                      : 'Vessel',
+              lat: t.lat,
+              lng: t.lng,
+              heading: t.heading,
+              speedKnots: t.speedKnots,
+              altitudeMeters: t.altitudeMeters,
+              mission: t.routeLabel,
+              status: t.verifiedLive ? 'Transmitting' : 'Transit',
+              lastPingIso: t.lastContactUtc,
+              etaUtc: t.etaUtc,
+              originCountry: t.originCountry,
+              organization: enr?.owner || t.organization,
+              registration: enr?.registration || t.registration,
+              aircraftOrVesselType: enr?.model || t.aircraftOrVesselType,
+              origin: enr?.origin || t.origin,
+              destination: enr?.destination || t.destination,
+              imo: t.imo,
+              mmsi: t.mmsi,
+              squawk: t.squawk,
+              military: t.military,
+              source: t.source,
+              verifiedLive: t.verifiedLive,
+              waypoints: t.path,
+              trail: (t.path || []).map((p) => ({ lat: p.lat, lng: p.lng })),
+            };
+          });
+
           if (opts?.viewport) {
             setRealtimeAssets((prev) => {
               const byId = new Map(prev.map((a) => [a.id, a]));
-              mapped.forEach((m) => byId.set(m.id, m));
+              mapped.forEach((m) => {
+                const existing = byId.get(m.id);
+                byId.set(m.id, existing ? { ...existing, ...m, origin: m.origin || existing.origin, destination: m.destination || existing.destination } : m);
+              });
               return Array.from(byId.values());
             });
           } else {
-            setRealtimeAssets(mapped);
+            // Non-destructive domain preservation: if a sweep drops any domain transiently, keep prior live domain tracks
+            setRealtimeAssets((prev) => {
+              if (mapped.length === 0) return prev;
+              const prevById = new Map(prev.map((p) => [p.id, p]));
+              const merged = mapped.map((m) => {
+                const old = prevById.get(m.id);
+                return old
+                  ? {
+                      ...m,
+                      origin: m.origin || old.origin,
+                      destination: m.destination || old.destination,
+                      registration: m.registration || old.registration,
+                      organization: m.organization || old.organization,
+                    }
+                  : m;
+              });
+              const hasAir = merged.some((a) => a.type === 'Airborne');
+              const hasSea = merged.some((a) => a.type === 'Vessel');
+              const hasSat = merged.some((a) => a.type === 'Satellite');
+              if (!hasAir) merged.push(...prev.filter((a) => a.type === 'Airborne'));
+              if (!hasSea) merged.push(...prev.filter((a) => a.type === 'Vessel'));
+              if (!hasSat) merged.push(...prev.filter((a) => a.type === 'Satellite'));
+              return merged;
+            });
           }
           if (data.counts) setLiveCounts(data.counts);
           setLiveFeedStatus(data.feedStatus || {});
@@ -1309,6 +1381,12 @@ export function MapWorkspace({
   const anyLiveVisible = Object.values(assetVisibility).some(Boolean);
   const selectedAsset = realtimeAssets.find((a) => a.id === selectedAssetId) ?? null;
 
+  useEffect(() => {
+    if (!trackLock || !selectedAsset) return;
+    setPanTarget({ lat: selectedAsset.lat, lng: selectedAsset.lng, nonce: Date.now() });
+    setCameraCenter({ lat: selectedAsset.lat, lng: selectedAsset.lng });
+  }, [trackLock, selectedAsset?.id, selectedAsset?.lat, selectedAsset?.lng]);
+
   const handleExportGeoJson = () => {
     const fc = pinsAndOverlaysToGeoJson(visiblePins, visibleOverlays, 'Meridian Desk Atlas');
     downloadTextFile(
@@ -1359,7 +1437,7 @@ export function MapWorkspace({
       },
     ];
     downloadReportPdf(
-      `meridian-geoint-atlas-${new Date().toISOString().slice(0, 10)}.pdf`,
+      `meridian-geoint-atlas-${nowIstDate()}.pdf`,
       'GEOINT Atlas & Live Tracking Brief',
       sections,
       'Meridian Desk · GEOINT Laboratory'
@@ -1579,7 +1657,10 @@ export function MapWorkspace({
   const mapUnavailable =
     !apiKeyAvailable ||
     loadingStatus === APILoadingStatus.FAILED ||
-    loadingStatus === APILoadingStatus.AUTH_FAILURE;
+    loadingStatus === APILoadingStatus.AUTH_FAILURE ||
+    Boolean(quotaExceeded) ||
+    gmpQuotaHit;
+  const showTacticalRadar = mapUnavailable || radarModeOverride;
 
   return (
     <div className="h-[calc(100dvh-4rem-env(safe-area-inset-top))] flex flex-col lg:flex-row overflow-hidden relative">
@@ -2128,6 +2209,37 @@ export function MapWorkspace({
               <span className="hidden sm:inline">{anyLiveVisible ? `Live: ${filteredRealtimeAssets.length}` : 'Live Hidden'}</span>
             </button>
 
+            {realtimeAssets.length > 0 && filteredRealtimeAssets.length === 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAssetVisibility(DEFAULT_ASSET_VISIBILITY);
+                  setAssetDomainFilter('ALL');
+                  setTelemetryFilters({ query: '', country: '', departure: '', landing: '' });
+                  onNotify(`Restored all ${realtimeAssets.length} live targets.`);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm whitespace-nowrap"
+              >
+                <span>0/{realtimeAssets.length} Shown · Restore</span>
+              </button>
+            )}
+
+            {!mapUnavailable && (
+              <button
+                type="button"
+                onClick={() => setRadarModeOverride((v) => !v)}
+                title="Switch between Google Map and Tactical Radar view"
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                  radarModeOverride
+                    ? 'bg-cyan-600 text-white border-cyan-400'
+                    : 'bg-[#0B1220]/90 text-slate-200 border-slate-700 hover:bg-[#162238]'
+                }`}
+              >
+                <Radar className="h-3.5 w-3.5 text-cyan-300" />
+                <span className="hidden lg:inline">{radarModeOverride ? 'Google Map' : 'Radar'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -2268,7 +2380,7 @@ export function MapWorkspace({
                               {groupFeeds.map((feed) => {
                                 const desc =
                                   feed.id === 'rainviewer-radar' && radarTimeUtc
-                                    ? `RainViewer live (${radarTimeUtc.slice(11, 16)}Z)`
+                                    ? `RainViewer live (${formatIstShortTime(radarTimeUtc)})`
                                     : feed.description;
                                 const active = satelliteFeed === feed.id;
                                 return (
@@ -3039,21 +3151,58 @@ export function MapWorkspace({
           </>
         )}
 
-        {/* Map Component or Graceful Fallback */}
-        {mapUnavailable ? (
-          <div className="h-full w-full flex items-center justify-center p-8 bg-slate-900 text-slate-200">
-            <div className="max-w-md text-center space-y-3">
-              <MapPinIcon className="h-8 w-8 text-slate-400 mx-auto" />
-              <h3 className="font-display text-lg font-semibold text-white">
-                Satellite Layer Unavailable
-              </h3>
-              <p className="text-sm text-slate-400 leading-relaxed">
-                Google Maps Platform tiles could not be loaded in this environment. You can still
-                add, filter, inspect, and export all collection pins and coordinates using the
-                sidebar panel.
-              </p>
-            </div>
-          </div>
+        {/* Map Component or Interactive Tactical Radar Fallback */}
+        {showTacticalRadar ? (
+          <TacticalRadarFallback
+            assets={filteredRealtimeAssets}
+            totalAssetsCount={realtimeAssets.length}
+            pins={visiblePins}
+            earthquakes={liveEarthquakes}
+            showEarthquakes={showEarthquakesLayer}
+            selectedAssetId={selectedAssetId}
+            selectedPinId={selectedPinId}
+            routeMode={routeMode}
+            satelliteFeed={satelliteFeed}
+            radarTileTemplate={radarTileTemplate}
+            center={cameraCenter}
+            zoom={cameraZoom}
+            dropMode={dropMode}
+            reasonLabel={
+              quotaExceeded || gmpQuotaHit
+                ? 'Maps Quota Fallback'
+                : mapUnavailable
+                  ? 'Vector Fallback Mode'
+                  : 'Tactical Radar'
+            }
+            canRestoreGoogleMap={!mapUnavailable && radarModeOverride}
+            onRestoreGoogleMap={() => setRadarModeOverride(false)}
+            onCameraChange={(nextCenter, nextZoom) => {
+              setCameraCenter(nextCenter);
+              setCameraZoom(nextZoom);
+            }}
+            onSelectAsset={(asset) => {
+              setSelectedAssetId(asset.id);
+              setSelectedPinId(null);
+              setShowTrackingHud(true);
+            }}
+            onSelectPin={(pinId) => {
+              setSelectedPinId(pinId);
+              setSelectedAssetId(null);
+              const target = visiblePins.find((p) => p.id === pinId);
+              if (target) {
+                onNotify(`${target.title} (${formatCoordPair(target.lat, target.lng)})`);
+              }
+            }}
+            onMapDropClick={(lat, lng) => {
+              setPinLat(lat.toFixed(5));
+              setPinLng(lng.toFixed(5));
+              setShowPinForm(true);
+              setPanelCollapsed(false);
+              setDropMode(false);
+              setPinFormError(null);
+              onNotify(`Coordinates captured: ${formatCoordPair(lat, lng)}`);
+            }}
+          />
         ) : (
           <div className={`w-full h-full ${dropMode ? 'cursor-crosshair' : ''}`}>
             <GoogleMap
@@ -3360,6 +3509,8 @@ export function MapWorkspace({
             assets={realtimeAssets}
             filteredAssets={filteredRealtimeAssets}
             selectedAsset={selectedAsset}
+            cameraCenter={cameraCenter}
+            trackLock={trackLock}
             liveCounts={liveCounts}
             liveFeedStatus={liveFeedStatus}
             liveTrackLoading={liveTrackLoading}
@@ -3383,6 +3534,8 @@ export function MapWorkspace({
                 focusCoords(asset.lat, asset.lng, asset.type === 'Satellite' ? 4 : asset.type === 'Submarine' ? 5 : 8);
               }
             }}
+            onToggleTrackLock={() => setTrackLock((v) => !v)}
+            onEnrichAssets={handleEnrichAssets}
             onScanViewport={(coords) => {
               const targetLat = coords?.lat ?? cameraCenter.lat;
               const targetLng = coords?.lng ?? cameraCenter.lng;

@@ -3,6 +3,7 @@ import { Link2, Plus, Route, Trash2 } from 'lucide-react';
 import type { EntityLink, EntityType, IntelEntity } from '../types/intel';
 import { computeNetworkCentrality } from '../utils/analytics';
 import { findShortestEntityPath } from '../utils/intelEngines';
+import { nowIstDate } from '../utils/time';
 import { AiAutofillBar } from './AiAutofillBar';
 
 interface LinkGraphPanelProps {
@@ -74,7 +75,7 @@ export function LinkGraphPanel({
   const [relationship, setRelationship] = useState('');
   const [confidence, setConfidence] = useState<'Confirmed' | 'Assessed' | 'Possible'>('Assessed');
   const [linkSource, setLinkSource] = useState('');
-  const [linkDate, setLinkDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [linkDate, setLinkDate] = useState(() => nowIstDate());
   const [linkExplanation, setLinkExplanation] = useState('');
 
   const visibleEntities =
@@ -126,7 +127,7 @@ export function LinkGraphPanel({
       relationship: relationship.trim(),
       confidence,
       source: linkSource.trim() || 'Analyst link entry',
-      date: linkDate || new Date().toISOString().slice(0, 10),
+      date: linkDate || nowIstDate(),
       explanation: linkExplanation.trim() || 'Documented relationship connecting two graph entities.',
     });
     setRelationship('');

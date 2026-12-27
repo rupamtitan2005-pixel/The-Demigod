@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { formatUtcHourAsIst, nowIstDate } from '../src/utils/time';
 
 export interface AlertDispatchItem {
   category?: string;
@@ -178,7 +179,7 @@ export function formatIntelAlertEmail(dispatch: AlertDispatchPayload): {
   text: string;
   html: string;
 } {
-  const date = dispatch.date || new Date().toISOString().slice(0, 10);
+  const date = dispatch.date || nowIstDate();
   const threat = dispatch.threatLevel || 'Guarded';
   const headline = dispatch.headline || 'Daily Intelligence Dispatch';
   const summary = dispatch.executiveSummary || 'Daily intelligence digest compiled.';
@@ -418,7 +419,7 @@ export async function sendDailyIntelAlerts(params: {
   }
 
   const record: AlertDeliveryRecord = {
-    date: params.dispatch.date || new Date().toISOString().slice(0, 10),
+    date: params.dispatch.date || nowIstDate(),
     sentAt: new Date().toISOString(),
     emailStatus,
     emailDetail,
@@ -447,7 +448,7 @@ export function getAlertStatus(
   if (!cfg.smsProvider) {
     missingSecrets.push('TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_FROM_NUMBER / OWNER_ALERT_PHONE');
   }
-  const hh = String(cfg.scheduleHourUtc).padStart(2, '0');
+  const scheduleIst = formatUtcHourAsIst(cfg.scheduleHourUtc);
   return {
     ownerEmail: cfg.ownerEmail,
     ownerPhoneMasked: cfg.ownerPhoneMasked,
@@ -456,12 +457,12 @@ export function getAlertStatus(
     smsConfigured: Boolean(cfg.smsProvider),
     smsProvider: cfg.smsProvider,
     scheduleHourUtc: cfg.scheduleHourUtc,
-    scheduleLabel: `Daily at ${hh}:00 UTC`,
+    scheduleLabel: `Daily at ${scheduleIst}`,
     cronProtected: cfg.cronProtected,
     schedulerActive: Boolean(schedulerTimer),
     lastSentDate: persisted.lastSentDate,
     lastDelivery: persisted.lastDelivery,
-    nextScheduledCheck: `${hh}:00 UTC`,
+    nextScheduledCheck: scheduleIst,
     missingSecrets,
     hostingNote:
       'Runs automatically in the background while the server stays running. For scale-to-zero hosting, point a daily external cron job at POST /api/alerts/cron.',
@@ -480,20 +481,20 @@ export function startDailyIntelScheduler(opts: {
       return;
     }
     const now = new Date();
-    const todayUtc = now.toISOString().slice(0, 10);
+    const todayIst = nowIstDate();
     const currentHourUtc = now.getUTCHours();
     if (currentHourUtc < cfg.scheduleHourUtc) return;
 
     const state = readPersistedState();
-    if (state.lastSentDate === todayUtc) return;
+    if (state.lastSentDate === todayIst) return;
 
     schedulerRunning = true;
     try {
-      const dispatch = await opts.runDispatch(todayUtc);
+      const dispatch = await opts.runDispatch(todayIst);
       if (dispatch) {
         const record = await sendDailyIntelAlerts({ dispatch, automated: true });
         console.log(
-          `[DailyIntelCron] ${todayUtc} email=${record.emailStatus} sms=${record.smsStatus}`
+          `[DailyIntelCron] ${todayIst} email=${record.emailStatus} sms=${record.smsStatus}`
         );
       }
     } catch (err) {

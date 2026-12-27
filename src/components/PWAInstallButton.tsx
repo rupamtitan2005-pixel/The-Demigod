@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, ExternalLink, FileDown, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { MeridianLogo } from './MeridianLogo';
 
 function escapeHtmlAttribute(value: string): string {
   return value
@@ -116,11 +117,7 @@ export function PWAInstallButton() {
           <div className="w-full max-w-md bg-white border border-[#E2E6EA] rounded-xl shadow-xl p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
-                <img
-                  src="/pwa-192x192.png"
-                  alt="Meridian Desk icon"
-                  className="h-10 w-10 rounded-lg border border-[#E2E6EA] shrink-0"
-                />
+                <MeridianLogo className="h-10 w-10 rounded-lg" label="Meridian Desk icon" />
                 <div>
                   <h2 id="install-guide-title" className="font-display text-base font-bold text-slate-900">
                     {isIOS ? 'Install Meridian on iPhone & iPad' : 'Install & Download Meridian Desk'}

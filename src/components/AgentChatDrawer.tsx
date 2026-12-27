@@ -24,6 +24,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { formatIstShortTime } from '../utils/time';
 import type { User } from 'firebase/auth';
 import {
   deleteAgentChatMessage,
@@ -758,10 +759,7 @@ export function AgentChatDrawer({
                         isMine ? 'text-teal-200/80' : 'text-slate-400'
                       }`}
                     >
-                      {new Date(msg.createdAtIso).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+                      {formatIstShortTime(msg.createdAtIso)}
                     </span>
                   </div>
 

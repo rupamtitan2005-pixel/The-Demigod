@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { BarChart3, CheckCircle2, Plus, Trash2, XCircle } from 'lucide-react';
 import type { CountryProfile, ForecastBacktestOutcome, ForecastBacktestRecord } from '../types/intel';
 import { computeBacktestMetrics } from '../utils/stage2Engine';
+import { nowIstDate } from '../utils/time';
 import { AiAutofillBar } from './AiAutofillBar';
 
 interface ForecastBacktestPanelProps {
@@ -39,7 +40,7 @@ export function ForecastBacktestPanel({
       question: question.trim(),
       countryId: countryId || undefined,
       horizon: horizon.trim() || '60 Days',
-      forecastDate: new Date().toISOString().slice(0, 10),
+      forecastDate: nowIstDate(),
       predictedPct: pred,
       rangeLow: low,
       rangeHigh: high,

@@ -26,6 +26,7 @@ import {
 import type { LabTab, NavSection, OsintTab } from '../types/intel';
 import { getAgentById, CURRENT_AGENT_ID } from '../data/seedData';
 import { Avatar } from './Avatar';
+import { MeridianLogo } from './MeridianLogo';
 
 interface SidebarProps {
   activeSection: NavSection;
@@ -152,14 +153,13 @@ export function Sidebar({
             onSelect('overview');
             onCloseMobile();
           }}
-          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 rounded-md pr-1"
+          className="group flex items-center gap-3 text-left whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 rounded-md pr-1 transition-transform duration-300 hover:scale-105 active:scale-95"
+          style={{ perspective: '800px' }}
         >
-          <img
-            src="/icon.svg"
-            alt="Meridian Desk mark"
-            className="h-7 w-7 rounded-md shrink-0 border border-white/10"
-          />
-          <span className="font-display text-[15px] font-bold tracking-tight text-white">
+          <div className="transition-transform duration-500 group-hover:[transform:rotateY(18deg)_rotateX(-12deg)_scale(1.1)]">
+            <MeridianLogo className="h-10 w-10 shadow-lg ring-2 ring-teal-500/40" label="Meridian Desk mark" />
+          </div>
+          <span className="font-display text-base font-bold tracking-tight text-white group-hover:text-teal-300 transition-colors">
             Meridian Desk
           </span>
         </button>

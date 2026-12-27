@@ -27,6 +27,7 @@ import {
 import { assessSourceFreshness } from '../utils/analytics';
 import { evaluateConclusionRigor } from '../utils/stage2Engine';
 import { normalizeConfidence, normalizeEvidenceClass, runRedTeamCritiqueAi } from '../utils/ai';
+import { nowIstDate } from '../utils/time';
 import { AiAutofillBar } from './AiAutofillBar';
 
 interface EvidenceConclusionPanelProps {
@@ -78,7 +79,7 @@ export function EvidenceConclusionPanel({
   const [evGroup, setEvGroup] = useState('');
   const [evClass, setEvClass] = useState<EvidenceClass>('Multiple-source corroboration');
   const [evReliability, setEvReliability] = useState<SourceReliability>('B');
-  const [evDate, setEvDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [evDate, setEvDate] = useState(() => nowIstDate());
 
   // Assumption / Disconfirming form
   const [assumptionDraft, setAssumptionDraft] = useState('');
@@ -100,7 +101,7 @@ export function EvidenceConclusionPanel({
     [activeConclusion, researchItems]
   );
 
-  const todayStr = () => new Date().toISOString().slice(0, 10);
+  const todayStr = () => nowIstDate();
 
   const handleRunAiRedTeam = async (applySuggestionsToConclusion = false) => {
     if (!activeConclusion) return;

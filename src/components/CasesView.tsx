@@ -13,6 +13,7 @@ import { formatCaseMarkdown, getAdmiraltyCode } from '../utils/admiralty';
 import { downloadTextFile } from '../utils/storage';
 import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
 import { formatCoordPair } from '../utils/geo';
+import { formatIstDateTime } from '../utils/time';
 import type { CommsHubContext } from './LiveCommsModal';
 import { InlineTranslateButton } from './InlineTranslateButton';
 
@@ -154,7 +155,7 @@ export function CasesView({
             ? caseDispatches
                 .map(
                   (d) =>
-                    `${d.query} (${d.region || 'Global'} · ${d.generatedAt.slice(0, 16).replace('T', ' ')} UTC)\n${d.summary}`
+                    `${d.query} (${d.region || 'Global'} · ${formatIstDateTime(d.generatedAt)})\n${d.summary}`
                 )
                 .join('\n\n')
             : 'No news dispatches saved to this case.',

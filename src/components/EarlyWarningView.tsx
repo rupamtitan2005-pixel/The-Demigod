@@ -18,6 +18,7 @@ import {
   type WarningStatus,
 } from '../types/intel';
 import { inferWarningCategory } from '../utils/intelEngines';
+import { nowIstDate } from '../utils/time';
 import { AiAutofillBar } from './AiAutofillBar';
 
 interface EarlyWarningViewProps {
@@ -77,7 +78,7 @@ export function EarlyWarningView({
   const [sourceReliability, setSourceReliability] = useState<SourceReliability>('B');
   const [previousBaseline, setPreviousBaseline] = useState('');
   const [currentReading, setCurrentReading] = useState('');
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => nowIstDate());
 
   const enrichedAlerts = useMemo(
     () =>

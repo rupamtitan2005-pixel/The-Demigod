@@ -74,6 +74,77 @@
   background-size: 32px 32px;
 }
 
+@keyframes meridian-rotate-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes meridian-rotate-ccw {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes meridian-core-glow {
+  0%,
+  100% {
+    opacity: 0.75;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+}
+
+.meridian-spin-cw {
+  transform-box: view-box;
+  transform-origin: 256px 256px;
+  animation: meridian-rotate-cw 12s linear infinite;
+}
+
+.meridian-spin-ccw {
+  transform-box: view-box;
+  transform-origin: 256px 256px;
+  animation: meridian-rotate-ccw 14s linear infinite;
+}
+
+.meridian-needle {
+  transform-box: view-box;
+  transform-origin: 256px 256px;
+  animation: meridian-rotate-cw 6s linear infinite;
+}
+
+.group:hover .meridian-needle {
+  animation-duration: 2.2s;
+}
+
+.group:hover .meridian-spin-ccw {
+  animation-duration: 5s;
+}
+
+.meridian-core-pulse {
+  transform-box: view-box;
+  transform-origin: 256px 256px;
+  animation: meridian-core-glow 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meridian-spin-cw,
+  .meridian-spin-ccw,
+  .meridian-needle,
+  .meridian-core-pulse {
+    animation: none !important;
+  }
+}
+
 /* Smooth crisp scrollbar for dense intelligence panels */
 .desk-scroll,
 .rail-scroll {

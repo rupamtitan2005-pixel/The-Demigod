@@ -17,6 +17,7 @@ import {
   OWNER_EMAIL,
   type ChangeRequestRecord,
 } from '../utils/governance';
+import { formatIstDateTime } from '../utils/time';
 
 interface ApprovalCenterViewProps {
   user: User | null;
@@ -268,7 +269,7 @@ export function ApprovalCenterView({
                             </span>
                             <span aria-hidden="true">·</span>
                             <span className="font-mono tabular-nums">
-                              {req.createdAtIso.slice(0, 16).replace('T', ' ')} UTC
+                              {formatIstDateTime(req.createdAtIso)}
                             </span>
                           </div>
                         </div>

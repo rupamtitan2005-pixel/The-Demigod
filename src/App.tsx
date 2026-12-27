@@ -116,12 +116,9 @@ import {
   type ChangeRequestDraft,
   type ChangeRequestRecord,
 } from './utils/governance';
+import { nowIstClock, nowIstDate, nowIstLabel } from './utils/time';
 
 const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
-
-function nowUtcLabel(): string {
-  return new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
-}
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -136,7 +133,7 @@ function prependAudit(
   return [
     {
       id: makeId('aud'),
-      timestamp: nowUtcLabel(),
+      timestamp: nowIstLabel(),
       actorId: CURRENT_AGENT_ID,
       action,
       target,
@@ -252,7 +249,7 @@ export default function App() {
             if (keys.length === 0) {
               cloudInitializedRef.current = true;
               setSyncStatus('synced');
-              setLastSyncedLabel(nowUtcLabel().slice(11, 16) + 'Z');
+              setLastSyncedLabel(nowIstClock(false));
               return;
             }
             const nextDigests = { ...lastDigestsRef.current };
@@ -274,7 +271,7 @@ export default function App() {
               }, 100);
             }
             setSyncStatus('synced');
-            setLastSyncedLabel(nowUtcLabel().slice(11, 16) + 'Z');
+            setLastSyncedLabel(nowIstClock(false));
           },
           (err) => {
             if (!active) return;
@@ -322,7 +319,7 @@ export default function App() {
           );
           lastDigestsRef.current = res.digests;
           setSyncStatus('synced');
-          setLastSyncedLabel(nowUtcLabel().slice(11, 16) + 'Z');
+          setLastSyncedLabel(nowIstClock(false));
         } catch (err) {
           setSyncStatus('error');
           if (isQuotaExceededError(err)) {
@@ -516,7 +513,7 @@ export default function App() {
           priority,
           leadId: CURRENT_AGENT_ID,
           summary,
-          updatedAt: nowUtcLabel(),
+          updatedAt: nowIstLabel(),
           notes: [],
         },
         ...prev.cases,
@@ -531,7 +528,7 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       cases: prev.cases.map((c) =>
-        c.id === caseId ? { ...c, status, updatedAt: nowUtcLabel() } : c
+        c.id === caseId ? { ...c, status, updatedAt: nowIstLabel() } : c
       ),
     }));
   };
@@ -547,12 +544,12 @@ export default function App() {
         c.id === caseId
           ? {
               ...c,
-              updatedAt: nowUtcLabel(),
+              updatedAt: nowIstLabel(),
               notes: [
                 {
                   id: makeId('note'),
                   authorId: CURRENT_AGENT_ID,
-                  timestamp: nowUtcLabel(),
+                  timestamp: nowIstLabel(),
                   category,
                   text,
                 },
@@ -571,7 +568,7 @@ export default function App() {
         c.id === caseId
           ? {
               ...c,
-              updatedAt: nowUtcLabel(),
+              updatedAt: nowIstLabel(),
               notes: c.notes.filter((n) => n.id !== noteId),
             }
           : c
@@ -612,7 +609,7 @@ export default function App() {
       researchStatus: 'Active',
       confidenceRating: 'Low',
       analystAssessment: 'Pending multi-source dossier baseline.',
-      updatedAt: nowUtcLabel(),
+      updatedAt: nowIstLabel(),
       indicators: [],
       parameters: makeEmptyParameters(),
     };
@@ -628,7 +625,7 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       countries: prev.countries.map((c) =>
-        c.id === id ? { ...c, ...patch, updatedAt: nowUtcLabel() } : c
+        c.id === id ? { ...c, ...patch, updatedAt: nowIstLabel() } : c
       ),
     }));
   };
@@ -668,7 +665,7 @@ export default function App() {
         c.id === countryId
           ? {
               ...c,
-              updatedAt: nowUtcLabel(),
+              updatedAt: nowIstLabel(),
               parameters: {
                 ...c.parameters,
                 [key]: { ...c.parameters[key], ...patch },
@@ -686,7 +683,7 @@ export default function App() {
         c.id === countryId
           ? {
               ...c,
-              updatedAt: nowUtcLabel(),
+              updatedAt: nowIstLabel(),
               indicators: [...c.indicators, { ...ind, id: makeId('ind') }],
             }
           : c
@@ -713,7 +710,7 @@ export default function App() {
         const added = inds.map((i, idx) => ({ ...i, id: makeId(`wb-${idx}`) }));
         return {
           ...c,
-          updatedAt: nowUtcLabel(),
+          updatedAt: nowIstLabel(),
           indicators: [...added, ...kept],
         };
       }),
@@ -737,7 +734,7 @@ export default function App() {
   const execAddResearchItem = (
     item: Omit<ResearchItem, 'id' | 'createdAt' | 'updatedAt'>
   ) => {
-    const now = nowUtcLabel();
+    const now = nowIstLabel();
     setState((prev) => ({
       ...prev,
       auditLog: prependAudit(prev, 'Saved Research', item.title, `${item.itemType} · ${item.evidenceClass}`),
@@ -795,7 +792,7 @@ export default function App() {
       auditLog: [
         {
           id: makeId('aud'),
-          timestamp: nowUtcLabel(),
+          timestamp: nowIstLabel(),
           actorId: CURRENT_AGENT_ID,
           action: 'Added warning alert',
           target: alert.title,
@@ -828,7 +825,7 @@ export default function App() {
       auditLog: [
         {
           id: makeId('aud'),
-          timestamp: nowUtcLabel(),
+          timestamp: nowIstLabel(),
           actorId: CURRENT_AGENT_ID,
           action: 'Saved report version',
           target: `${version.title} (v${version.versionNumber})`,
@@ -1123,7 +1120,7 @@ export default function App() {
           ? {
               ...r,
               outcome,
-              resolvedDate: new Date().toISOString().slice(0, 10),
+              resolvedDate: nowIstDate(),
               actualNotes: actualNotes?.trim() || r.actualNotes,
             }
           : r
@@ -1148,7 +1145,7 @@ export default function App() {
         {
           ...pin,
           id: makeId('pin'),
-          capturedAt: nowUtcLabel(),
+          capturedAt: nowIstLabel(),
           addedById: CURRENT_AGENT_ID,
         },
         ...prev.pins,
@@ -2263,7 +2260,7 @@ export default function App() {
 
   const handleExportBackup = () => {
     downloadTextFile(
-      `meridian-desk-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      `meridian-desk-backup-${nowIstDate()}.json`,
       JSON.stringify(state, null, 2),
       'application/json;charset=utf-8'
     );
@@ -2747,7 +2744,7 @@ export default function App() {
                         `Synced ${res.writtenCount} workspace slice(s) to cloud.`
                       );
                       setSyncStatus('synced');
-                      setLastSyncedLabel(nowUtcLabel().slice(11, 16) + 'Z');
+                      setLastSyncedLabel(nowIstClock(false));
                       notify(`Saved ${res.writtenCount} workspace slice(s) to cloud.`);
                     } catch (err) {
                       setSyncStatus('error');
@@ -2773,7 +2770,7 @@ export default function App() {
                         notify('No cloud snapshot found yet. Use Save Cloud to upload this workspace.');
                       }
                       setSyncStatus('synced');
-                      setLastSyncedLabel(nowUtcLabel().slice(11, 16) + 'Z');
+                      setLastSyncedLabel(nowIstClock(false));
                     } catch (err) {
                       setSyncStatus('error');
                       notify(err instanceof Error ? err.message : 'Cloud pull failed.');
@@ -2918,6 +2915,7 @@ export default function App() {
                   overlays={state.overlays}
                   historicalObservations={state.historicalObservations ?? []}
                   apiKeyAvailable={Boolean(MAPS_API_KEY)}
+                  quotaExceeded={quotaExceeded}
                   focusRequest={mapFocusRequest}
                   onAddPin={handleAddPin}
                   onDeletePin={handleDeletePin}

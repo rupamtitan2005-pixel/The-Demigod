@@ -83,6 +83,7 @@ import {
   type RtcPeerPresence,
 } from '../utils/webrtc';
 import { downloadTextFile } from '../utils/storage';
+import { formatIstDateTime, nowIstClock, nowIstLabel } from '../utils/time';
 import { RemotePeerTile } from './RemotePeerTile';
 import { VoiceRecorderButton } from './VoiceRecorderButton';
 
@@ -697,7 +698,7 @@ export function LiveCommsModal({
       });
       const entry: TranscriptEntry = {
         id: `tr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        timestamp: new Date().toISOString().slice(11, 19) + 'Z',
+        timestamp: nowIstClock(true),
         sourceLang: res.detectedLanguage,
         targetLang: res.targetLanguage,
         sourceLocale:
@@ -1338,7 +1339,7 @@ export function LiveCommsModal({
     const lines = [
       `Meridian Desk — Live Call & Translation Transcript`,
       `Room: ${roomId}`,
-      `Exported: ${new Date().toISOString()}`,
+      `Exported: ${nowIstLabel()}`,
       '',
       ...transcript
         .slice()
@@ -1362,7 +1363,7 @@ export function LiveCommsModal({
       [
         {
           heading: 'Session Metadata',
-          body: `Room ID: ${roomId}\nEntries: ${ordered.length}\nExported: ${new Date().toISOString()}`,
+          body: `Room ID: ${roomId}\nEntries: ${ordered.length}\nExported: ${nowIstLabel()}`,
         },
         {
           heading: 'Chronological Transcript',
@@ -2091,7 +2092,7 @@ export function LiveCommsModal({
                                   )}
                                 </p>
                                 <p className="text-[11px] text-slate-500 truncate">
-                                  {rec.callerName} · {rec.status} · {new Date(rec.createdAtIso).toLocaleString()}
+                                  {rec.callerName} · {rec.status} · {formatIstDateTime(rec.createdAtIso)}
                                 </p>
                               </div>
                               <div className="flex items-center gap-2 shrink-0">

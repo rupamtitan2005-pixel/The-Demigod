@@ -1,19 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Anchor,
   Building2,
+  Check,
+  ChevronDown,
   Compass,
+  Copy,
+  Crosshair,
   Download,
   Eye,
   EyeOff,
   Loader2,
+  Lock,
   MapPin,
-  Navigation,
   PlaneLanding,
   PlaneTakeoff,
   Radar,
   RefreshCw,
+  RotateCcw,
   Route,
   Satellite,
   Search,
@@ -23,24 +28,31 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { formatIstDateTime, formatIstShortTime } from '../utils/time';
 import type { RealTimeAsset } from './MapWorkspace';
-import { compassDirection, formatCoordPair, toGridLocator } from '../utils/geo';
+import { compassDirection, formatCoordPair, haversineDistanceKm, toGridLocator } from '../utils/geo';
 import {
+  buildTelemetryBriefText,
   countEnabledDomains,
   getAssetDomainKey,
   GLOBAL_TELEMETRY_HUBS,
   resolveGeoHub,
+  sortTelemetryAssets,
+  TELEMETRY_THEATER_PRESETS,
   type AssetDossierAiResponse,
   type LiveAssetDetailsResponse,
   type LiveAssetVisibility,
   type LiveDomainKey,
   type LiveRouteDisplayMode,
   type LiveTelemetryFilters,
+  type TelemetrySortMode,
 } from '../utils/telemetry';
 import {
+  enrichLiveRoutesBatch,
   fetchLiveAssetDetails,
   generateAssetDossierAi,
   parseTelemetrySearchAi,
+  type LiveRouteEnrichmentItem,
 } from '../utils/ai';
 import { downloadReportPdf } from '../utils/pdf';
 
@@ -48,6 +60,8 @@ interface TelemetryHudProps {
   assets: RealTimeAsset[];
   filteredAssets: RealTimeAsset[];
   selectedAsset: RealTimeAsset | null;
+  cameraCenter: { lat: number; lng: number };
+  trackLock: boolean;
   liveCounts: {
     flights: number;
     militaryFlights: number;
@@ -71,6 +85,8 @@ interface TelemetryHudProps {
   onChangeFilters: (next: LiveTelemetryFilters) => void;
   onChangeDomainFocus: (domain: 'ALL' | LiveDomainKey) => void;
   onSelectAsset: (asset: RealTimeAsset, focus?: boolean) => void;
+  onToggleTrackLock: () => void;
+  onEnrichAssets: (routes: Record<string, LiveRouteEnrichmentItem>) => void;
   onScanViewport: (coords?: { lat: number; lng: number; dist?: number; label?: string }) => void;
   onRefreshAll: () => void;
   onToggleFollowGps: () => void;
@@ -118,10 +134,137 @@ const DOMAIN_META: Record<
   },
 };
 
+function SearchCombobox({
+  label,
+  value,
+  options,
+  placeholder,
+  ariaLabel,
+  icon,
+  onChange,
+  onScan,
+}: {
+  label: string;
+  value: string;
+  options: Array<{ value: string; sub?: string }>;
+  placeholder: string;
+  ariaLabel: string;
+  icon?: React.ReactNode;
+  onChange: (next: string) => void;
+  onScan?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handleOut = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    if (open) document.addEventListener('mousedown', handleOut);
+    return () => document.removeEventListener('mousedown', handleOut);
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const q = value.trim().toLowerCase();
+    if (!q) return options.slice(0, 12);
+    return options
+      .filter((o) => o.value.toLowerCase().includes(q) || (o.sub && o.sub.toLowerCase().includes(q)))
+      .slice(0, 12);
+  }, [options, value]);
+
+  return (
+    <div ref={wrapRef} className="space-y-1 relative">
+      <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-400">
+        <span className="flex items-center gap-1 truncate">
+          {icon}
+          <span>{label}</span>
+        </span>
+        {value.trim() && onScan && (
+          <button
+            type="button"
+            onClick={onScan}
+            className="text-teal-300 hover:text-teal-200 underline shrink-0"
+          >
+            Scan Sector
+          </button>
+        )}
+      </div>
+      <div className="relative flex items-center">
+        <input
+          type="text"
+          value={value}
+          onFocus={() => setOpen(true)}
+          onChange={(e) => {
+            onChange(e.target.value);
+            setOpen(true);
+          }}
+          placeholder={placeholder}
+          aria-label={ariaLabel}
+          className="w-full px-2.5 pr-12 py-1.5 rounded-lg bg-[#060C18] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-teal-400"
+        />
+        <div className="absolute right-1.5 flex items-center gap-0.5">
+          {value && (
+            <button
+              type="button"
+              aria-label={`Clear ${label}`}
+              onClick={() => onChange('')}
+              className="p-0.5 rounded text-slate-500 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label={`Toggle ${label} suggestions`}
+            onClick={() => setOpen((o) => !o)}
+            className="p-0.5 rounded text-slate-500 hover:text-white"
+          >
+            <ChevronDown className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
+
+      {open && filtered.length > 0 && (
+        <div className="absolute left-0 right-0 top-full mt-1 z-40 max-h-44 overflow-y-auto desk-scroll rounded-lg bg-[#0A1322] border border-slate-700 shadow-2xl divide-y divide-slate-800/80">
+          {filtered.map((opt) => (
+            <button
+              key={`${opt.value}-${opt.sub || ''}`}
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                onChange(opt.value);
+                setOpen(false);
+              }}
+              className="w-full text-left px-2.5 py-1.5 hover:bg-teal-950/70 transition-colors flex items-center justify-between gap-2 text-[11px]"
+            >
+              <span className="font-mono font-semibold text-slate-100 truncate">{opt.value}</span>
+              {opt.sub && <span className="text-[10px] text-slate-400 truncate">{opt.sub}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function HeadingTriangleIcon({ heading, className }: { heading: number; className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <g transform={`rotate(${Math.round(heading || 0)} 12 12)`}>
+        <polygon points="12,3 19,20 12,16 5,20" fill="currentColor" />
+      </g>
+    </svg>
+  );
+}
+
 export function TelemetryHud({
   assets,
   filteredAssets,
   selectedAsset,
+  cameraCenter,
+  trackLock,
   liveCounts,
   liveFeedStatus,
   liveTrackLoading,
@@ -139,6 +282,8 @@ export function TelemetryHud({
   onChangeFilters,
   onChangeDomainFocus,
   onSelectAsset,
+  onToggleTrackLock,
+  onEnrichAssets,
   onScanViewport,
   onRefreshAll,
   onToggleFollowGps,
@@ -151,6 +296,12 @@ export function TelemetryHud({
   const [aiQuery, setAiQuery] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNote, setAiNote] = useState<string | null>(null);
+  const [enrichBusy, setEnrichBusy] = useState(false);
+  const [enrichStatus, setEnrichStatus] = useState<string | null>(null);
+
+  const [sortMode, setSortMode] = useState<TelemetrySortMode>('speed');
+  const [trackQuickFilter, setTrackQuickFilter] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [detailsCache, setDetailsCache] = useState<Record<string, LiveAssetDetailsResponse>>({});
   const [detailsLoadingId, setDetailsLoadingId] = useState<string | null>(null);
@@ -167,55 +318,106 @@ export function TelemetryHud({
   }, [selectedAsset?.id]);
 
   // Auto-fetch live HexDB aircraft registry & filed route when inspecting a target
-  useEffect(() => {
-    if (!selectedAsset || detailsCache[selectedAsset.id]) return;
-    let cancelled = false;
-    setDetailsLoadingId(selectedAsset.id);
-
+  const loadAssetDetails = (asset: RealTimeAsset, force = false) => {
+    if (!force && detailsCache[asset.id]) return;
+    setDetailsLoadingId(asset.id);
     const apiType =
-      selectedAsset.type === 'Airborne'
+      asset.type === 'Airborne'
         ? 'flight'
-        : selectedAsset.type === 'Satellite'
+        : asset.type === 'Satellite'
           ? 'satellite'
-          : selectedAsset.type === 'Submarine'
+          : asset.type === 'Submarine'
             ? 'submarine'
             : 'vessel';
 
     fetchLiveAssetDetails({
-      id: selectedAsset.id,
-      callsign: selectedAsset.callsign,
+      id: asset.id,
+      callsign: asset.callsign,
       type: apiType,
-      hex: selectedAsset.id.startsWith('flt-') ? selectedAsset.id.slice(4) : undefined,
-      reg: selectedAsset.registration,
-      org: selectedAsset.organization,
-      mmsi: selectedAsset.mmsi,
-      imo: selectedAsset.imo,
-      shipType: selectedAsset.aircraftOrVesselType,
-      dest: selectedAsset.destination,
+      hex: asset.id.startsWith('flt-') ? asset.id.slice(4) : undefined,
+      reg: asset.registration,
+      org: asset.organization,
+      mmsi: asset.mmsi,
+      imo: asset.imo,
+      shipType: asset.aircraftOrVesselType,
+      dest: asset.destination,
     })
       .then((res) => {
-        if (!cancelled) {
-          setDetailsCache((prev) => ({ ...prev, [selectedAsset.id]: res }));
+        setDetailsCache((prev) => ({ ...prev, [asset.id]: res }));
+        if (res.route.origin || res.route.destination || res.registry.registration || res.registry.registeredOwner) {
+          onEnrichAssets({
+            [asset.id]: {
+              origin: res.route.origin
+                ? res.route.origin.iata
+                  ? `${res.route.origin.iata}/${res.route.origin.icao}`
+                  : res.route.origin.icao
+                : undefined,
+              originName: res.route.origin?.name,
+              destination: res.route.destination
+                ? res.route.destination.iata
+                  ? `${res.route.destination.iata}/${res.route.destination.icao}`
+                  : res.route.destination.icao
+                : res.route.destinationLabel,
+              destinationName: res.route.destination?.name,
+              rawRoute: res.route.raw,
+              registration: res.registry.registration,
+              owner: res.registry.registeredOwner,
+              model: [res.registry.manufacturer, res.registry.model].filter(Boolean).join(' ') || undefined,
+            },
+          });
         }
       })
       .catch(() => {
         // graceful fallback to base transponder fields
       })
       .finally(() => {
-        if (!cancelled) setDetailsLoadingId(null);
+        setDetailsLoadingId(null);
       });
+  };
 
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedAsset, detailsCache]);
+  useEffect(() => {
+    if (!selectedAsset || detailsCache[selectedAsset.id]) return;
+    loadAssetDetails(selectedAsset);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedAsset?.id]);
 
   const activeDetails = selectedAsset ? detailsCache[selectedAsset.id] : undefined;
   const activeDossier = selectedAsset ? dossierCache[selectedAsset.id] : undefined;
   const enabledDomainsCount = countEnabledDomains(visibility);
   const hasFilters = Boolean(
-    filters.query.trim() || filters.country.trim() || filters.departure.trim() || filters.landing.trim()
+    filters.query.trim() ||
+      filters.country.trim() ||
+      filters.departure.trim() ||
+      filters.landing.trim() ||
+      domainFocus !== 'ALL'
   );
+
+  const resetAllFilters = () => {
+    onChangeFilters({ query: '', country: '', departure: '', landing: '' });
+    onChangeDomainFocus('ALL');
+    onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, REF: visibility.REF });
+    setAiNote(null);
+    setTrackQuickFilter('');
+  };
+
+  const handleApplyPreset = (presetId: string) => {
+    const preset = TELEMETRY_THEATER_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    onChangeFilters(preset.filters);
+    onChangeDomainFocus(preset.domain);
+    if (preset.domain === 'ALL') {
+      onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, REF: false });
+    } else {
+      onChangeVisibility({ ...visibility, [preset.domain]: true });
+    }
+    if (preset.scanCenter) {
+      onScanViewport(preset.scanCenter);
+      setAiNote(`Preset active: ${preset.label} — scanning ${preset.scanCenter.label}.`);
+    } else {
+      setAiNote(`Preset active: ${preset.label}.`);
+    }
+    onNotify(`Telemetry theater switched to ${preset.label}.`);
+  };
 
   const handleAiSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -236,6 +438,7 @@ export function TelemetryHud({
         onChangeVisibility({ ...visibility, [parsed.domain]: true });
       } else {
         onChangeDomainFocus('ALL');
+        onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, REF: visibility.REF });
       }
       setAiNote(parsed.rationale);
       if (
@@ -246,22 +449,29 @@ export function TelemetryHud({
         onScanViewport({
           lat: parsed.scanLat,
           lng: parsed.scanLng,
-          dist: 250,
+          dist: 300,
           label: parsed.scanLabel || parsed.country || raw,
         });
       }
       setTab('tracks');
       onNotify(`AI autofilled telemetry search: ${parsed.scanLabel || parsed.country || raw}`);
     } catch (err) {
-      // Fallback gracefully using built-in global hub dictionary
       const hub = resolveGeoHub(raw);
       if (hub) {
         onChangeFilters({ query: '', country: hub.country, departure: '', landing: '' });
-        onScanViewport({ lat: hub.lat, lng: hub.lng, dist: 250, label: hub.label });
-        setAiNote(`Matched hub directory: ${hub.label} (AI parser unavailable).`);
+        onChangeDomainFocus('ALL');
+        onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, REF: visibility.REF });
+        onScanViewport({ lat: hub.lat, lng: hub.lng, dist: 300, label: hub.label });
+        setAiNote(`Matched hub directory: ${hub.label} (AI parser offline).`);
         setTab('tracks');
       } else {
-        setAiNote(err instanceof Error ? err.message : 'Unable to run AI telemetry autofill.');
+        onChangeFilters({ query: raw, country: '', departure: '', landing: '' });
+        setAiNote(
+          err instanceof Error
+            ? `Applied keyword filter "${raw}" (${err.message}).`
+            : `Applied keyword filter "${raw}".`
+        );
+        setTab('tracks');
       }
     } finally {
       setAiBusy(false);
@@ -271,11 +481,45 @@ export function TelemetryHud({
   const handleScanByField = (raw: string) => {
     const hub = resolveGeoHub(raw);
     if (!hub) {
-      onNotify(`No built-in coordinates for "${raw}". Try AI Autofill or pan the map and click Scan View.`);
+      onNotify(`No built-in coordinates for "${raw}". Try AI Autofill or pan the map and click Scan Map View.`);
       return;
     }
-    onScanViewport({ lat: hub.lat, lng: hub.lng, dist: 250, label: hub.label });
+    onScanViewport({ lat: hub.lat, lng: hub.lng, dist: 320, label: hub.label });
     onNotify(`Scanning live traffic around ${hub.label}...`);
+  };
+
+  const handleBatchEnrichRoutes = async () => {
+    const candidates = (filteredAssets.length > 0 ? filteredAssets : assets)
+      .filter((a) => a.type === 'Airborne' && (!a.origin || !a.destination))
+      .slice(0, 14);
+    if (candidates.length === 0) {
+      setEnrichStatus('Visible airborne targets already have route or registry data.');
+      return;
+    }
+    setEnrichBusy(true);
+    setEnrichStatus(`Querying HexDB routes for ${candidates.length} flights...`);
+    try {
+      const res = await enrichLiveRoutesBatch(
+        candidates.map((a) => ({
+          id: a.id,
+          callsign: a.callsign,
+          hex: a.id.startsWith('flt-') ? a.id.slice(4) : undefined,
+        }))
+      );
+      const routes = res.routes || {};
+      onEnrichAssets(routes);
+      const resolvedCount = Object.values(routes).filter((r) => r.origin || r.destination || r.owner).length;
+      setEnrichStatus(
+        resolvedCount > 0
+          ? `Enriched ${resolvedCount}/${candidates.length} flights with HexDB routes & registry.`
+          : `Checked ${candidates.length} flights (public routes unfiled in HexDB).`
+      );
+      onNotify(`Enriched ${resolvedCount} live flights via HexDB.`);
+    } catch (err) {
+      setEnrichStatus(err instanceof Error ? err.message : 'Unable to reach HexDB route enrichment.');
+    } finally {
+      setEnrichBusy(false);
+    }
   };
 
   const handleLoadDossier = async () => {
@@ -285,7 +529,7 @@ export function TelemetryHud({
     try {
       const originLabel = activeDetails?.route.origin
         ? `${activeDetails.route.origin.name} (${activeDetails.route.origin.icao})`
-        : undefined;
+        : selectedAsset.origin;
       const destLabel = activeDetails?.route.destination
         ? `${activeDetails.route.destination.name} (${activeDetails.route.destination.icao})`
         : selectedAsset.destination;
@@ -315,6 +559,15 @@ export function TelemetryHud({
     }
   };
 
+  const handleCopyBrief = () => {
+    if (!selectedAsset) return;
+    const text = buildTelemetryBriefText(selectedAsset, activeDetails, activeDossier);
+    void navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedId(selectedAsset.id);
+    window.setTimeout(() => setCopiedId((prev) => (prev === selectedAsset.id ? null : prev)), 2000);
+    onNotify(`Copied telemetry brief for ${selectedAsset.callsign}.`);
+  };
+
   const handleExportTargetPdf = () => {
     if (!selectedAsset) return;
     const sections = [
@@ -337,6 +590,7 @@ export function TelemetryHud({
           `Speed: ${selectedAsset.speedKnots} kt | Heading: ${selectedAsset.heading}° (${compassDirection(
             selectedAsset.heading
           )}) | Altitude: ${Math.round(selectedAsset.altitudeMeters ?? 0)} m`,
+          `Last Contact (IST): ${formatIstDateTime(selectedAsset.lastPingIso)}`,
           `Source: ${selectedAsset.source || 'Desk Telemetry'}`,
         ].join('\n'),
       },
@@ -348,7 +602,7 @@ export function TelemetryHud({
               ? `${activeDetails.route.origin.name} (${activeDetails.route.origin.icao}${
                   activeDetails.route.origin.iata ? `/${activeDetails.route.origin.iata}` : ''
                 })`
-              : selectedAsset.originCountry || 'Unknown'
+              : selectedAsset.origin || selectedAsset.originCountry || 'Unknown'
           }`,
           `Destination: ${
             activeDetails?.route.destination
@@ -385,8 +639,45 @@ export function TelemetryHud({
     onNotify(`Downloaded PDF dossier for ${selectedAsset.callsign}.`);
   };
 
-  const countryOptions = Array.from(new Set(GLOBAL_TELEMETRY_HUBS.map((h) => h.country))).sort();
-  const airportOptions = GLOBAL_TELEMETRY_HUBS.map((h) => `${h.code} — ${h.label}`);
+  const countryOptions = useMemo(
+    () =>
+      Array.from(new Set(GLOBAL_TELEMETRY_HUBS.map((h) => h.country)))
+        .sort()
+        .map((c) => ({ value: c })),
+    []
+  );
+
+  const airportOptions = useMemo(
+    () =>
+      GLOBAL_TELEMETRY_HUBS.map((h) => ({
+        value: h.code,
+        sub: h.label,
+      })),
+    []
+  );
+
+  const displayedTracks = useMemo(() => {
+    const q = trackQuickFilter.trim().toLowerCase();
+    const narrowed = q
+      ? filteredAssets.filter((a) =>
+          [
+            a.callsign,
+            a.organization,
+            a.originCountry,
+            a.origin,
+            a.destination,
+            a.registration,
+            a.aircraftOrVesselType,
+            a.mmsi,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        )
+      : filteredAssets;
+    return sortTelemetryAssets(narrowed, sortMode, cameraCenter);
+  }, [cameraCenter, filteredAssets, sortMode, trackQuickFilter]);
 
   const domainCounts: Record<LiveDomainKey, number> = {
     FLT: Math.max(0, liveCounts.flights - liveCounts.militaryFlights),
@@ -396,27 +687,43 @@ export function TelemetryHud({
     REF: liveCounts.referenceCorridors,
   };
 
+  const totalLoadedCount = assets.length;
+  const fallbackFlightCount = assets.filter((a) => a.type === 'Airborne' && !a.military).length;
+  const fallbackMilCount = assets.filter((a) => a.type === 'Airborne' && a.military).length;
+  const fallbackSeaCount = assets.filter((a) => a.type === 'Vessel').length;
+  const fallbackSatCount = assets.filter((a) => a.type === 'Satellite').length;
+
+  const effectiveDomainCounts: Record<LiveDomainKey, number> = {
+    FLT: domainCounts.FLT || fallbackFlightCount,
+    MIL: domainCounts.MIL || fallbackMilCount,
+    SEA: domainCounts.SEA || fallbackSeaCount,
+    SAT: domainCounts.SAT || fallbackSatCount,
+    REF: domainCounts.REF || assets.filter((a) => a.verifiedLive === false).length,
+  };
+
   return (
-    <div className="absolute top-14 right-3 z-30 w-[380px] sm:w-[416px] max-w-[94vw] max-h-[82vh] flex flex-col bg-[#08101E]/97 backdrop-blur-md border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden text-slate-200">
+    <div
+      data-testid="telemetry-hud"
+      className="absolute top-14 right-3 z-30 w-[390px] sm:w-[432px] max-w-[94vw] max-h-[82vh] flex flex-col bg-[#08101E]/97 backdrop-blur-md border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden text-slate-200"
+    >
       {/* Header */}
-      <div className="px-4 py-3 bg-gradient-to-r from-[#0B1729] to-[#0D2134] border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="h-7 w-7 rounded-lg bg-teal-500/15 border border-teal-400/30 flex items-center justify-center shrink-0">
-            <Radar className="h-4 w-4 text-teal-300 animate-spin" style={{ animationDuration: '8s' }} />
+      <div className="px-4 py-3 bg-[#0B1729] border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="h-7 w-7 rounded-lg bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center shrink-0">
+            <Radar className="h-4 w-4 text-cyan-300 animate-[spin_8s_linear_infinite]" />
           </div>
           <div className="min-w-0">
             <h3 className="text-xs font-bold text-white uppercase tracking-wider font-mono truncate">
               Telemetry Command
             </h3>
-            <p className="text-[10px] font-mono text-slate-400 truncate">
-              {filteredAssets.length}/{assets.length} shown · {satelliteFeedLabel}
+            <p className="text-[10px] font-mono tabular-nums text-slate-400 truncate">
+              {filteredAssets.length}/{totalLoadedCount} visible · {satelliteFeedLabel}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold flex items-center gap-1">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            LIVE
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold">
+            {liveTrackLoading ? '▲ SYNC' : '● LIVE'}
           </span>
           <button
             type="button"
@@ -429,11 +736,11 @@ export function TelemetryHud({
         </div>
       </div>
 
-      {/* Compact Status Strip */}
-      <div className="px-4 py-2 bg-[#060C18] border-b border-slate-800/80 grid grid-cols-3 gap-2 text-[10px] font-mono shrink-0">
+      {/* Compact Precision Status Ribbon */}
+      <div className="px-4 py-2 bg-[#060C18] border-b border-slate-800/80 grid grid-cols-3 gap-2 text-[10px] font-mono tabular-nums shrink-0">
         <div>
           <span className="text-slate-500 block text-[9px]">VISIBLE LAYERS</span>
-          <span className="text-teal-300 font-semibold">{enabledDomainsCount}/5 domains</span>
+          <span className="text-cyan-300 font-semibold">{enabledDomainsCount}/5 domains</span>
         </div>
         <div>
           <span className="text-slate-500 block text-[9px]">ROUTES / ARCS</span>
@@ -477,16 +784,57 @@ export function TelemetryHud({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto desk-scroll p-3.5 space-y-3.5">
+      <div className="flex-1 overflow-y-auto desk-scroll p-3.5 space-y-3">
         {tab === 'search' && (
           <>
+            {/* Quick Theater Presets */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                <span className="uppercase tracking-wider font-bold text-slate-300">
+                  Quick Theater Presets
+                </span>
+                {hasFilters && (
+                  <button
+                    type="button"
+                    onClick={resetAllFilters}
+                    className="text-amber-300 hover:text-amber-200 inline-flex items-center gap-1"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    Reset
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {TELEMETRY_THEATER_PRESETS.map((preset) => {
+                  const active =
+                    domainFocus === preset.domain &&
+                    filters.country === preset.filters.country &&
+                    filters.query === preset.filters.query;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => handleApplyPreset(preset.id)}
+                      className={`px-2 py-1 rounded-md text-[10px] font-mono border transition-colors ${
+                        active
+                          ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200 font-semibold'
+                          : 'bg-[#060C18] border-slate-800 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* AI Smart Search & Autofill */}
             <form
               onSubmit={(e) => void handleAiSearch(e)}
-              className="rounded-xl bg-gradient-to-br from-[#0E2433] to-[#0A1626] border border-teal-500/30 p-3 space-y-2"
+              className="rounded-xl bg-[#0B1729] border border-cyan-500/30 p-3 space-y-2"
             >
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-teal-300 font-bold flex items-center gap-1.5">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-300 font-bold flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5" />
                   AI Telemetry Search &amp; Autofill
                 </span>
@@ -497,9 +845,9 @@ export function TelemetryHud({
                   type="text"
                   value={aiQuery}
                   onChange={(e) => setAiQuery(e.target.value)}
-                  placeholder='e.g. "Military flights near Qatar" or "DEL to LHR"'
+                  placeholder='e.g. "India flights" or "Military near Qatar"'
                   aria-label="AI telemetry search prompt"
-                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#060C18] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-teal-400"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#060C18] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-cyan-400"
                 />
                 <button
                   type="submit"
@@ -511,110 +859,105 @@ export function TelemetryHud({
                 </button>
               </div>
               {aiNote && (
-                <p className="text-[10px] text-teal-200/90 leading-snug bg-teal-950/50 border border-teal-500/20 rounded-md px-2 py-1">
+                <p className="text-[10px] text-cyan-200/90 leading-snug bg-cyan-950/40 border border-cyan-500/20 rounded-md px-2 py-1">
                   {aiNote}
                 </p>
               )}
             </form>
 
-            {/* Structured Country, Departure & Landing Filters */}
+            {/* Structured Country, Departure & Landing Filters (Custom Accessible Dark Comboboxes) */}
             <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-mono uppercase tracking-wider text-slate-300 font-bold">
-                  Country &amp; Route Search
+                  Country, Corridor &amp; Airport Filter
                 </span>
-                {hasFilters && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onChangeFilters({ query: '', country: '', departure: '', landing: '' });
-                      setAiNote(null);
-                    }}
-                    className="text-[10px] text-amber-300 hover:text-amber-200 underline"
-                  >
-                    Clear Filters
-                  </button>
-                )}
+                <span className="text-[10px] font-mono tabular-nums text-cyan-300">
+                  {filteredAssets.length} matches
+                </span>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-[10px] font-mono text-slate-400 flex items-center justify-between">
-                  <span>COUNTRY / REGION</span>
-                  {filters.country.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => handleScanByField(filters.country)}
-                      className="text-teal-300 hover:text-teal-200 underline"
-                    >
-                      Scan Country Live
-                    </button>
-                  )}
-                </label>
-                <div className="relative">
-                  <Search className="h-3.5 w-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    list="telemetry-country-list"
-                    value={filters.country}
-                    onChange={(e) => onChangeFilters({ ...filters, country: e.target.value })}
-                    placeholder="India, United Kingdom, Qatar, USA..."
-                    aria-label="Filter telemetry by country"
-                    className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[#060C18] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-teal-400"
-                  />
-                  <datalist id="telemetry-country-list">
-                    {countryOptions.map((c) => (
-                      <option key={c} value={c} />
-                    ))}
-                  </datalist>
-                </div>
-              </div>
+              <SearchCombobox
+                label="COUNTRY / AIRSPACE"
+                value={filters.country}
+                options={countryOptions}
+                placeholder="India, United Kingdom, Qatar, USA..."
+                ariaLabel="Filter telemetry by country"
+                icon={<Search className="h-3 w-3 text-slate-500" />}
+                onChange={(val) => onChangeFilters({ ...filters, country: val })}
+                onScan={() => handleScanByField(filters.country)}
+              />
 
               <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <label className="text-[10px] font-mono text-slate-400 flex items-center gap-1">
-                    <PlaneTakeoff className="h-3 w-3 text-emerald-400" />
-                    <span>DEPART / ORIGIN</span>
-                  </label>
-                  <input
-                    list="telemetry-airport-list"
-                    value={filters.departure}
-                    onChange={(e) => onChangeFilters({ ...filters, departure: e.target.value.split(' — ')[0] })}
-                    placeholder="DEL, JFK, LHR..."
-                    aria-label="Filter by departure airport or origin"
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#060C18] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-400"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[10px] font-mono text-slate-400 flex items-center gap-1">
-                    <PlaneLanding className="h-3 w-3 text-amber-400" />
-                    <span>LANDING / DEST</span>
-                  </label>
-                  <input
-                    list="telemetry-airport-list"
-                    value={filters.landing}
-                    onChange={(e) => onChangeFilters({ ...filters, landing: e.target.value.split(' — ')[0] })}
-                    placeholder="DXB, CDG, HEL..."
-                    aria-label="Filter by landing airport or destination"
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-[#060C18] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-amber-400"
-                  />
-                </div>
-                <datalist id="telemetry-airport-list">
-                  {airportOptions.map((opt) => (
-                    <option key={opt} value={opt} />
-                  ))}
-                </datalist>
+                <SearchCombobox
+                  label="DEPART / ORIGIN"
+                  value={filters.departure}
+                  options={airportOptions}
+                  placeholder="DEL, KJFK, EGLL..."
+                  ariaLabel="Filter by departure airport or origin"
+                  icon={<PlaneTakeoff className="h-3 w-3 text-emerald-400" />}
+                  onChange={(val) => onChangeFilters({ ...filters, departure: val })}
+                  onScan={() => handleScanByField(filters.departure)}
+                />
+                <SearchCombobox
+                  label="LANDING / DEST"
+                  value={filters.landing}
+                  options={airportOptions}
+                  placeholder="DXB, LFPG, EFHK..."
+                  ariaLabel="Filter by landing airport or destination"
+                  icon={<PlaneLanding className="h-3 w-3 text-amber-400" />}
+                  onChange={(val) => onChangeFilters({ ...filters, landing: val })}
+                  onScan={() => handleScanByField(filters.landing)}
+                />
               </div>
 
               <div className="space-y-1">
-                <label className="text-[10px] font-mono text-slate-400">CALLSIGN / OPERATOR / MMSI / TYPE</label>
-                <input
-                  type="text"
-                  value={filters.query}
-                  onChange={(e) => onChangeFilters({ ...filters, query: e.target.value })}
-                  placeholder="e.g. QTR, Emirates, B788, Sentinel, tanker..."
-                  aria-label="Search callsign or operator"
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#060C18] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-teal-400"
-                />
+                <label className="text-[10px] font-mono text-slate-400 block">
+                  CALLSIGN / OPERATOR / MMSI / TYPE
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    type="text"
+                    value={filters.query}
+                    onChange={(e) => onChangeFilters({ ...filters, query: e.target.value })}
+                    placeholder="e.g. AIC, QTR, Emirates, B788, ISS..."
+                    aria-label="Search callsign or operator"
+                    className="w-full px-2.5 pr-8 py-1.5 rounded-lg bg-[#060C18] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-teal-400"
+                  />
+                  {filters.query && (
+                    <button
+                      type="button"
+                      aria-label="Clear keyword filter"
+                      onClick={() => onChangeFilters({ ...filters, query: '' })}
+                      className="absolute right-2 text-slate-500 hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {/* Batch Live HexDB Route Lookup */}
+              <div className="pt-1 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={enrichBusy || assets.length === 0}
+                  onClick={() => void handleBatchEnrichRoutes()}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-[10px] font-mono font-semibold text-cyan-200 inline-flex items-center gap-1.5"
+                >
+                  {enrichBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Route className="h-3 w-3 text-cyan-400" />}
+                  <span>Enrich Live Routes (HexDB)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('tracks')}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-[10px] font-semibold"
+                >
+                  View {filteredAssets.length} Tracks →
+                </button>
+              </div>
+              {enrichStatus && (
+                <p className="text-[10px] font-mono text-cyan-300/90 leading-snug">{enrichStatus}</p>
+              )}
             </div>
 
             {/* Map Decongestion: Visibility & Routes Toggles */}
@@ -622,7 +965,7 @@ export function TelemetryHud({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-mono uppercase tracking-wider text-slate-300 font-bold flex items-center gap-1.5">
                   <Eye className="h-3.5 w-3.5 text-teal-400" />
-                  Map Visibility (Decongest)
+                  Domain Layers
                 </span>
                 <div className="flex items-center gap-1.5 text-[10px]">
                   <button
@@ -667,7 +1010,9 @@ export function TelemetryHud({
                         <span className={`h-2 w-2 rounded-full shrink-0 ${on ? meta.dotCls : 'bg-slate-600'}`} />
                         <span className="truncate font-medium">{meta.label}</span>
                       </span>
-                      <span className="font-mono text-[10px] shrink-0">{domainCounts[key]}</span>
+                      <span className="font-mono tabular-nums text-[10px] shrink-0">
+                        {effectiveDomainCounts[key]}
+                      </span>
                     </button>
                   );
                 })}
@@ -728,9 +1073,16 @@ export function TelemetryHud({
               </button>
             </div>
 
-            <p className="text-[9px] font-mono text-slate-500 leading-relaxed">
-              ADSB.lol: {liveFeedStatus.flights || 'syncing'} · AIS: {liveFeedStatus.vessels || 'syncing'} · Satellites: {liveFeedStatus.satellites || 'syncing'} · USGS EQ: {liveEarthquakeCount}
-            </p>
+            <div className="rounded-lg bg-[#060C18] border border-slate-800 px-2.5 py-1.5 text-[9px] font-mono text-slate-400 leading-relaxed">
+              <div>
+                ADSB.lol: <span className="text-slate-200">{liveFeedStatus.flights || 'syncing'}</span> · AIS:{' '}
+                <span className="text-slate-200">{liveFeedStatus.vessels || 'syncing'}</span>
+              </div>
+              <div>
+                Satellites: <span className="text-slate-200">{liveFeedStatus.satellites || 'syncing'}</span> · USGS EQ:{' '}
+                <span className="text-amber-300">{liveEarthquakeCount}</span>
+              </div>
+            </div>
           </>
         )}
 
@@ -753,25 +1105,74 @@ export function TelemetryHud({
               ))}
             </div>
 
-            {filteredAssets.length === 0 ? (
-              <div className="rounded-xl bg-slate-900/60 border border-slate-800 p-5 text-center space-y-2">
+            {/* Quick In-Tab Filter + Sort */}
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="h-3 w-3 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={trackQuickFilter}
+                  onChange={(e) => setTrackQuickFilter(e.target.value)}
+                  placeholder="Filter list by callsign, reg, port..."
+                  aria-label="Filter visible tracks"
+                  className="w-full pl-7 pr-6 py-1.5 rounded-lg bg-[#060C18] border border-slate-700 text-[11px] text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-cyan-400"
+                />
+                {trackQuickFilter && (
+                  <button
+                    type="button"
+                    aria-label="Clear tracks filter"
+                    onClick={() => setTrackQuickFilter('')}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+              <select
+                aria-label="Sort live targets"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as TelemetrySortMode)}
+                className="px-2 py-1.5 rounded-lg bg-[#060C18] border border-slate-700 text-[11px] font-mono text-slate-200 focus:outline-none focus:ring-1 focus:ring-cyan-400 shrink-0"
+              >
+                <option value="speed">Speed ↓</option>
+                <option value="altitude">Altitude ↓</option>
+                <option value="distance">Nearest Map</option>
+                <option value="military">Mil First</option>
+                <option value="callsign">Callsign A-Z</option>
+              </select>
+            </div>
+
+            {displayedTracks.length === 0 ? (
+              <div className="rounded-xl bg-slate-900/60 border border-slate-800 p-5 text-center space-y-2.5">
                 <p className="text-xs text-slate-300 font-medium">No live targets match your current filters.</p>
                 <p className="text-[11px] text-slate-500">
-                  Enable domains in Search &amp; Layers, clear Country/Route filters, or scan your current viewport.
+                  {enabledDomainsCount === 0
+                    ? 'All target domains are currently hidden.'
+                    : 'Clear Country/Route filters or scan your current sector to pull local flights.'}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setTab('search')}
-                  className="mt-1 px-3 py-1.5 rounded-lg bg-[#0F4C5C] text-white text-xs font-medium"
-                >
-                  Adjust Search &amp; Visibility
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={resetAllFilters}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-medium"
+                  >
+                    Reset Filters &amp; Show All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onScanViewport()}
+                    className="px-3 py-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium"
+                  >
+                    Scan Current Map View
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="space-y-1.5">
-                {filteredAssets.slice(0, 80).map((a) => {
+                {displayedTracks.slice(0, 90).map((a) => {
                   const dk = getAssetDomainKey(a);
                   const isSel = selectedAsset?.id === a.id;
+                  const distKm = Math.round(haversineDistanceKm(cameraCenter, { lat: a.lat, lng: a.lng }));
                   return (
                     <button
                       key={a.id}
@@ -791,6 +1192,11 @@ export function TelemetryHud({
                           <div className="flex items-center gap-1.5">
                             <span className={`h-2 w-2 rounded-full shrink-0 ${DOMAIN_META[dk].dotCls}`} />
                             <span className="text-xs font-bold font-mono truncate">{a.callsign}</span>
+                            {a.origin && a.destination && (
+                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-950/80 border border-cyan-500/30 text-cyan-200 shrink-0">
+                                {a.origin} → {a.destination}
+                              </span>
+                            )}
                           </div>
                           <p className="text-[10px] text-slate-400 truncate mt-0.5">
                             {a.organization || a.originCountry || a.type}
@@ -800,14 +1206,14 @@ export function TelemetryHud({
                           {dk}
                         </span>
                       </div>
-                      <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono text-slate-400">
-                        <span className="truncate max-w-[200px]">
-                          {a.destination
+                      <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
+                        <span className="truncate max-w-[195px]">
+                          {!a.origin && a.destination
                             ? `→ ${a.destination}`
                             : a.aircraftOrVesselType || a.originCountry || a.status}
                         </span>
                         <span className="shrink-0 text-slate-300">
-                          {a.speedKnots} kt · {a.heading}°
+                          {a.speedKnots} kt · {distKm} km
                         </span>
                       </div>
                     </button>
@@ -825,7 +1231,7 @@ export function TelemetryHud({
                 <Compass className="h-7 w-7 text-slate-500 mx-auto" />
                 <p className="text-xs font-semibold text-slate-300">No Live Target Selected</p>
                 <p className="text-[11px] text-slate-500">
-                  Click any plane, vessel, or satellite on the map — or pick one from the Tracks tab — to inspect real registry data, origin/landing airports, crew-role structure, and hangar/base details.
+                  Click any plane, vessel, or satellite on the map — or pick one from the Tracks tab — to inspect live registry data, origin/landing airports, 24h IST timestamps, and hangar/base details.
                 </p>
               </div>
             ) : (
@@ -856,7 +1262,10 @@ export function TelemetryHud({
                       </p>
                     </div>
                     {selectedAsset.type === 'Airborne' ? (
-                      <Navigation className="h-5 w-5 text-amber-400 shrink-0" style={{ transform: `rotate(${selectedAsset.heading}deg)` }} />
+                      <HeadingTriangleIcon
+                        heading={selectedAsset.heading}
+                        className="h-5 w-5 text-amber-400 shrink-0"
+                      />
                     ) : selectedAsset.type === 'Satellite' ? (
                       <Satellite className="h-5 w-5 text-violet-400 shrink-0" />
                     ) : (
@@ -865,7 +1274,7 @@ export function TelemetryHud({
                   </div>
 
                   {/* 4-Card Telemetry Readout */}
-                  <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
+                  <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono tabular-nums">
                     <div className="rounded-lg bg-[#060C18] border border-slate-800 p-2">
                       <span className="text-slate-500 block text-[9px]">SPEED</span>
                       <span className="text-white font-bold text-xs">{selectedAsset.speedKnots} kt</span>
@@ -885,35 +1294,55 @@ export function TelemetryHud({
                       </span>
                     </div>
                     <div className="rounded-lg bg-[#060C18] border border-slate-800 p-2">
-                      <span className="text-slate-500 block text-[9px]">GRID / COORD</span>
-                      <span className="text-teal-300 font-bold text-[11px] truncate block">
-                        {toGridLocator(selectedAsset.lat, selectedAsset.lng)}
+                      <span className="text-slate-500 block text-[9px]">LAST PING (24H IST)</span>
+                      <span className="text-cyan-300 font-bold text-[11px] truncate block">
+                        {formatIstShortTime(selectedAsset.lastPingIso)}
                       </span>
                     </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400 px-0.5">
+                    <span>Grid {toGridLocator(selectedAsset.lat, selectedAsset.lng)}</span>
+                    <span>
+                      {selectedAsset.etaUtc ? `ETA ${formatIstShortTime(selectedAsset.etaUtc)}` : 'Live Stream'}
+                    </span>
                   </div>
                 </div>
 
                 {/* Verified Live Registry & Route (HexDB / AIS) */}
                 <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] font-mono uppercase tracking-wider text-slate-300 font-bold flex items-center gap-1.5">
                       <Building2 className="h-3.5 w-3.5 text-teal-400" />
                       Registry &amp; Flight / Sea Route
                     </span>
-                    {detailsLoadingId === selectedAsset.id && (
-                      <Loader2 className="h-3.5 w-3.5 text-teal-400 animate-spin" />
-                    )}
+                    <button
+                      type="button"
+                      disabled={detailsLoadingId === selectedAsset.id}
+                      onClick={() => loadAssetDetails(selectedAsset, true)}
+                      className="text-[10px] font-mono text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1"
+                    >
+                      {detailsLoadingId === selectedAsset.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3 w-3" />
+                      )}
+                      <span>Lookup Route</span>
+                    </button>
                   </div>
 
                   {/* Origin -> Destination Banner */}
-                  {(activeDetails?.route.origin || activeDetails?.route.destination || selectedAsset.destination) && (
+                  {(activeDetails?.route.origin ||
+                    activeDetails?.route.destination ||
+                    selectedAsset.origin ||
+                    selectedAsset.destination) && (
                     <div className="rounded-lg bg-[#060C18] border border-slate-800 p-2.5 flex items-center justify-between gap-2 text-[11px]">
                       <div className="min-w-0">
                         <span className="text-[9px] font-mono text-emerald-400 block">DEPART</span>
                         <span className="font-mono font-bold text-white truncate block">
                           {activeDetails?.route.origin
                             ? `${activeDetails.route.origin.iata || activeDetails.route.origin.icao}`
-                            : selectedAsset.originCountry || '—'}
+                            : selectedAsset.origin || selectedAsset.originCountry || '—'}
                         </span>
                         <span className="text-[9px] text-slate-400 truncate block">
                           {activeDetails?.route.origin?.name || 'Transponder region'}
@@ -971,11 +1400,12 @@ export function TelemetryHud({
                   <p className="text-[9px] font-mono text-slate-500">
                     {activeDetails?.registry.source || selectedAsset.source}
                     {activeDetails?.route.source ? ` · ${activeDetails.route.source}` : ''}
+                    {activeDetails?.fetchedAt ? ` · Synced ${formatIstShortTime(activeDetails.fetchedAt)}` : ''}
                   </p>
                 </div>
 
                 {/* Pilots / Crew & Hangar / Home-Base Intelligence */}
-                <div className="rounded-xl bg-gradient-to-br from-[#0D1E2E] to-[#08121F] border border-teal-500/25 p-3 space-y-2.5">
+                <div className="rounded-xl bg-[#0D1E2E] border border-teal-500/25 p-3 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] font-mono uppercase tracking-wider text-teal-300 font-bold flex items-center gap-1.5">
                       <Users className="h-3.5 w-3.5" />
@@ -1056,7 +1486,7 @@ export function TelemetryHud({
                 {selectedAsset.waypoints && selectedAsset.waypoints.length > 0 && (
                   <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3 space-y-1.5">
                     <p className="text-[10px] font-mono uppercase text-slate-400 font-bold">
-                      Projected Path &amp; UTC Timings
+                      Projected Path &amp; IST Timings
                     </p>
                     <div className="max-h-28 overflow-y-auto desk-scroll space-y-1">
                       {selectedAsset.waypoints.slice(0, 8).map((wp, idx) => (
@@ -1066,7 +1496,7 @@ export function TelemetryHud({
                         >
                           <span className="truncate">{wp.label || `WP-${idx + 1}`}</span>
                           <span className="text-slate-400 tabular-nums shrink-0">
-                            {wp.lat.toFixed(2)}, {wp.lng.toFixed(2)} · {new Date(wp.timestamp).toISOString().slice(11, 16)}Z
+                            {wp.lat.toFixed(2)}, {wp.lng.toFixed(2)} · {formatIstShortTime(wp.timestamp)}
                           </span>
                         </div>
                       ))}
@@ -1075,13 +1505,34 @@ export function TelemetryHud({
                 )}
 
                 {/* Quick Actions */}
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-5 gap-1.5">
                   <button
                     type="button"
                     onClick={onCenterTarget}
-                    className="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-semibold"
+                    className="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-semibold inline-flex items-center justify-center gap-1"
                   >
-                    Center
+                    <Crosshair className="h-3 w-3" />
+                    <span>Center</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onToggleTrackLock}
+                    className={`py-1.5 rounded-lg text-[10px] font-semibold inline-flex items-center justify-center gap-1 border transition-colors ${
+                      trackLock
+                        ? 'bg-cyan-600 border-cyan-400 text-white'
+                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    <Lock className="h-3 w-3" />
+                    <span>{trackLock ? 'Locked' : 'Follow'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyBrief}
+                    className="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-semibold inline-flex items-center justify-center gap-1"
+                  >
+                    {copiedId === selectedAsset.id ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedId === selectedAsset.id ? 'Copied' : 'Brief'}</span>
                   </button>
                   <button
                     type="button"
@@ -1089,7 +1540,7 @@ export function TelemetryHud({
                     className="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-teal-300 text-[10px] font-semibold inline-flex items-center justify-center gap-1"
                   >
                     <MapPin className="h-3 w-3" />
-                    Pin
+                    <span>Pin</span>
                   </button>
                   <button
                     type="button"
@@ -1097,7 +1548,7 @@ export function TelemetryHud({
                     className="py-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-[10px] font-semibold inline-flex items-center justify-center gap-1"
                   >
                     <Download className="h-3 w-3" />
-                    PDF
+                    <span>PDF</span>
                   </button>
                 </div>
               </div>
@@ -1107,7 +1558,7 @@ export function TelemetryHud({
       </div>
 
       {/* Footer Quick Bar */}
-      <div className="px-3.5 py-2 bg-[#060C18] border-t border-slate-800 flex items-center justify-between gap-2 shrink-0 text-[10px] font-mono">
+      <div className="px-3.5 py-2 bg-[#060C18] border-t border-slate-800 flex items-center justify-between gap-2 shrink-0 text-[10px] font-mono tabular-nums">
         <button
           type="button"
           onClick={onToggleFollowGps}
@@ -1117,8 +1568,8 @@ export function TelemetryHud({
         >
           {followGps ? 'GPS Follow ON' : 'Free Camera'}
         </button>
-        <span className="text-slate-500 truncate">
-          {selectedAsset ? `${formatCoordPair(selectedAsset.lat, selectedAsset.lng)}` : 'Select target for HexDB + Crew'}
+        <span className="text-slate-400 truncate">
+          {selectedAsset ? formatCoordPair(selectedAsset.lat, selectedAsset.lng) : 'Select target for HexDB + IST brief'}
         </span>
       </div>
     </div>

@@ -23,6 +23,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type { LabTab, NavSection, OsintTab, WorkspaceState } from '../types/intel';
+import { nowIstDate } from '../utils/time';
 
 interface OverviewViewProps {
   state: WorkspaceState;
@@ -147,7 +148,7 @@ export function OverviewView({
     return { reliable, fairlyReliable, unverified, corroborated, total: state.humintSources.length };
   }, [state.humintSources]);
 
-  const deskDateLabel = new Date().toISOString().slice(0, 10);
+  const deskDateLabel = nowIstDate();
 
   const handleTaskSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -163,7 +164,7 @@ export function OverviewView({
         <div className="px-6 py-6 sm:px-7 sm:py-7 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
             <p className="font-mono text-[11px] tracking-wide text-teal-300 tabular-nums">
-              Daily Desk Brief · {deskDateLabel} UTC · Open-Source &amp; Field Research
+              Daily Desk Brief · {deskDateLabel} IST · Open-Source &amp; Field Research
             </p>
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
               Intelligence Command Center

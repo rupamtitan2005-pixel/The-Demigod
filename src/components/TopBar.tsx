@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Lock, Menu, Plus, Search } from 'lucide-react';
 import type { IntelCase, LabTab, NavSection, OsintTab } from '../types/intel';
+import { formatIstClock } from '../utils/time';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
@@ -46,13 +47,6 @@ function resolveTopTitle(section: NavSection, osintTab: OsintTab, labTab: LabTab
   return SECTION_TITLES[section];
 }
 
-function formatZuluTime(now: Date): string {
-  const hh = String(now.getUTCHours()).padStart(2, '0');
-  const mm = String(now.getUTCMinutes()).padStart(2, '0');
-  const ss = String(now.getUTCSeconds()).padStart(2, '0');
-  return `${hh}:${mm}:${ss}Z`;
-}
-
 export function TopBar({
   activeSection,
   activeOsintTab,
@@ -64,10 +58,10 @@ export function TopBar({
   onOpenSearch,
   onGoToSection,
 }: TopBarProps) {
-  const [zulu, setZulu] = useState(() => formatZuluTime(new Date()));
+  const [istTime, setIstTime] = useState(() => formatIstClock(new Date(), true));
 
   useEffect(() => {
-    const id = window.setInterval(() => setZulu(formatZuluTime(new Date())), 1000);
+    const id = window.setInterval(() => setIstTime(formatIstClock(new Date(), true)), 1000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -84,18 +78,18 @@ export function TopBar({
         </button>
 
         <div className="flex items-center gap-2 text-sm min-w-0 flex-1">
-          <span className="font-display font-semibold text-slate-900 truncate">
+          <span className="font-display font-semibold text-slate-900 truncate sm:overflow-visible sm:whitespace-nowrap sm:shrink-0">
             {resolveTopTitle(activeSection, activeOsintTab, activeLabTab)}
           </span>
           {activeCase && (
             <>
-              <span className="text-slate-300 hidden md:inline" aria-hidden="true">
+              <span className="text-slate-300 hidden md:inline shrink-0" aria-hidden="true">
                 /
               </span>
               <button
                 type="button"
                 onClick={() => onGoToSection('cases')}
-                className="hidden md:inline text-slate-500 hover:text-slate-900 truncate max-w-[180px] xl:max-w-[300px] transition-colors text-xs"
+                className="hidden md:inline text-slate-500 hover:text-slate-900 truncate max-w-[130px] xl:max-w-[190px] transition-colors text-xs"
                 title={`${activeCase.code} ${activeCase.title}`}
               >
                 <span className="font-mono text-slate-700 tabular-nums">{activeCase.code}</span>{' '}
@@ -108,10 +102,11 @@ export function TopBar({
 
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <span
+          data-testid="topbar-ist-clock"
           className="hidden xl:inline-flex items-center font-mono text-xs text-slate-500 tabular-nums pr-2 mr-1 border-r border-[#DFE4EA] whitespace-nowrap"
-          title="Current Coordinated Universal Time (Zulu)"
+          title="Current India Standard Time (24-Hour IST)"
         >
-          {zulu}
+          {istTime}
         </span>
 
         <button

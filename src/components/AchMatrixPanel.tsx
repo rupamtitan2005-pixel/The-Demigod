@@ -33,6 +33,7 @@ import {
   LIKELIHOOD_EXPONENT,
   mergeAiSuggestedAchRows,
 } from '../utils/stage2Engine';
+import { nowIstDate } from '../utils/time';
 import { buildCountryContext, runAchAssistAi } from '../utils/ai';
 import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
 import { AiAutofillBar } from './AiAutofillBar';
@@ -112,7 +113,7 @@ export function AchMatrixPanel({
     [activeMatrix]
   );
 
-  const todayStr = () => new Date().toISOString().slice(0, 10);
+  const todayStr = () => nowIstDate();
 
   const buildWorkspaceSnippet = (countryId?: string) => {
     const c = countries.find((x) => x.id === countryId);

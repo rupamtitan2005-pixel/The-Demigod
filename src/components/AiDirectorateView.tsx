@@ -20,6 +20,7 @@ import type {
   DirectorateRunRecord,
   WorkspaceState,
 } from '../types/intel';
+import { nowIstLabel } from '../utils/time';
 
 interface AiDirectorateViewProps {
   state: WorkspaceState;
@@ -259,7 +260,7 @@ export function AiDirectorateView({
           data.confidenceRating === 'High' || data.confidenceRating === 'Low'
             ? data.confidenceRating
             : 'Moderate',
-        createdAt: new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
+        createdAt: nowIstLabel(),
       };
       onSaveRun(newRun);
       setActiveRunId(null);

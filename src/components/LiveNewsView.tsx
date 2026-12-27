@@ -23,6 +23,7 @@ import {
 import type { IntelCase, NewsDispatch, NewsSourceLink } from '../types/intel';
 import { TRANSLATION_LANGUAGES, translateTextAi } from '../utils/ai';
 import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
+import { formatIstDateTime, nowIstDate } from '../utils/time';
 import {
   createSpeechPlayer,
   PLAYBACK_RATES,
@@ -81,9 +82,9 @@ function extractHostname(rawUrl: string): string {
   }
 }
 
-function formatUtc(iso: string): string {
-  if (!iso) return 'Unknown UTC';
-  return `${iso.slice(0, 16).replace('T', ' ')} UTC`;
+function formatIst(iso: string): string {
+  if (!iso) return 'Unknown IST';
+  return formatIstDateTime(iso);
 }
 
 const PRESET_TOPICS = [
@@ -399,7 +400,7 @@ export function LiveNewsView({
         body: [
           `Region: ${item.region || 'Global'}`,
           `Analytical Lens: ${item.focus}`,
-          `Timestamp: ${formatUtc(item.generatedAt)}`,
+          `Timestamp: ${formatIst(item.generatedAt)}`,
           item.caseCode ? `Linked Case: ${item.caseCode}` : '',
           item.translationNote ? `Language: ${item.translationNote}` : '',
         ]
@@ -453,7 +454,7 @@ export function LiveNewsView({
             ? `\n\nSources:\n${d.sources.map((s) => `- ${s.title} (${s.url})`).join('\n')}`
             : '';
         return {
-          heading: `${showTr ? tr.translatedTitle : d.query} — ${d.region || 'Global'} (${formatUtc(
+          heading: `${showTr ? tr.translatedTitle : d.query} — ${d.region || 'Global'} (${formatIst(
             d.generatedAt
           )})`,
           body: `${linkedCase ? `[Case ${linkedCase.code}] ` : ''}[${d.focus}]\n${
@@ -463,7 +464,7 @@ export function LiveNewsView({
       }),
     ];
     downloadReportPdf(
-      `meridian-news-archive-${new Date().toISOString().slice(0, 10)}.pdf`,
+      `meridian-news-archive-${nowIstDate()}.pdf`,
       'OSINT News & Briefing Desk Archive',
       sections,
       `Meridian Desk · Compiled Newsroom Digest (${filteredDispatches.length} Briefings)`
@@ -812,7 +813,7 @@ export function LiveNewsView({
                 <span className="text-slate-500">·</span>
                 <span className="text-slate-300">{latestResult.focus}</span>
                 <span className="text-slate-500">·</span>
-                <span className="text-slate-400">{formatUtc(latestResult.generatedAt)}</span>
+                <span className="text-slate-400">{formatIst(latestResult.generatedAt)}</span>
               </div>
               <h2 className="font-display text-lg sm:text-xl font-bold leading-snug text-white">
                 {showLatestTranslated ? latestTranslation.translatedTitle : latestResult.query}
@@ -1093,7 +1094,7 @@ export function LiveNewsView({
                         </>
                       )}
                     </div>
-                    <span className="shrink-0 tabular-nums">{formatUtc(d.generatedAt)}</span>
+                    <span className="shrink-0 tabular-nums">{formatIst(d.generatedAt)}</span>
                   </div>
 
                   <div className="p-4 flex-1 flex flex-col space-y-3">

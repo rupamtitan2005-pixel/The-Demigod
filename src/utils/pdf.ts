@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { nowIstLabel } from './time';
 
 export interface PdfReportSection {
   heading: string;
@@ -35,7 +36,7 @@ export function buildReportPdf(
   doc.setTextColor(226, 232, 240);
   doc.text('MERIDIAN DESK', marginX, 7.8);
 
-  const generatedLabel = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const generatedLabel = nowIstLabel();
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(148, 163, 184);

@@ -26,7 +26,12 @@ export function assessSourceFreshness(
   if (!dateStr || !dateStr.trim()) {
     return { label: 'Undated', ageDays: null, tone: 'slate' };
   }
-  const normalized = dateStr.trim().replace(' UTC', 'Z').replace(' ', 'T');
+  const normalized = dateStr
+    .trim()
+    .replace(/\s+UTC$/i, 'Z')
+    .replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\s+IST$/i, '$1T$2:00+05:30')
+    .replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})\s+IST$/i, '$1T$2+05:30')
+    .replace(' ', 'T');
   const parsed = Date.parse(normalized);
   if (Number.isNaN(parsed)) {
     const isoMatch = dateStr.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);

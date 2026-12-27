@@ -32,6 +32,7 @@ import {
   type EnrichedClubMember,
 } from '../utils/club';
 import type { ClubActivityEntry } from '../types/intel';
+import { formatIstDate, formatIstDateTime } from '../utils/time';
 import { AiAutofillBar } from './AiAutofillBar';
 
 interface UsersOwnerClubViewProps {
@@ -779,8 +780,8 @@ export function UsersOwnerClubView({
                   {selectedMember.designation}
                 </p>
                 <p className="text-slate-600">
-                  {selectedMember.unit} · Joined {selectedMember.joinedAtIso.slice(0, 10)} · Last active{' '}
-                  {selectedMember.lastActiveIso.slice(0, 16).replace('T', ' ')} UTC
+                  {selectedMember.unit} · Joined {formatIstDate(selectedMember.joinedAtIso)} · Last active{' '}
+                  {formatIstDateTime(selectedMember.lastActiveIso)}
                 </p>
               </div>
             )}
@@ -810,7 +811,7 @@ export function UsersOwnerClubView({
                     <p className="text-slate-600 leading-relaxed">{act.detail}</p>
                   )}
                   <p className="font-mono text-[10px] text-slate-400 tabular-nums">
-                    {act.timestampIso.slice(0, 16).replace('T', ' ')} UTC
+                    {formatIstDateTime(act.timestampIso)}
                   </p>
                 </div>
               ))
