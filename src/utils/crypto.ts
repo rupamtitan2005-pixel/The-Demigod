@@ -179,3 +179,62 @@ export async function buildSignedReleaseManifest(
     bundleDigest,
   };
 }
+
+export interface EncryptedChatEnvelope {
+  ciphertextB64: string;
+  ivB64: string;
+  saltB64: string;
+}
+
+export async function encryptChatPayload(
+  plaintext: string,
+  passphrase: string
+): Promise<EncryptedChatEnvelope> {
+  if (!passphrase.trim()) {
+    throw new Error('E2EE passphrase cannot be empty.');
+  }
+  const saltBuf = new ArrayBuffer(16);
+  const salt = new Uint8Array(saltBuf);
+  const ivBuf = new ArrayBuffer(12);
+  const iv = new Uint8Array(ivBuf);
+  globalThis.crypto.getRandomValues(salt);
+  globalThis.crypto.getRandomValues(iv);
+
+  const key = await deriveAesKey(passphrase, salt);
+  const encoded = new TextEncoder().encode(plaintext);
+  const cipherBuffer = await globalThis.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    encoded
+  );
+  return {
+    ciphertextB64: bytesToBase64(new Uint8Array(cipherBuffer)),
+    ivB64: bytesToBase64(iv),
+    saltB64: bytesToBase64(salt),
+  };
+}
+
+export async function decryptChatPayload(
+  envelope: EncryptedChatEnvelope,
+  passphrase: string
+): Promise<string> {
+  if (!passphrase.trim()) {
+    throw new Error('Passphrase required.');
+  }
+  const salt = base64ToBytes(envelope.saltB64);
+  const iv = base64ToBytes(envelope.ivB64);
+  const ciphertext = base64ToBytes(envelope.ciphertextB64);
+  const key = await deriveAesKey(passphrase, salt);
+
+  try {
+    const decrypted = await globalThis.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      key,
+      ciphertext
+    );
+    return new TextDecoder().decode(decrypted);
+  } catch {
+    throw new Error('Decryption failed. Incorrect passphrase or corrupted ciphertext.');
+  }
+}
+

@@ -124,3 +124,36 @@ export function midpointLatLng(a: LatLngPoint, b: LatLngPoint): LatLngPoint {
     lng: Number(toDeg(lng3).toFixed(5)),
   };
 }
+
+/**
+ * Projects a destination point given start coordinates, bearing, and distance in km.
+ */
+export function projectPosition(
+  start: LatLngPoint,
+  bearingDeg: number,
+  distanceKm: number
+): LatLngPoint {
+  const R = 6371.0088;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const toDeg = (rad: number) => (rad * 180) / Math.PI;
+  const distRatio = distanceKm / R;
+  const brngRad = toRad(bearingDeg);
+  const lat1 = toRad(start.lat);
+  const lng1 = toRad(start.lng);
+
+  const lat2 = Math.asin(
+    Math.sin(lat1) * Math.cos(distRatio) +
+      Math.cos(lat1) * Math.sin(distRatio) * Math.cos(brngRad)
+  );
+  const lng2 =
+    lng1 +
+    Math.atan2(
+      Math.sin(brngRad) * Math.sin(distRatio) * Math.cos(lat1),
+      Math.cos(distRatio) - Math.sin(lat1) * Math.sin(lat2)
+    );
+
+  return {
+    lat: Number(toDeg(lat2).toFixed(5)),
+    lng: Number(((((toDeg(lng2) + 540) % 360) - 180)).toFixed(5)),
+  };
+}

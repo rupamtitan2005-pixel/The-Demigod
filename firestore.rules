@@ -24,7 +24,12 @@ service cloud.firestore {
     }
 
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && (
+          request.auth.token.email_verified == true
+          || request.auth.token.firebase.sign_in_provider == 'apple.com'
+          || (request.auth.token.email is string && request.auth.token.email.size() > 0)
+        );
     }
 
     function isOwner(userId) {
@@ -94,7 +99,11 @@ service cloud.firestore {
 
     function isValidAgentChatMessage(data) {
       return data.keys().hasAll(['senderId', 'senderName', 'channel', 'text', 'createdAt'])
-        && data.keys().hasOnly(['senderId', 'senderName', 'senderPhotoUrl', 'channel', 'text', 'createdAt'])
+        && data.keys().hasOnly([
+          'senderId', 'senderName', 'senderPhotoUrl', 'channel', 'text', 'createdAt',
+          'attachmentUrl', 'attachmentName', 'attachmentType', 'isEncrypted',
+          'ciphertextB64', 'ivB64', 'saltB64'
+        ])
         && data.senderId is string && data.senderId == request.auth.uid
         && data.senderId.size() >= 1 && data.senderId.size() <= 128
         && data.senderId.matches('^[a-zA-Z0-9_\\-]+$')
@@ -103,6 +112,33 @@ service cloud.firestore {
         && data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 64
         && data.channel.matches('^[a-zA-Z0-9_\\-]+$')
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && (!('attachmentUrl' in data) || (data.attachmentUrl is string && data.attachmentUrl.size() <= 800000))
+        && (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 160))
+        && (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType in ['image', 'file']))
+        && (!('isEncrypted' in data) || data.isEncrypted is bool)
+        && (!('ciphertextB64' in data) || (data.ciphertextB64 is string && data.ciphertextB64.size() <= 16000))
+        && (!('ivB64' in data) || (data.ivB64 is string && data.ivB64.size() <= 64))
+        && (!('saltB64' in data) || (data.saltB64 is string && data.saltB64.size() <= 64))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCallRecord(data) {
+      return data.keys().hasAll(['callId', 'roomLabel', 'callerId', 'callerName', 'callType', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'callId', 'roomLabel', 'callerId', 'callerName', 'callType', 'status',
+          'durationSeconds', 'participantCount', 'createdAt'
+        ])
+        && data.callId is string && data.callId.size() >= 1 && data.callId.size() <= 128
+        && data.callId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.roomLabel is string && data.roomLabel.size() >= 1 && data.roomLabel.size() <= 120
+        && data.callerId is string && data.callerId == request.auth.uid
+        && data.callerId.size() >= 1 && data.callerId.size() <= 128
+        && data.callerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 120
+        && data.callType is string && data.callType in ['video', 'voice']
+        && data.status is string && data.status in ['initiated', 'active', 'completed']
+        && (!('durationSeconds' in data) || (data.durationSeconds is int && data.durationSeconds >= 0))
+        && (!('participantCount' in data) || (data.participantCount is int && data.participantCount >= 0))
         && data.createdAt is timestamp;
     }
 
@@ -279,7 +315,7 @@ service cloud.firestore {
       }
     }
 
-    // Real-time multi-agent live chat (shared across verified desk agents)
+    // Real-time multi-agent live chat (shared across verified desk agents, 5-day auto-purge)
     match /agentChat/{msgId} {
       allow get: if isValidId(msgId) && isVerified();
       allow list: if isVerified();
@@ -290,7 +326,33 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isValidId(msgId)
         && isVerified()
-        && (existing().senderId == request.auth.uid || isDemigodOwner());
+        && (
+          existing().senderId == request.auth.uid
+          || isDemigodOwner()
+          || request.time >= existing().createdAt + duration.value(5, 'd')
+        );
+    }
+
+    // Encrypted WebRTC audio & video call records (5-day auto-purge)
+    match /callRecords/{callId} {
+      allow get: if isValidId(callId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(callId)
+        && isVerified()
+        && isValidCallRecord(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(callId)
+        && isVerified()
+        && isValidCallRecord(incoming())
+        && incoming().callerId == existing().callerId
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(callId)
+        && isVerified()
+        && (
+          existing().callerId == request.auth.uid
+          || isDemigodOwner()
+          || request.time >= existing().createdAt + duration.value(5, 'd')
+        );
     }
 
     // Owner approval queue: non-owners submit pending requests; only The Demigod approves/rejects

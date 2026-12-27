@@ -3,6 +3,7 @@ import {
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  OAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   signInWithRedirect,
@@ -139,14 +140,43 @@ export function subscribeAuth(callback: (user: User | null) => void): Unsubscrib
 export async function signInWithGoogle(): Promise<User> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const isStandalone =
-    typeof window !== 'undefined' &&
-    (window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true);
 
-  if (isStandalone) {
-    await signInWithRedirect(auth, provider);
-    throw new Error('Redirecting to Google Sign-In...');
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    return cred.user;
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code || '';
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.'
+      );
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Sign-in was cancelled before completion.');
+    }
+    if (code === 'auth/unauthorized-domain' && typeof window !== 'undefined') {
+      throw new Error(
+        `Host "${window.location.hostname}" is not in Firebase authorized domains. Add it in Firebase Console > Authentication > Settings.`
+      );
+    }
+    if (code === 'auth/operation-not-supported-in-this-environment') {
+      try {
+        await signInWithRedirect(auth, provider);
+        throw new Error('Redirecting to Google Sign-In...');
+      } catch (redirectErr) {
+        throw redirectErr;
+      }
+    }
+    throw err;
+  }
+}
+
+export async function signInWithApple(): Promise<User> {
+  const provider = new OAuthProvider('apple.com');
+  provider.addScope('email');
+  provider.addScope('name');
+  if (typeof navigator !== 'undefined' && navigator.language) {
+    provider.setCustomParameters({ locale: navigator.language });
   }
 
   try {
@@ -154,17 +184,36 @@ export async function signInWithGoogle(): Promise<User> {
     return cred.user;
   } catch (err) {
     const code = (err as { code?: string } | null)?.code || '';
-    if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/operation-not-supported-in-this-environment'
-    ) {
-      await signInWithRedirect(auth, provider);
-      throw new Error('Opening Google Sign-In redirect...');
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'Apple Sign-In popup was blocked by your browser. Allow popups for this site and try again.'
+      );
     }
     if (code === 'auth/unauthorized-domain' && typeof window !== 'undefined') {
       throw new Error(
-        `Add "${window.location.hostname}" to Firebase Authentication > Settings > Authorized domains to enable Google Sign-In on this host.`
+        `Host "${window.location.hostname}" is not in Firebase authorized domains. Add it in Firebase Console > Authentication > Settings > Authorized domains.`
       );
+    }
+    if (
+      code === 'auth/operation-not-allowed' ||
+      code === 'auth/configuration-not-found' ||
+      code === 'auth/invalid-credential'
+    ) {
+      throw new Error(
+        'Apple Sign-In is not configured on this Firebase project yet. Enable Apple in Firebase Console > Authentication > Sign-in method > Apple with your Apple Developer Services ID, Team ID, and Key.'
+      );
+    }
+    if (code === 'auth/account-exists-with-different-credential') {
+      throw new Error(
+        'An account with this email already exists via Google Sign-In. Please sign in with Google instead.'
+      );
+    }
+    if (code === 'auth/operation-not-supported-in-this-environment') {
+      await signInWithRedirect(auth, provider);
+      throw new Error('Redirecting to Apple Sign-In...');
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Apple Sign-In was cancelled before completion.');
     }
     throw err;
   }
@@ -175,9 +224,6 @@ export async function signOutAnalyst(): Promise<void> {
 }
 
 export async function ensureUserProfileAndPii(user: User): Promise<void> {
-  if (!user.emailVerified) {
-    throw new Error('Your Google account email must be verified to sync data.');
-  }
   const uid = user.uid;
   const displayName = (user.displayName || user.email?.split('@')[0] || 'Meridian Analyst').slice(
     0,
@@ -388,6 +434,13 @@ export interface AgentChatMessage {
   channel: string;
   text: string;
   createdAtIso: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentType?: 'image' | 'file';
+  isEncrypted?: boolean;
+  ciphertextB64?: string;
+  ivB64?: string;
+  saltB64?: string;
 }
 
 export function sanitizeChatChannel(raw: string): string {
@@ -423,6 +476,13 @@ export function subscribeToAgentChat(
           channel: msgChannel,
           text: typeof d.text === 'string' ? d.text : '',
           createdAtIso: ts?.toDate ? ts.toDate().toISOString() : new Date().toISOString(),
+          attachmentUrl: typeof d.attachmentUrl === 'string' ? d.attachmentUrl : undefined,
+          attachmentName: typeof d.attachmentName === 'string' ? d.attachmentName : undefined,
+          attachmentType: d.attachmentType === 'image' || d.attachmentType === 'file' ? d.attachmentType : undefined,
+          isEncrypted: Boolean(d.isEncrypted),
+          ciphertextB64: typeof d.ciphertextB64 === 'string' ? d.ciphertextB64 : undefined,
+          ivB64: typeof d.ivB64 === 'string' ? d.ivB64 : undefined,
+          saltB64: typeof d.saltB64 === 'string' ? d.saltB64 : undefined,
         });
       });
       msgs.sort((a, b) => a.createdAtIso.localeCompare(b.createdAtIso));
@@ -437,10 +497,18 @@ export function subscribeToAgentChat(
 export async function sendAgentChatMessage(
   user: User,
   channel: string,
-  text: string
+  text: string,
+  options?: {
+    attachmentUrl?: string;
+    attachmentName?: string;
+    attachmentType?: 'image' | 'file';
+    isEncrypted?: boolean;
+    ciphertextB64?: string;
+    ivB64?: string;
+    saltB64?: string;
+  }
 ): Promise<void> {
-  const cleanText = text.trim().slice(0, 2000);
-  if (!cleanText) return;
+  const cleanText = (text.trim() || 'Attachment').slice(0, 2000);
   const safeChannel = sanitizeChatChannel(channel);
   const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const path = `agentChat/${msgId}`;
@@ -453,6 +521,20 @@ export async function sendAgentChatMessage(
   };
   if (user.photoURL) {
     docData.senderPhotoUrl = user.photoURL.slice(0, 500);
+  }
+  if (options?.attachmentUrl) {
+    if (options.attachmentUrl.length > 800000) {
+      throw new Error('Attachment exceeds Firestore cloud sync limit (800 KB encoded). Please use a smaller image or document.');
+    }
+    docData.attachmentUrl = options.attachmentUrl;
+    docData.attachmentName = (options.attachmentName || 'Attachment').slice(0, 160);
+    docData.attachmentType = options.attachmentType || 'file';
+  }
+  if (options?.isEncrypted && options.ciphertextB64 && options.ivB64 && options.saltB64) {
+    docData.isEncrypted = true;
+    docData.ciphertextB64 = options.ciphertextB64.slice(0, 16000);
+    docData.ivB64 = options.ivB64.slice(0, 64);
+    docData.saltB64 = options.saltB64.slice(0, 64);
   }
   try {
     await setDoc(doc(db, 'agentChat', msgId), docData);
@@ -468,6 +550,124 @@ export async function deleteAgentChatMessage(msgId: string): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export const RETENTION_DAYS = 5;
+export const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+export interface CloudCallRecord {
+  id: string;
+  callId: string;
+  roomLabel: string;
+  callerId: string;
+  callerName: string;
+  callType: 'video' | 'voice';
+  status: 'initiated' | 'active' | 'completed';
+  durationSeconds?: number;
+  participantCount?: number;
+  createdAtIso: string;
+}
+
+export async function logCloudCallRecord(
+  user: User,
+  entry: {
+    callId: string;
+    roomLabel: string;
+    callType: 'video' | 'voice';
+    status: 'initiated' | 'active' | 'completed';
+    durationSeconds?: number;
+    participantCount?: number;
+  }
+): Promise<void> {
+  const cleanId = entry.callId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  try {
+    await setDoc(doc(db, 'callRecords', cleanId), {
+      callId: cleanId,
+      roomLabel: entry.roomLabel.slice(0, 120),
+      callerId: user.uid,
+      callerName: (user.displayName || user.email?.split('@')[0] || 'Analyst').slice(0, 120),
+      callType: entry.callType,
+      status: entry.status,
+      durationSeconds: entry.durationSeconds ?? 0,
+      participantCount: entry.participantCount ?? 1,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn('Call record log notice:', error);
+  }
+}
+
+export function subscribeToCallRecords(
+  onRecords: (records: CloudCallRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'callRecords'), orderBy('createdAt', 'desc'), limit(50));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const records: CloudCallRecord[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        const ts = d.createdAt as Timestamp | null | undefined;
+        records.push({
+          id: docSnap.id,
+          callId: typeof d.callId === 'string' ? d.callId : docSnap.id,
+          roomLabel: typeof d.roomLabel === 'string' ? d.roomLabel : 'Secure Comms',
+          callerId: typeof d.callerId === 'string' ? d.callerId : '',
+          callerName: typeof d.callerName === 'string' ? d.callerName : 'Analyst',
+          callType: d.callType === 'voice' ? 'voice' : 'video',
+          status: d.status === 'completed' || d.status === 'active' ? d.status : 'initiated',
+          durationSeconds: typeof d.durationSeconds === 'number' ? d.durationSeconds : 0,
+          participantCount: typeof d.participantCount === 'number' ? d.participantCount : 1,
+          createdAtIso: ts?.toDate ? ts.toDate().toISOString() : new Date().toISOString(),
+        });
+      });
+      onRecords(records);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+}
+
+export async function cleanupStaleChatsAndCallRecords(user: User): Promise<{
+  deletedChats: number;
+  deletedCalls: number;
+}> {
+  if (!user.uid) return { deletedChats: 0, deletedCalls: 0 };
+  const cutoffDate = new Date(Date.now() - RETENTION_MS);
+  let deletedChats = 0;
+  let deletedCalls = 0;
+
+  try {
+    const chatSnap = await getDocs(
+      query(collection(db, 'agentChat'), where('createdAt', '<=', cutoffDate), limit(100))
+    );
+    for (const d of chatSnap.docs) {
+      try {
+        await deleteDoc(d.ref);
+        deletedChats++;
+      } catch {
+        // Continue
+      }
+    }
+
+    const callSnap = await getDocs(
+      query(collection(db, 'callRecords'), where('createdAt', '<=', cutoffDate), limit(100))
+    );
+    for (const d of callSnap.docs) {
+      try {
+        await deleteDoc(d.ref);
+        deletedCalls++;
+      } catch {
+        // Continue
+      }
+    }
+  } catch (err) {
+    console.warn('Auto-purge 5-day retention notice:', err);
+  }
+
+  return { deletedChats, deletedCalls };
 }
 
 export async function submitChangeRequest(

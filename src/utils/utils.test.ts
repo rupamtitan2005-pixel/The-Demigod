@@ -319,9 +319,9 @@ test('comms conference room builder and language registry', async () => {
   const id = buildConferenceRoomId('CASE 2026 / Alpha!');
   assert.match(id, /^MeridianDesk-/);
   const url = buildConferenceRoomUrl(id);
-  assert.ok(url.startsWith(`https://meet.jit.si/${id}`));
+  assert.ok(url.includes(`callRoom=${encodeURIComponent(id)}`));
   const audioUrl = buildConferenceRoomUrl(id, true);
-  assert.ok(audioUrl.includes('startWithVideoMuted=true'));
+  assert.ok(audioUrl.includes('callMode=call'));
 });
 
 test('analytics freshness, reliability, contradiction detection, and network metrics', async () => {
@@ -989,4 +989,55 @@ test('iOS device detection catches iPhone, iPad, iPadOS desktop UA, and preserve
   assert.equal(normalizeAudioMimeType('audio/aac; codecs=mp4a.40.2', 'audio/mp4'), 'audio/aac');
 });
 
+test('geo projectPosition dead-reckoning preserves distance, tracks bearing, and respects bounds', async () => {
+  const { projectPosition, haversineDistanceKm, isValidLatLng } = await import('./geo');
 
+  const rotterdam = { lat: 51.9542, lng: 4.0226 };
+
+  // Project 12 km East (bearing 90 deg)
+  const projectedEast = projectPosition(rotterdam, 90, 12);
+  assert.equal(isValidLatLng(projectedEast.lat, projectedEast.lng), true);
+  assert.ok(projectedEast.lng > rotterdam.lng, 'Longitude must increase eastward');
+  const distEast = haversineDistanceKm(rotterdam, projectedEast);
+  assert.ok(Math.abs(distEast - 12) < 0.1, `Expected ~12 km, got ${distEast}`);
+
+  // Project 25 km North (bearing 0 deg)
+  const projectedNorth = projectPosition(rotterdam, 0, 25);
+  assert.equal(isValidLatLng(projectedNorth.lat, projectedNorth.lng), true);
+  assert.ok(projectedNorth.lat > rotterdam.lat, 'Latitude must increase northward');
+  const distNorth = haversineDistanceKm(rotterdam, projectedNorth);
+  assert.ok(Math.abs(distNorth - 25) < 0.1, `Expected ~25 km, got ${distNorth}`);
+
+  // Project near antimeridian (Pacific ocean crossing)
+  const fiji = { lat: -17.7134, lng: 178.065 };
+  const crossed = projectPosition(fiji, 90, 300);
+  assert.equal(isValidLatLng(crossed.lat, crossed.lng), true);
+  assert.ok(crossed.lng < 0, 'Crossing antimeridian east should wrap to negative longitude in [-180, 180]');
+});
+
+test('AI country brief endpoint validates input and requires Gemini API key', async () => {
+  const { handleApiRequest } = await import('../../server/apiRoutes');
+
+  // Empty country name should be rejected with 400
+  const emptyRes = await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/ai/country-brief',
+    query: {},
+    body: { countryName: '' },
+  });
+  assert.equal(emptyRes.status, 400);
+
+  // Missing API key should return 503 requiring key configuration
+  const noKeyRes = await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/ai/country-brief',
+    query: {},
+    body: { countryName: 'Japan', isoCode: 'JP', region: 'East Asia' },
+  });
+  assert.equal(noKeyRes.status, 503);
+});
+
+test('firebase module exports signInWithApple function for iOS / Apple ID authentication', async () => {
+  const { signInWithApple } = await import('./firebase');
+  assert.equal(typeof signInWithApple, 'function');
+});

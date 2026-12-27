@@ -8,6 +8,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
+import { AppleBrandIcon, GoogleBrandIcon } from './AuthBrandIcons';
 import type { User } from 'firebase/auth';
 import {
   buildOwnerMailtoUrl,
@@ -21,6 +22,7 @@ interface ApprovalCenterViewProps {
   user: User | null;
   requests: ChangeRequestRecord[];
   onSignIn: () => void;
+  onAppleSignIn?: () => void;
   onApprove: (req: ChangeRequestRecord, note: string) => Promise<void>;
   onReject: (req: ChangeRequestRecord, note: string) => Promise<void>;
   onDeleteRequest: (req: ChangeRequestRecord) => Promise<void>;
@@ -42,6 +44,7 @@ export function ApprovalCenterView({
   user,
   requests,
   onSignIn,
+  onAppleSignIn,
   onApprove,
   onReject,
   onDeleteRequest,
@@ -104,15 +107,28 @@ export function ApprovalCenterView({
           </p>
         </div>
 
-        <div className="shrink-0">
+        <div className="shrink-0 flex items-center gap-2">
           {!user ? (
-            <button
-              type="button"
-              onClick={onSignIn}
-              className="px-4 py-2.5 rounded-lg bg-[#0F4C5C] hover:bg-teal-700 text-white text-xs font-semibold transition-colors"
-            >
-              Sign In with Google
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onSignIn}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white hover:bg-slate-100 text-slate-900 text-xs font-semibold transition-colors border border-slate-200"
+              >
+                <GoogleBrandIcon className="h-4 w-4 shrink-0" />
+                Google Sign In
+              </button>
+              {onAppleSignIn && (
+                <button
+                  type="button"
+                  onClick={onAppleSignIn}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-black hover:bg-slate-900 text-white text-xs font-semibold transition-colors border border-white/15"
+                >
+                  <AppleBrandIcon className="h-4 w-4 shrink-0" />
+                  Apple ID Sign In
+                </button>
+              )}
+            </>
           ) : owner ? (
             <div className="px-3.5 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 text-xs font-medium flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
@@ -134,16 +150,28 @@ export function ApprovalCenterView({
           </h2>
           <p className="text-sm text-slate-600 max-w-md mx-auto">
             Sign in as <span className="font-mono text-slate-900">{OWNER_EMAIL}</span> to review and
-            approve pending changes, or with another Google account to track your submitted
-            requests.
+            approve pending changes, or with Google / Apple ID to track your submitted requests.
           </p>
-          <button
-            type="button"
-            onClick={onSignIn}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium"
-          >
-            Sign In with Google
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold border border-[#DFE4EA]"
+            >
+              <GoogleBrandIcon className="h-4 w-4 shrink-0" />
+              Google Sign In
+            </button>
+            {onAppleSignIn && (
+              <button
+                type="button"
+                onClick={onAppleSignIn}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-black hover:bg-slate-900 text-white text-xs font-semibold"
+              >
+                <AppleBrandIcon className="h-4 w-4 shrink-0" />
+                Apple ID Sign In
+              </button>
+            )}
+          </div>
         </section>
       ) : (
         <>

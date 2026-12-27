@@ -159,12 +159,87 @@
           "minLength": 1,
           "maxLength": 2000
         },
+        "attachmentUrl": {
+          "type": "string",
+          "maxLength": 800000
+        },
+        "attachmentName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "attachmentType": {
+          "type": "string",
+          "enum": ["image", "file"]
+        },
+        "isEncrypted": {
+          "type": "boolean"
+        },
+        "ciphertextB64": {
+          "type": "string",
+          "maxLength": 16000
+        },
+        "ivB64": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "saltB64": {
+          "type": "string",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
         }
       },
       "required": ["senderId", "senderName", "channel", "text", "createdAt"]
+    },
+    "CallRecord": {
+      "title": "CallRecord",
+      "description": "Encrypted WebRTC video/voice call session metadata with 5-day auto-purge retention.",
+      "type": "object",
+      "properties": {
+        "callId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "callerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "callerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "callType": {
+          "type": "string",
+          "enum": ["video", "voice"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["initiated", "active", "completed"]
+        },
+        "durationSeconds": {
+          "type": "integer"
+        },
+        "participantCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["callId", "roomLabel", "callerId", "callerName", "callType", "status", "createdAt"]
     },
     "ChangeRequest": {
       "title": "ChangeRequest",
@@ -429,6 +504,10 @@
     "/clubActivities/{activityId}": {
       "schema": { "$ref": "#/entities/ClubActivity" },
       "description": "Append-only shared activity feed displayed inside Users & Owner Club."
+    },
+    "/callRecords/{callId}": {
+      "schema": { "$ref": "#/entities/CallRecord" },
+      "description": "Encrypted WebRTC live audio/video call sessions with 5-day automatic retention."
     }
   }
 }

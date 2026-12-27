@@ -76,6 +76,7 @@ const MODULE_ITEMS: Array<{
   { key: 'translate', id: 'translate', title: 'Live Translator', subtitle: 'Multi-language voice and text translation studio', icon: Languages },
   { key: 'club', id: 'club', title: 'Users & Owner Club', subtitle: 'Owner charter, member designations, tiers, and live activities', icon: Crown },
   { key: 'approvals', id: 'approvals', title: 'Owner Approvals', subtitle: 'Review permission requests for The Demigod (rupamtitan2005@gmail.com)', icon: UserCheck },
+  { key: 'intels', id: 'intels', title: 'Intels', subtitle: 'Automated daily fusion of News, Alerts, OSINT, GEOINT, and HUMINT', icon: Radar },
   { key: 'news', id: 'news', title: 'Live News', subtitle: 'Real-time open-source news briefings and citations', icon: Newspaper },
   { key: 'timeline', id: 'timeline', title: 'Timeline Engine', subtitle: 'Chronological events and milestone ledger', icon: CalendarClock },
   { key: 'cases', id: 'cases', title: 'Cases', subtitle: 'Active investigation dossiers and field notes', icon: FolderOpen },

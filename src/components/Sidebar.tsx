@@ -12,7 +12,7 @@ import {
   Globe2,
   Languages,
   LayoutDashboard,
-  MessageSquare,
+  Lock,
   Network,
   Newspaper,
   Radar,
@@ -81,7 +81,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     heading: 'Communications',
     items: [
-      { key: 'chat', section: 'chat', label: 'Agent Chat', icon: MessageSquare },
+      { key: 'chat', section: 'chat', label: 'Encrypted Live Chat', icon: Lock },
       { key: 'video', section: 'video', label: 'Video & Voice', icon: Video },
       { key: 'translate', section: 'translate', label: 'Live Translator', icon: Languages },
     ],
@@ -89,6 +89,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     heading: 'Operations',
     items: [
+      { key: 'intels', section: 'intels', label: 'Intels', icon: Radar },
       { key: 'news', section: 'news', label: 'Live News', icon: Newspaper },
       { key: 'timeline', section: 'timeline', label: 'Timeline Engine', icon: CalendarClock },
       { key: 'cases', section: 'cases', label: 'Cases', icon: FolderOpen },

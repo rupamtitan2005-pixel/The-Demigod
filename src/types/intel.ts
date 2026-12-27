@@ -7,6 +7,7 @@ export type NavSection =
   | 'timeline'
   | 'reports'
   | 'news'
+  | 'intels'
   | 'osint'
   | 'cases'
   | 'video'

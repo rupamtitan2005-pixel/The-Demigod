@@ -8,6 +8,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { AppleBrandIcon, GoogleBrandIcon } from './AuthBrandIcons';
 
 export type CloudSyncStatus = 'offline' | 'syncing' | 'synced' | 'error';
 
@@ -17,6 +18,7 @@ interface CloudAuthControlProps {
   syncStatus: CloudSyncStatus;
   lastSyncedLabel: string | null;
   onSignIn: () => void;
+  onAppleSignIn?: () => void;
   onSignOut: () => void;
   onPushNow: () => void;
   onPullNow: () => void;
@@ -28,22 +30,25 @@ export function CloudAuthControl({
   syncStatus,
   lastSyncedLabel,
   onSignIn,
+  onAppleSignIn,
   onSignOut,
   onPushNow,
   onPullNow,
 }: CloudAuthControlProps) {
   const [open, setOpen] = useState(false);
+  const [signInMenuOpen, setSignInMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setOpen(false);
+        setSignInMenuOpen(false);
       }
     };
-    if (open) document.addEventListener('mousedown', onOutside);
+    if (open || signInMenuOpen) document.addEventListener('mousedown', onOutside);
     return () => document.removeEventListener('mousedown', onOutside);
-  }, [open]);
+  }, [open, signInMenuOpen]);
 
   if (!authReady) {
     return (
@@ -55,16 +60,46 @@ export function CloudAuthControl({
 
   if (!user) {
     return (
-      <button
-        type="button"
-        onClick={onSignIn}
-        title="Sign in with Google to sync dossiers across devices"
-        aria-label="Sign in with Google for cloud sync"
-        className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg border border-[#0F4C5C]/30 bg-white hover:bg-[#0F4C5C]/5 text-[#0F4C5C] text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C]"
-      >
-        <LogIn className="h-3.5 w-3.5" />
-        <span className="hidden md:inline">Sign In</span>
-      </button>
+      <div className="relative inline-flex" ref={menuRef}>
+        <button
+          type="button"
+          onClick={() => setSignInMenuOpen((v) => !v)}
+          title="Sign in with Google or Apple ID to sync dossiers"
+          aria-label="Sign in menu"
+          className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg border border-[#0F4C5C]/30 bg-white hover:bg-[#0F4C5C]/5 text-[#0F4C5C] text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C]"
+        >
+          <LogIn className="h-3.5 w-3.5" />
+          <span className="hidden md:inline">Sign In</span>
+        </button>
+        {signInMenuOpen && (
+          <div className="absolute right-0 mt-2 w-52 rounded-lg border border-[#DFE4EA] bg-white shadow-xl p-1.5 z-50 space-y-1 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setSignInMenuOpen(false);
+                onSignIn();
+              }}
+              className="w-full text-left px-3 py-2 rounded-md hover:bg-slate-100 text-slate-800 font-medium flex items-center gap-2.5 transition-colors"
+            >
+              <GoogleBrandIcon className="h-4 w-4 shrink-0" />
+              <span>Sign in with Google</span>
+            </button>
+            {onAppleSignIn && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSignInMenuOpen(false);
+                  onAppleSignIn();
+                }}
+                className="w-full text-left px-3 py-2 rounded-md bg-slate-900 hover:bg-black text-white font-medium flex items-center gap-2.5 transition-colors"
+              >
+                <AppleBrandIcon className="h-4 w-4 shrink-0" />
+                <span>Sign in with Apple</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     );
   }
 

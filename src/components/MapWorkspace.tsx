@@ -11,20 +11,35 @@ import {
 } from '@vis.gl/react-google-maps';
 import type { MapCameraChangedEvent, MapMouseEvent } from '@vis.gl/react-google-maps';
 import {
+  Activity,
+  ChevronDown,
   Circle as CircleIcon,
   Compass,
   Crosshair,
   Download,
   ExternalLink,
+  Flame,
   Globe2,
   History,
   Layers,
+  Locate,
+  LocateFixed,
   MapPin as MapPinIcon,
+  Maximize2,
+  Minimize2,
+  Navigation,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pause,
   PhoneCall,
+  Play,
   Plus,
+  Radar,
+  Radio,
   RotateCcw,
   RotateCw,
   Route,
+  Satellite,
   Search,
   Trash2,
   Upload,
@@ -40,9 +55,13 @@ import type {
 } from '../types/intel';
 import { CURRENT_AGENT_ID } from '../data/seedData';
 import {
+  compassDirection,
   decimalToDMS,
   formatCoordPair,
+  haversineDistanceKm,
+  initialBearingDeg,
   isValidLatLng,
+  projectPosition,
   toGridLocator,
 } from '../utils/geo';
 import {
@@ -176,6 +195,222 @@ function VectorOverlaysLayer({ overlays }: { overlays: MapOverlay[] }) {
       overlayRefs.current = [];
     };
   }, [map, overlays]);
+
+  return null;
+}
+
+export type RealTimeSatelliteFeedId =
+  | 'none'
+  | 'nasa-gibs-truecolor'
+  | 'viirs-thermal'
+  | 'global-clouds';
+
+export interface RealTimeAsset {
+  id: string;
+  callsign: string;
+  type: 'Satellite' | 'Vessel' | 'Airborne' | 'Ground Unit';
+  lat: number;
+  lng: number;
+  heading: number;
+  speedKnots: number;
+  altitudeMeters?: number;
+  mission: string;
+  status: 'Transmitting' | 'Surveillance' | 'Transit' | 'Standby';
+  lastPingIso: string;
+  trail: Array<{ lat: number; lng: number }>;
+}
+
+const INITIAL_REALTIME_ASSETS: RealTimeAsset[] = [
+  {
+    id: 'asset-sat-sentinel',
+    callsign: 'SENTINEL-2C (ESA/EU)',
+    type: 'Satellite',
+    lat: 52.48,
+    lng: 4.85,
+    heading: 198,
+    speedKnots: 14600,
+    altitudeMeters: 786000,
+    mission: 'High-Res Optical Earth Observation Pass',
+    status: 'Surveillance',
+    lastPingIso: new Date().toISOString(),
+    trail: [
+      { lat: 54.1, lng: 3.9 },
+      { lat: 53.3, lng: 4.4 },
+      { lat: 52.48, lng: 4.85 },
+    ],
+  },
+  {
+    id: 'asset-ais-tanker',
+    callsign: 'MV NORDIC MERIDIAN (AIS: 244780000)',
+    type: 'Vessel',
+    lat: 51.98,
+    lng: 3.82,
+    heading: 235,
+    speedKnots: 15.8,
+    altitudeMeters: 0,
+    mission: 'Commercial Energy Transit (Rotterdam Gateway)',
+    status: 'Transit',
+    lastPingIso: new Date().toISOString(),
+    trail: [
+      { lat: 52.05, lng: 4.12 },
+      { lat: 52.01, lng: 3.96 },
+      { lat: 51.98, lng: 3.82 },
+    ],
+  },
+  {
+    id: 'asset-sigint-recon',
+    callsign: 'ARES-91 (G550 CAEW Recon)',
+    type: 'Airborne',
+    lat: 51.75,
+    lng: 4.45,
+    heading: 85,
+    speedKnots: 420,
+    altitudeMeters: 12500,
+    mission: 'Regional SIGINT / Maritime Surveillance Orbit',
+    status: 'Surveillance',
+    lastPingIso: new Date().toISOString(),
+    trail: [
+      { lat: 51.65, lng: 3.95 },
+      { lat: 51.7, lng: 4.2 },
+      { lat: 51.75, lng: 4.45 },
+    ],
+  },
+];
+
+function RealTimeSatelliteTileLayer({ feed }: { feed: RealTimeSatelliteFeedId }) {
+  const map = useMap();
+  const layerRef = useRef<google.maps.ImageMapType | null>(null);
+
+  useEffect(() => {
+    if (!map) return;
+    if (layerRef.current) {
+      const idx = map.overlayMapTypes.getArray().indexOf(layerRef.current);
+      if (idx !== -1) map.overlayMapTypes.removeAt(idx);
+      layerRef.current = null;
+    }
+    if (feed === 'none') return;
+
+    const today = new Date().toISOString().slice(0, 10);
+    const layer = new google.maps.ImageMapType({
+      getTileUrl: (coord, zoom) => {
+        if (zoom > 9) return '';
+        if (feed === 'nasa-gibs-truecolor') {
+          return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/${today}/GoogleMapsCompatible_Level9/${zoom}/${coord.y}/${coord.x}.jpg`;
+        }
+        if (feed === 'viirs-thermal') {
+          return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_Thermal_Anomalies_375m_All/default/${today}/GoogleMapsCompatible_Level9/${zoom}/${coord.y}/${coord.x}.png`;
+        }
+        if (feed === 'global-clouds') {
+          return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_Cloud_Top_Pressure_Day/default/${today}/GoogleMapsCompatible_Level9/${zoom}/${coord.y}/${coord.x}.png`;
+        }
+        return '';
+      },
+      tileSize: new google.maps.Size(256, 256),
+      opacity: 0.72,
+      name: feed,
+      maxZoom: 9,
+    });
+
+    map.overlayMapTypes.insertAt(0, layer);
+    layerRef.current = layer;
+
+    return () => {
+      if (layerRef.current && map) {
+        const idx = map.overlayMapTypes.getArray().indexOf(layerRef.current);
+        if (idx !== -1) map.overlayMapTypes.removeAt(idx);
+        layerRef.current = null;
+      }
+    };
+  }, [map, feed]);
+
+  return null;
+}
+
+function RealTimeGpsCircle({
+  position,
+  accuracy,
+}: {
+  position: { lat: number; lng: number } | null;
+  accuracy: number | null;
+}) {
+  const map = useMap();
+  const circleRef = useRef<google.maps.Circle | null>(null);
+
+  useEffect(() => {
+    if (!map) return;
+    if (!position) {
+      circleRef.current?.setMap(null);
+      circleRef.current = null;
+      return;
+    }
+
+    const radius = Math.max(accuracy ?? 30, 20);
+    if (!circleRef.current) {
+      circleRef.current = new google.maps.Circle({
+        map,
+        center: position,
+        radius,
+        fillColor: '#0284C7',
+        fillOpacity: 0.16,
+        strokeColor: '#0284C7',
+        strokeOpacity: 0.75,
+        strokeWeight: 2,
+        clickable: false,
+      });
+    } else {
+      circleRef.current.setCenter(position);
+      circleRef.current.setRadius(radius);
+    }
+
+    return () => {
+      circleRef.current?.setMap(null);
+      circleRef.current = null;
+    };
+  }, [map, position, accuracy]);
+
+  return null;
+}
+
+function RealTimeAssetTrailsLayer({ assets }: { assets: RealTimeAsset[] }) {
+  const map = useMap();
+  const polylinesRef = useRef<Map<string, google.maps.Polyline>>(new Map());
+
+  useEffect(() => {
+    if (!map) return;
+
+    assets.forEach((asset) => {
+      let line = polylinesRef.current.get(asset.id);
+      const color =
+        asset.type === 'Satellite'
+          ? '#C084FC'
+          : asset.type === 'Vessel'
+          ? '#38BDF8'
+          : asset.type === 'Airborne'
+          ? '#FBBF24'
+          : '#34D399';
+
+      const path = [...asset.trail, { lat: asset.lat, lng: asset.lng }];
+      if (!line) {
+        line = new google.maps.Polyline({
+          map,
+          path,
+          strokeColor: color,
+          strokeOpacity: 0.8,
+          strokeWeight: 2.5,
+          geodesic: true,
+          clickable: false,
+        });
+        polylinesRef.current.set(asset.id, line);
+      } else {
+        line.setPath(path);
+      }
+    });
+
+    return () => {
+      polylinesRef.current.forEach((l) => l.setMap(null));
+      polylinesRef.current.clear();
+    };
+  }, [map, assets]);
 
   return null;
 }
@@ -376,6 +611,126 @@ export function MapWorkspace({
   const [overlayType, setOverlayType] = useState<'circle' | 'corridor'>('circle');
   const [overlayRadius, setOverlayRadius] = useState('3500');
 
+  // Live Satellite Imagery Feed State
+  const [satelliteFeed, setSatelliteFeed] = useState<RealTimeSatelliteFeedId>('none');
+
+  // Real-Time GPS Tracking State
+  const [isGpsTracking, setIsGpsTracking] = useState(false);
+  const [gpsPosition, setGpsPosition] = useState<{
+    lat: number;
+    lng: number;
+    accuracy: number | null;
+    speedKnots: number | null;
+    heading: number | null;
+    altitudeMeters: number | null;
+    timestamp: number;
+  } | null>(null);
+  const [followGps, setFollowGps] = useState(false);
+  const gpsWatchIdRef = useRef<number | null>(null);
+
+  // Real-Time Intelligence Asset Tracking Stream
+  const [realtimeAssets, setRealtimeAssets] = useState<RealTimeAsset[]>(INITIAL_REALTIME_ASSETS);
+  const [isAssetStreaming, setIsAssetStreaming] = useState(true);
+  const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  const [showTrackingHud, setShowTrackingHud] = useState(false);
+  const [panelCollapsed, setPanelCollapsed] = useState(true);
+  const [activeDropdown, setActiveDropdown] = useState<'none' | 'imagery' | 'tracking' | 'layers' | 'tools'>('none');
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setActiveDropdown('none');
+      }
+    };
+    if (activeDropdown !== 'none') {
+      document.addEventListener('mousedown', handleOutside);
+    }
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [activeDropdown]);
+
+  // GPS Tracking Watcher
+  useEffect(() => {
+    if (!isGpsTracking) {
+      if (gpsWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+        gpsWatchIdRef.current = null;
+      }
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      onNotify('Geolocation is not supported in this browser environment.');
+      setIsGpsTracking(false);
+      return;
+    }
+
+    gpsWatchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        const speedKnots =
+          typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed)
+            ? Number((pos.coords.speed * 1.94384).toFixed(1))
+            : null;
+        const newPos = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+          speedKnots,
+          heading: pos.coords.heading,
+          altitudeMeters: pos.coords.altitude ? Math.round(pos.coords.altitude) : null,
+          timestamp: pos.timestamp,
+        };
+        setGpsPosition(newPos);
+        if (followGps) {
+          focusCoords(newPos.lat, newPos.lng, 14, cameraTilt, newPos.heading ?? cameraHeading);
+        }
+      },
+      (err) => {
+        onNotify(`GPS signal error: ${err.message}`);
+      },
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+    );
+
+    return () => {
+      if (gpsWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+        gpsWatchIdRef.current = null;
+      }
+    };
+  }, [isGpsTracking, followGps, cameraTilt, cameraHeading, onNotify]);
+
+  // Live Recon Asset Telemetry Streaming
+  useEffect(() => {
+    if (!isAssetStreaming) return;
+
+    const interval = setInterval(() => {
+      setRealtimeAssets((prev) =>
+        prev.map((asset) => {
+          const distKm = (asset.speedKnots * 1.852 * 2.5) / 3600;
+          const drift = (Math.random() - 0.5) * 1.5;
+          const nextHeading = (asset.heading + drift + 360) % 360;
+          const nextCoord = projectPosition(
+            { lat: asset.lat, lng: asset.lng },
+            nextHeading,
+            Math.max(distKm, 0.05)
+          );
+
+          const trail = [...asset.trail, { lat: asset.lat, lng: asset.lng }].slice(-16);
+          return {
+            ...asset,
+            lat: nextCoord.lat,
+            lng: nextCoord.lng,
+            heading: Math.round(nextHeading),
+            lastPingIso: new Date().toISOString(),
+            trail,
+          };
+        })
+      );
+    }, 2500);
+
+    return () => clearInterval(interval);
+  }, [isAssetStreaming]);
+
   useEffect(() => {
     if (!focusRequest) return;
     setPanTarget({
@@ -415,6 +770,7 @@ export function MapWorkspace({
     caseFilter === 'all' ? overlays : overlays.filter((o) => o.caseId === caseFilter);
 
   const selectedPin = visiblePins.find((p) => p.id === selectedPinId) ?? null;
+  const selectedAsset = realtimeAssets.find((a) => a.id === selectedAssetId) ?? null;
 
   const handleExportGeoJson = () => {
     const fc = pinsAndOverlaysToGeoJson(visiblePins, visibleOverlays, 'Meridian Desk Atlas');
@@ -612,10 +968,27 @@ export function MapWorkspace({
     loadingStatus === APILoadingStatus.AUTH_FAILURE;
 
   return (
-    <div className="h-[calc(100dvh-4rem-env(safe-area-inset-top))] flex flex-col lg:flex-row overflow-hidden">
+    <div className="h-[calc(100dvh-4rem-env(safe-area-inset-top))] flex flex-col lg:flex-row overflow-hidden relative">
       {/* Left Collection Panel */}
-      <div className="w-full lg:w-[340px] xl:w-[360px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E2E6EA] flex flex-col max-h-[42vh] lg:max-h-full overflow-hidden">
+      <div className={`w-full lg:w-[340px] xl:w-[360px] shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-[#E2E6EA] flex flex-col max-h-[42vh] lg:max-h-full overflow-hidden transition-all duration-200 ${panelCollapsed ? 'hidden lg:hidden' : ''}`}>
         <div className="p-4 border-b border-[#E2E6EA] space-y-3 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider font-mono">
+              GEOINT Target Collection
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setPanelCollapsed(true);
+                onNotify('Broad map layout active. Click "Show Panel" to restore.');
+              }}
+              title="Collapse panel to broaden map"
+              aria-label="Collapse panel to broaden map"
+              className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          </div>
           {apiKeyAvailable && !mapUnavailable ? (
             <PlacesSearchBar
               onSelectLocation={(lat, lng, name) => {
@@ -1062,154 +1435,436 @@ export function MapWorkspace({
 
       {/* Main Satellite Map Canvas */}
       <div className="flex-1 relative min-h-[380px] bg-slate-900 overflow-hidden">
-        {/* Map Layer, 3D Earth Controls & Drop Pin Toolbar */}
-        <div className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-            <div
-              role="group"
-              aria-label="Map imagery layer"
-              className="inline-flex items-center gap-0.5 bg-white/95 backdrop-blur-sm border border-[#DFE4EA] rounded-lg p-1 shadow-sm"
+        {/* Top Control Bar with Clean Dropdowns & Full Map View Toggle */}
+        <div className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none" ref={dropdownRef}>
+          {/* Left Group: Broad View Toggle + Search Location Badge */}
+          <div className="pointer-events-auto flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setPanelCollapsed((v) => !v);
+                onNotify(!panelCollapsed ? 'Broad full-width map active.' : 'Side collection panel restored.');
+              }}
+              title={panelCollapsed ? 'Show collection sidebar' : 'Expand full-width map'}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B1220]/95 hover:bg-[#162238] text-white border border-[#1E293B] text-xs font-semibold shadow-md transition-all whitespace-nowrap"
             >
-              <Layers className="h-3.5 w-3.5 text-slate-500 mx-1.5 hidden sm:block" />
-              {(['hybrid', 'satellite', 'terrain', 'roadmap'] as MapTypeId[]).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setMapType(mode)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
-                    mapType === mode
-                      ? 'bg-[#0F4C5C] text-white'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  {mode}
-                </button>
-              ))}
-            </div>
-
-            <div
-              role="group"
-              aria-label="3D perspective and heading controls"
-              className="inline-flex items-center gap-0.5 bg-[#0B1220]/95 backdrop-blur-sm border border-[#1E293B] rounded-lg p-1 shadow-sm text-slate-200"
-            >
-              <button
-                type="button"
-                onClick={handleToggleTilt}
-                title="Toggle 45° 3D oblique satellite perspective"
-                className={`px-2 py-1 rounded-md text-xs font-medium font-mono transition-colors whitespace-nowrap shrink-0 ${
-                  cameraTilt >= 30
-                    ? 'bg-teal-500/25 text-teal-200'
-                    : 'text-slate-200 hover:bg-white/10'
-                }`}
-              >
-                {cameraTilt >= 30 ? '3D 45°' : '2D'}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleRotateHeading(-45)}
-                aria-label="Rotate camera counter-clockwise 45 degrees"
-                title="Rotate −45°"
-                className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-white/10"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleRotateHeading(45)}
-                aria-label="Rotate camera clockwise 45 degrees"
-                title="Rotate +45°"
-                className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-white/10"
-              >
-                <RotateCw className="h-3.5 w-3.5" />
-              </button>
-              {cameraHeading !== 0 && (
-                <button
-                  type="button"
-                  onClick={() => focusCoords(cameraCenter.lat, cameraCenter.lng, cameraZoom, cameraTilt, 0)}
-                  aria-label="Reset heading to North"
-                  title="Reset North (0°)"
-                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-mono text-teal-300 hover:bg-white/10"
-                >
-                  <Compass className="h-3 w-3" />
-                  N
-                </button>
+              {panelCollapsed ? (
+                <>
+                  <PanelLeftOpen className="h-3.5 w-3.5 text-teal-300" />
+                  <span>Show Panel</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="h-3.5 w-3.5 text-teal-300" />
+                  <span className="hidden sm:inline">Broad View</span>
+                </>
               )}
-              <button
-                type="button"
-                onClick={handleGlobePreset}
-                aria-label="Zoom out to global view"
-                title="Globe Overview"
-                className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-white/10"
-              >
-                <Globe2 className="h-3.5 w-3.5" />
-              </button>
+            </button>
+
+            {/* Quick Map Mode Badge */}
+            <div className="hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0B1220]/80 backdrop-blur-sm border border-[#1E293B] text-slate-300 text-[11px] font-mono">
+              <span className="text-teal-400 capitalize">{mapType}</span>
+              <span className="text-slate-500">·</span>
+              <span>{cameraTilt >= 30 ? '3D 45°' : '2D'}</span>
+              {cameraHeading !== 0 && (
+                <>
+                  <span className="text-slate-500">·</span>
+                  <span>{cameraHeading}°</span>
+                </>
+              )}
             </div>
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-1.5">
-            <a
-              href={liveEarthUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B1220]/95 hover:bg-[#162238] text-white border border-[#1E293B] text-xs font-medium shadow-sm transition-colors whitespace-nowrap shrink-0"
-              title="Open current view or selected pin in Google Earth 3D"
-            >
-              <Globe2 className="h-3.5 w-3.5 text-teal-300" />
-              <span className="hidden sm:inline">Open in Google Earth</span>
-              <span className="sm:hidden">Earth</span>
-              <ExternalLink className="h-3 w-3 text-slate-400" />
-            </a>
+          {/* Right Group: 4 Elegant Dropdowns + HUD quick button */}
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+            {/* 1. Imagery & Feeds Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setActiveDropdown(activeDropdown === 'imagery' ? 'none' : 'imagery')}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                  activeDropdown === 'imagery' || satelliteFeed !== 'none'
+                    ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
+                    : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
+                }`}
+              >
+                <Satellite className="h-3.5 w-3.5 text-teal-400" />
+                <span>Imagery &amp; Feeds</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </button>
 
+              {activeDropdown === 'imagery' && (
+                <div className="absolute right-0 mt-2 w-72 bg-white rounded-xl shadow-2xl border border-[#DFE4EA] p-3 text-xs z-50 space-y-3">
+                  <div>
+                    <p className="font-semibold text-slate-900 text-[11px] uppercase tracking-wider mb-1.5">
+                      Base Map Mode
+                    </p>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(['hybrid', 'satellite', 'terrain', 'roadmap'] as MapTypeId[]).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            setMapType(mode);
+                            setActiveDropdown('none');
+                          }}
+                          className={`py-1 rounded text-center font-medium capitalize text-[11px] transition-colors ${
+                            mapType === mode
+                              ? 'bg-[#0F4C5C] text-white'
+                              : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {mode}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-[#E2E6EA] pt-2">
+                    <p className="font-semibold text-slate-900 text-[11px] uppercase tracking-wider mb-1.5">
+                      Live Satellite Feed Overlay
+                    </p>
+                    <div className="space-y-1">
+                      {[
+                        { id: 'none', label: '🛰️ Standard Google Satellite', desc: 'High-res basemap' },
+                        { id: 'nasa-gibs-truecolor', label: '🌍 NASA GIBS Optical (Live)', desc: 'Daily MODIS TrueColor' },
+                        { id: 'viirs-thermal', label: '🔥 VIIRS Thermal Anomalies', desc: 'Nighttime heat & flares' },
+                        { id: 'global-clouds', label: '☁️ Global Cloud Top Radar', desc: 'Cloud pressure & storm fronts' },
+                      ].map((feed) => (
+                        <button
+                          key={feed.id}
+                          type="button"
+                          onClick={() => {
+                            setSatelliteFeed(feed.id as RealTimeSatelliteFeedId);
+                            setActiveDropdown('none');
+                            onNotify(`${feed.label} selected.`);
+                          }}
+                          className={`w-full text-left p-1.5 rounded transition-colors ${
+                            satelliteFeed === feed.id
+                              ? 'bg-teal-50 border border-teal-200 text-[#0F4C5C] font-semibold'
+                              : 'hover:bg-slate-50 text-slate-700'
+                          }`}
+                        >
+                          <div className="text-[11px] font-medium">{feed.label}</div>
+                          <div className="text-[10px] text-slate-500">{feed.desc}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-[#E2E6EA] pt-2">
+                    <p className="font-semibold text-slate-900 text-[11px] uppercase tracking-wider mb-1.5">
+                      3D Perspective &amp; Heading
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleToggleTilt}
+                        className={`flex-1 py-1 rounded border text-center font-mono font-medium text-[11px] transition-colors ${
+                          cameraTilt >= 30 ? 'bg-teal-600 text-white border-teal-700' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {cameraTilt >= 30 ? '3D 45° Active' : 'Enable 3D (45°)'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRotateHeading(-45)}
+                        title="Rotate -45°"
+                        className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRotateHeading(45)}
+                        title="Rotate +45°"
+                        className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
+                      >
+                        <RotateCw className="h-3.5 w-3.5" />
+                      </button>
+                      {cameraHeading !== 0 && (
+                        <button
+                          type="button"
+                          onClick={() => focusCoords(cameraCenter.lat, cameraCenter.lng, cameraZoom, cameraTilt, 0)}
+                          title="Reset North"
+                          className="px-1.5 py-1 rounded bg-teal-50 text-teal-800 font-mono font-bold text-[11px]"
+                        >
+                          N
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleGlobePreset}
+                        title="Globe view"
+                        className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
+                      >
+                        <Globe2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 2. Real-Time Tracking Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setActiveDropdown(activeDropdown === 'tracking' ? 'none' : 'tracking')}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                  activeDropdown === 'tracking' || isGpsTracking || isAssetStreaming
+                    ? 'bg-[#0B1220]/95 text-emerald-300 border-emerald-500/40'
+                    : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
+                }`}
+              >
+                <Radar className={`h-3.5 w-3.5 ${isAssetStreaming ? 'text-emerald-400 animate-spin' : 'text-slate-400'}`} />
+                <span>Live Tracking</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </button>
+
+              {activeDropdown === 'tracking' && (
+                <div className="absolute right-0 mt-2 w-72 bg-white rounded-xl shadow-2xl border border-[#DFE4EA] p-3 text-xs z-50 space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="font-semibold text-slate-900 text-[11px] uppercase tracking-wider">
+                        Device GPS Tracking
+                      </span>
+                      {isGpsTracking && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 font-bold">
+                          {gpsPosition ? `±${Math.round(gpsPosition.accuracy ?? 0)}m` : 'Acquiring...'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !isGpsTracking;
+                          setIsGpsTracking(next);
+                          if (next) {
+                            setFollowGps(true);
+                            onNotify('Live GPS tracking started. Acquiring high-precision lock...');
+                          } else {
+                            setFollowGps(false);
+                            setGpsPosition(null);
+                            onNotify('Live GPS tracking stopped.');
+                          }
+                          setActiveDropdown('none');
+                        }}
+                        className={`flex-1 py-1.5 rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                          isGpsTracking
+                            ? 'bg-sky-600 hover:bg-sky-700 text-white'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                        }`}
+                      >
+                        {isGpsTracking ? <LocateFixed className="h-3.5 w-3.5" /> : <Locate className="h-3.5 w-3.5" />}
+                        <span>{isGpsTracking ? 'Stop GPS Tracking' : 'Start GPS Tracking'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-[#E2E6EA] pt-2">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="font-semibold text-slate-900 text-[11px] uppercase tracking-wider">
+                        Recon Assets Stream
+                      </span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                        {realtimeAssets.length} active
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAssetStreaming((s) => !s);
+                        onNotify(!isAssetStreaming ? 'Resumed live asset telemetry stream.' : 'Paused live asset stream.');
+                      }}
+                      className={`w-full py-1.5 rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                        isAssetStreaming
+                          ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      }`}
+                    >
+                      {isAssetStreaming ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                      <span>{isAssetStreaming ? 'Pause Recon Stream' : 'Resume Recon Stream'}</span>
+                    </button>
+                  </div>
+
+                  <div className="border-t border-[#E2E6EA] pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowTrackingHud((v) => !v);
+                        setShowLayerMatrix(false);
+                        setShowChangeDrawer(false);
+                        setActiveDropdown('none');
+                      }}
+                      className="w-full py-1.5 rounded bg-[#0B1220] hover:bg-[#162238] text-white text-xs font-medium flex items-center justify-center gap-1.5"
+                    >
+                      <Activity className="h-3.5 w-3.5 text-teal-400" />
+                      <span>{showTrackingHud ? 'Close Telemetry HUD' : 'Open Telemetry HUD Drawer'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 3. GIS Layers & Compare Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setActiveDropdown(activeDropdown === 'layers' ? 'none' : 'layers')}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                  activeDropdown === 'layers' || showLayerMatrix || showChangeDrawer
+                    ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
+                    : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5 text-teal-400" />
+                <span>GIS &amp; Analysis</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </button>
+
+              {activeDropdown === 'layers' && (
+                <div className="absolute right-0 mt-2 w-64 bg-white rounded-xl shadow-2xl border border-[#DFE4EA] p-3 text-xs z-50 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowLayerMatrix(true);
+                      setShowChangeDrawer(false);
+                      setShowTrackingHud(false);
+                      setActiveDropdown('none');
+                    }}
+                    className="w-full text-left p-2 rounded-lg hover:bg-slate-50 border border-slate-100 flex items-center justify-between"
+                  >
+                    <div>
+                      <div className="font-semibold text-slate-900">16-Layer GIS Stack</div>
+                      <div className="text-[10px] text-slate-500">Shipping, chokepoints, radar, pipelines</div>
+                    </div>
+                    <span className="font-mono text-xs font-bold text-[#0F4C5C]">
+                      {activeGisLayers.length}/{GIS_LAYERS.length}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowChangeDrawer(true);
+                      setShowLayerMatrix(false);
+                      setShowTrackingHud(false);
+                      setActiveDropdown('none');
+                    }}
+                    className="w-full text-left p-2 rounded-lg hover:bg-slate-50 border border-slate-100 flex items-center justify-between"
+                  >
+                    <div>
+                      <div className="font-semibold text-slate-900">Temporal Comparison</div>
+                      <div className="text-[10px] text-slate-500">Baseline vs current observation</div>
+                    </div>
+                    <span className="font-mono text-xs font-bold text-amber-700">
+                      {historicalObservations.length}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 4. Tools & Export Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setActiveDropdown(activeDropdown === 'tools' ? 'none' : 'tools')}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                  activeDropdown === 'tools' || dropMode
+                    ? 'bg-amber-600 text-white border-amber-700'
+                    : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
+                }`}
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+                <span>Tools &amp; Export</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </button>
+
+              {activeDropdown === 'tools' && (
+                <div className="absolute right-0 mt-2 w-64 bg-white rounded-xl shadow-2xl border border-[#DFE4EA] p-3 text-xs z-50 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDropMode((d) => !d);
+                      setActiveDropdown('none');
+                      onNotify(!dropMode ? 'Click anywhere on map to drop pin.' : 'Pin drop mode canceled.');
+                    }}
+                    className={`w-full text-left p-2 rounded-lg border flex items-center gap-2 ${
+                      dropMode ? 'bg-amber-50 border-amber-300 text-amber-900 font-semibold' : 'hover:bg-slate-50 border-slate-100 text-slate-800'
+                    }`}
+                  >
+                    <Crosshair className="h-4 w-4 text-amber-600" />
+                    <div>
+                      <div className="font-semibold">{dropMode ? 'Cancel Pin Drop' : 'Drop Collection Pin'}</div>
+                      <div className="text-[10px] text-slate-500">Click anywhere on the satellite view</div>
+                    </div>
+                  </button>
+
+                  <a
+                    href={liveEarthUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setActiveDropdown('none')}
+                    className="w-full text-left p-2 rounded-lg hover:bg-slate-50 border border-slate-100 flex items-center justify-between text-slate-800"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Globe2 className="h-4 w-4 text-teal-600" />
+                      <div>
+                        <div className="font-semibold">Open in Google Earth 3D</div>
+                        <div className="text-[10px] text-slate-500">Photorealistic globe stream</div>
+                      </div>
+                    </div>
+                    <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
+                  </a>
+
+                  <div className="border-t border-[#E2E6EA] pt-2 grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleExportGeoJson();
+                        setActiveDropdown('none');
+                      }}
+                      className="p-1.5 rounded bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-medium flex items-center justify-center gap-1"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>GeoJSON</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleExportKml();
+                        setActiveDropdown('none');
+                      }}
+                      className="p-1.5 rounded bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-medium flex items-center justify-center gap-1"
+                    >
+                      <Globe2 className="h-3 w-3" />
+                      <span>KML Earth</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Quick Telemetry HUD Drawer Toggle */}
             <button
               type="button"
               onClick={() => {
-                setShowLayerMatrix((v) => !v);
+                setShowTrackingHud((v) => !v);
+                setShowLayerMatrix(false);
                 setShowChangeDrawer(false);
               }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap shrink-0 ${
-                showLayerMatrix
-                  ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
-                  : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
+              title="Toggle Live Telemetry HUD Drawer"
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+                showTrackingHud
+                  ? 'bg-teal-700 text-white'
+                  : 'bg-[#0B1220]/95 text-teal-300 border border-[#1E293B] hover:bg-[#162238]'
               }`}
             >
-              <Layers className="h-3.5 w-3.5" />
-              GIS Layers ({activeGisLayers.length}/{GIS_LAYERS.length})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowChangeDrawer((v) => !v);
-                setShowLayerMatrix(false);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap shrink-0 ${
-                showChangeDrawer
-                  ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
-                  : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
-              }`}
-            >
-              <History className="h-3.5 w-3.5" />
-              Compare ({historicalObservations.length})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setDropMode((d) => !d);
-                onNotify(
-                  !dropMode
-                    ? 'Click anywhere on the map to capture coordinates and drop a pin.'
-                    : 'Pin drop mode canceled.'
-                );
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap shrink-0 ${
-                dropMode
-                  ? 'bg-amber-600 text-white border-amber-700'
-                  : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
-              }`}
-            >
-              <Crosshair className="h-3.5 w-3.5" />
-              {dropMode ? 'Click Map to Pin' : 'Drop Pin'}
+              <Activity className="h-3.5 w-3.5" />
+              <span>HUD</span>
             </button>
           </div>
         </div>
@@ -1474,6 +2129,145 @@ export function MapWorkspace({
             >
               <MapCameraSync target={panTarget} />
               <VectorOverlaysLayer overlays={visibleOverlays} />
+              <RealTimeSatelliteTileLayer feed={satelliteFeed} />
+              <RealTimeGpsCircle position={gpsPosition} accuracy={gpsPosition?.accuracy ?? null} />
+              <RealTimeAssetTrailsLayer assets={realtimeAssets} />
+
+              {/* Real-time GPS User Position Marker */}
+              {gpsPosition && (
+                <AdvancedMarker
+                  position={{ lat: gpsPosition.lat, lng: gpsPosition.lng }}
+                  title="My Live GPS Position"
+                  onClick={() => {
+                    onNotify(
+                      `GPS Telemetry: ${formatCoordPair(gpsPosition.lat, gpsPosition.lng)} · Accuracy ±${Math.round(
+                        gpsPosition.accuracy ?? 0
+                      )}m · Speed: ${gpsPosition.speedKnots ?? 0} kt`
+                    );
+                  }}
+                >
+                  <div className="relative flex items-center justify-center">
+                    <span className="animate-ping absolute inline-flex h-8 w-8 rounded-full bg-sky-400 opacity-75" />
+                    <div className="relative h-6 w-6 rounded-full bg-sky-600 border-2 border-white shadow-lg flex items-center justify-center text-white">
+                      <Navigation
+                        className="h-3.5 w-3.5 transition-transform"
+                        style={{ transform: `rotate(${gpsPosition.heading ?? 0}deg)` }}
+                      />
+                    </div>
+                  </div>
+                </AdvancedMarker>
+              )}
+
+              {/* Real-time Tracked Intelligence Assets Markers */}
+              {realtimeAssets.map((asset) => {
+                const isSelected = selectedAssetId === asset.id;
+                return (
+                  <AdvancedMarker
+                    key={asset.id}
+                    position={{ lat: asset.lat, lng: asset.lng }}
+                    title={`${asset.callsign} (${asset.type})`}
+                    onClick={() => {
+                      setSelectedAssetId(asset.id);
+                      setSelectedPinId(null);
+                    }}
+                  >
+                    <div className="relative cursor-pointer group">
+                      <div
+                        className={`px-2 py-1 rounded-md text-[10px] font-mono font-bold text-white shadow-lg flex items-center gap-1 border transition-transform ${
+                          isSelected
+                            ? 'ring-2 ring-white scale-110 border-white'
+                            : 'border-white/50 group-hover:scale-105'
+                        }`}
+                        style={{
+                          backgroundColor:
+                            asset.type === 'Satellite'
+                              ? '#7C3AED'
+                              : asset.type === 'Vessel'
+                              ? '#0284C7'
+                              : asset.type === 'Airborne'
+                              ? '#D97706'
+                              : '#059669',
+                        }}
+                      >
+                        {asset.type === 'Satellite' ? (
+                          <Satellite className="h-3 w-3 animate-pulse" />
+                        ) : asset.type === 'Airborne' ? (
+                          <Navigation
+                            className="h-3 w-3 transition-transform"
+                            style={{ transform: `rotate(${asset.heading}deg)` }}
+                          />
+                        ) : (
+                          <Radio className="h-3 w-3 animate-pulse" />
+                        )}
+                        <span className="truncate max-w-[85px]">{asset.callsign.split(' ')[0]}</span>
+                      </div>
+                    </div>
+                  </AdvancedMarker>
+                );
+              })}
+
+              {/* InfoWindow for Real-Time Tracked Asset */}
+              {selectedAsset && (
+                <InfoWindow
+                  position={{ lat: selectedAsset.lat, lng: selectedAsset.lng }}
+                  pixelOffset={[0, -32]}
+                  onCloseClick={() => setSelectedAssetId(null)}
+                >
+                  <div className="max-w-[260px] p-1 text-slate-900 space-y-2">
+                    <div className="border-b border-slate-200 pb-1.5 flex items-start justify-between gap-1">
+                      <div>
+                        <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
+                          {selectedAsset.type}
+                        </span>
+                        <h4 className="text-xs font-bold text-slate-900 mt-1 leading-tight">
+                          {selectedAsset.callsign}
+                        </h4>
+                      </div>
+                      <span className="h-2 w-2 rounded-full bg-emerald-500 animate-ping mt-1 shrink-0" />
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-snug">{selectedAsset.mission}</p>
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono bg-slate-50 p-1.5 rounded border border-slate-200">
+                      <div>
+                        <span className="text-slate-400 block text-[9px]">SPEED</span>
+                        <span className="font-semibold text-slate-800">{selectedAsset.speedKnots} kt</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block text-[9px]">HEADING</span>
+                        <span className="font-semibold text-slate-800">
+                          {selectedAsset.heading}° ({compassDirection(selectedAsset.heading)})
+                        </span>
+                      </div>
+                      {selectedAsset.altitudeMeters !== undefined && (
+                        <div>
+                          <span className="text-slate-400 block text-[9px]">ALTITUDE</span>
+                          <span className="font-semibold text-slate-800">
+                            {selectedAsset.altitudeMeters > 1000
+                              ? `${(selectedAsset.altitudeMeters / 1000).toFixed(1)} km`
+                              : `${selectedAsset.altitudeMeters} m`}
+                          </span>
+                        </div>
+                      )}
+                      <div>
+                        <span className="text-slate-400 block text-[9px]">STATUS</span>
+                        <span className="font-semibold text-emerald-700">{selectedAsset.status}</span>
+                      </div>
+                    </div>
+                    <p className="text-[10px] font-mono text-slate-500 tabular-nums">
+                      {formatCoordPair(selectedAsset.lat, selectedAsset.lng)} · {toGridLocator(selectedAsset.lat, selectedAsset.lng)}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        focusCoords(selectedAsset.lat, selectedAsset.lng, 13);
+                        onNotify(`Locked camera on ${selectedAsset.callsign}`);
+                      }}
+                      className="w-full py-1 text-center text-[10px] font-semibold bg-[#0F4C5C] hover:bg-[#0A3642] text-white rounded transition-colors"
+                    >
+                      Center Camera on Target
+                    </button>
+                  </div>
+                </InfoWindow>
+              )}
 
               {visiblePins.map((pin) => (
                 <AdvancedMarker
@@ -1530,15 +2324,176 @@ export function MapWorkspace({
           </div>
         )}
 
-        {/* Quiet Bottom Coordinate Readout Bar */}
-        <div className="hidden sm:flex items-center justify-between gap-3 px-3.5 py-2 bg-[#0B1220]/92 backdrop-blur-sm border border-[#1E293B] rounded-lg shadow-sm text-[11px] font-mono text-slate-200 tabular-nums absolute bottom-3 left-3 z-20">
-          <span>{decimalToDMS(cameraCenter.lat, 'lat')}</span>
+        {/* Real-Time Tracking Telemetry HUD */}
+        {showTrackingHud && (
+          <div className="absolute top-14 right-3 z-30 w-[330px] max-w-[92vw] max-h-[80vh] overflow-y-auto desk-scroll bg-[#0B1220]/97 backdrop-blur-md border border-[#1E293B] rounded-xl shadow-2xl p-4 space-y-3 text-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <div className="flex items-center gap-1.5">
+                <Radar className="h-4 w-4 text-emerald-400 animate-spin" />
+                <span className="text-xs font-bold text-white uppercase tracking-wider font-mono">
+                  Live Telemetry HUD
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  LIVE
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowTrackingHud(false)}
+                  className="text-slate-400 hover:text-white p-0.5"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 text-[11px] font-mono">
+              <div className="flex justify-between items-center text-slate-400">
+                <span>Satellite Feed:</span>
+                <span className="text-teal-300 font-medium truncate max-w-[150px]">
+                  {satelliteFeed === 'none'
+                    ? 'Google Satellite'
+                    : satelliteFeed === 'nasa-gibs-truecolor'
+                    ? 'NASA GIBS (Live)'
+                    : satelliteFeed === 'viirs-thermal'
+                    ? 'VIIRS Thermal'
+                    : 'Cloud Radar'}
+                </span>
+              </div>
+              <div className="flex justify-between items-center text-slate-400">
+                <span>GPS Device:</span>
+                <span className={isGpsTracking ? 'text-sky-300 font-bold' : 'text-slate-500'}>
+                  {isGpsTracking
+                    ? gpsPosition
+                      ? `Locked (±${Math.round(gpsPosition.accuracy ?? 0)}m)`
+                      : 'Acquiring...'
+                    : 'Standby'}
+                </span>
+              </div>
+              <div className="flex justify-between items-center text-slate-400">
+                <span>Active Targets:</span>
+                <span className="text-emerald-300 font-bold">{realtimeAssets.length} In-Transit</span>
+              </div>
+            </div>
+
+            {selectedAsset ? (
+              <div className="p-2 rounded bg-slate-900/90 border border-slate-800 space-y-1 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-white truncate max-w-[160px]">
+                    {selectedAsset.callsign}
+                  </span>
+                  <span className="text-[10px] text-teal-300 font-mono">
+                    {selectedAsset.speedKnots} kt
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                  <span>HDG: {selectedAsset.heading}°</span>
+                  <span>{compassDirection(selectedAsset.heading)}</span>
+                  <span>{formatCoordPair(selectedAsset.lat, selectedAsset.lng)}</span>
+                </div>
+              </div>
+            ) : gpsPosition ? (
+              <div className="p-2 rounded bg-slate-900/90 border border-slate-800 space-y-1 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-sky-300">My Coordinates</span>
+                  <span className="text-[10px] text-slate-300 font-mono">
+                    {gpsPosition.speedKnots ?? 0} kt
+                  </span>
+                </div>
+                <p className="text-[10px] font-mono text-slate-400">
+                  {formatCoordPair(gpsPosition.lat, gpsPosition.lng)}
+                </p>
+              </div>
+            ) : (
+              <p className="text-[10px] text-slate-400 italic">
+                Select any live tracked asset or click Track GPS for real-time telemetry lock.
+              </p>
+            )}
+
+            <div className="flex items-center gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedAsset) {
+                    focusCoords(selectedAsset.lat, selectedAsset.lng, 13);
+                  } else if (gpsPosition) {
+                    focusCoords(gpsPosition.lat, gpsPosition.lng, 14);
+                  } else {
+                    onNotify('Select an asset to focus.');
+                  }
+                }}
+                className="flex-1 py-1 text-center text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded transition-colors"
+              >
+                Center Target
+              </button>
+              <button
+                type="button"
+                onClick={() => setFollowGps((f) => !f)}
+                className={`px-2 py-1 text-center text-[10px] font-semibold rounded transition-colors ${
+                  followGps
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                {followGps ? 'Following' : 'Free Cam'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Executive Bottom Coordinate & Telemetry Readout Bar */}
+        <div className="hidden sm:flex items-center gap-2.5 px-3.5 py-2 bg-[#0B1220]/94 backdrop-blur-md border border-[#1E293B] rounded-xl shadow-lg text-[11px] font-mono text-slate-200 tabular-nums absolute bottom-3 left-3 z-20">
+          <button
+            type="button"
+            onClick={() => {
+              const coord = `${cameraCenter.lat.toFixed(5)}, ${cameraCenter.lng.toFixed(5)}`;
+              void navigator.clipboard?.writeText(coord).catch(() => {});
+              onNotify(`Copied coordinates: ${coord}`);
+            }}
+            title="Click to copy decimal coordinates"
+            className="hover:text-teal-300 transition-colors cursor-pointer flex items-center gap-1.5"
+          >
+            <span>{decimalToDMS(cameraCenter.lat, 'lat')}</span>
+            <span className="text-slate-600">|</span>
+            <span>{decimalToDMS(cameraCenter.lng, 'lng')}</span>
+          </button>
           <span className="text-slate-600">|</span>
-          <span>{decimalToDMS(cameraCenter.lng, 'lng')}</span>
+          <button
+            type="button"
+            onClick={() => {
+              const grid = toGridLocator(cameraCenter.lat, cameraCenter.lng);
+              void navigator.clipboard?.writeText(grid).catch(() => {});
+              onNotify(`Copied Maidenhead grid locator: ${grid}`);
+            }}
+            title="Click to copy grid locator"
+            className="text-teal-300 hover:text-teal-200 transition-colors cursor-pointer"
+          >
+            Grid {toGridLocator(cameraCenter.lat, cameraCenter.lng)}
+          </button>
           <span className="text-slate-600">|</span>
-          <span className="text-teal-300">Grid {toGridLocator(cameraCenter.lat, cameraCenter.lng)}</span>
+          <span className="text-slate-300">
+            {pins.length} pins · {realtimeAssets.length} live
+          </span>
           <span className="text-slate-600">|</span>
           <span>Z{cameraZoom} · T{cameraTilt}° · H{cameraHeading}°</span>
+          {(cameraTilt !== 0 || cameraHeading !== 0) && (
+            <>
+              <span className="text-slate-600">|</span>
+              <button
+                type="button"
+                onClick={() => {
+                  focusCoords(cameraCenter.lat, cameraCenter.lng, cameraZoom, 0, 0);
+                  onNotify('Camera reset to flat 2D North-Up.');
+                }}
+                className="text-amber-300 hover:text-amber-200 font-semibold transition-colors"
+                title="Reset tilt and heading to North-Up"
+              >
+                Reset North
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

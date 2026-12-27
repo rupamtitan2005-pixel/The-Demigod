@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai/web';
 
 export const PERMISSIONS_POLICY_HEADER =
-  'camera=(self "https://meet.jit.si"), microphone=(self "https://meet.jit.si"), display-capture=(self "https://meet.jit.si"), autoplay=(self "https://meet.jit.si"), clipboard-write=(self "https://meet.jit.si")';
+  'camera=(self), microphone=(self), display-capture=(self), autoplay=(self), clipboard-write=(self)';
 
 export interface ApiRequestInput {
   method: string;
@@ -631,6 +631,67 @@ export async function handleApiRequest(input: ApiRequestInput): Promise<ApiRespo
           },
         },
         required: ['overview', 'scenarios'],
+      }
+    );
+
+    if (!result.ok) {
+      return { status: result.status, data: { error: result.error } };
+    }
+    return { status: 200, data: { ...result.data, generatedAt: new Date().toISOString() } };
+  }
+
+  // In-Depth AI Strategic Country Briefing Endpoint
+  if (method === 'POST' && pathname === '/api/ai/country-brief') {
+    const countryName = typeof body.countryName === 'string' ? body.countryName.trim().slice(0, 120) : '';
+    const isoCode = typeof body.isoCode === 'string' ? body.isoCode.trim().slice(0, 10) : '';
+    const region = typeof body.region === 'string' ? body.region.trim().slice(0, 100) : '';
+    const capital = typeof body.capital === 'string' ? body.capital.trim().slice(0, 100) : '';
+    const existingOverview = typeof body.existingOverview === 'string' ? body.existingOverview.trim().slice(0, 1000) : '';
+    const parametersSummary = typeof body.parametersSummary === 'string' ? body.parametersSummary.trim().slice(0, 3000) : '';
+
+    if (!countryName) {
+      return {
+        status: 400,
+        data: { error: 'Provide a country name to generate an intelligence briefing.' },
+      };
+    }
+
+    const result = await runStructuredAi(
+      apiKey,
+      'You are a senior geopolitical research director at an international strategic intelligence desk. Synthesize an in-depth, rigorous, objective country intelligence dossier. Clearly distinguish verifiable structural facts from analytical outlooks. Provide rich, professional analytical substance without filler or speculation.',
+      `Country: ${countryName} (${isoCode || 'N/A'})\nRegion: ${region || 'Global'}\nCapital: ${capital || 'N/A'}\n${
+        existingOverview ? `Existing Overview: ${existingOverview}\n` : ''
+      }${parametersSummary ? `Dossier Parameters:\n${parametersSummary}\n` : ''}
+Generate:
+1. An authoritative Executive Summary of the country's national posture.
+2. Strategic Outlook (12-24 month projection across political stability and regional dynamics).
+3. Geopolitical Vulnerabilities (critical choke points, external dependencies, trade leverage).
+4. Critical Infrastructure & Maritime Corridors (key ports, energy nodes, freight routes).
+5. Diplomatic & Security Stance (alliances, multilateral positioning, dispute vectors).
+6. 3-4 Key Early Warning Watchpoints to monitor.
+7. Analytical Confidence level ('High', 'Moderate', or 'Low') with a 1-sentence calibration rationale.`,
+      {
+        type: 'object',
+        properties: {
+          executiveSummary: { type: 'string' },
+          strategicOutlook: { type: 'string' },
+          geopoliticalVulnerabilities: { type: 'array', items: { type: 'string' } },
+          criticalInfrastructure: { type: 'string' },
+          diplomaticSecurityStance: { type: 'string' },
+          keyWatchpoints: { type: 'array', items: { type: 'string' } },
+          analystConfidence: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+          confidenceRationale: { type: 'string' },
+        },
+        required: [
+          'executiveSummary',
+          'strategicOutlook',
+          'geopoliticalVulnerabilities',
+          'criticalInfrastructure',
+          'diplomaticSecurityStance',
+          'keyWatchpoints',
+          'analystConfidence',
+          'confidenceRationale',
+        ],
       }
     );
 
@@ -1987,6 +2048,340 @@ export async function handleApiRequest(input: ApiRequestInput): Promise<ApiRespo
       return { status: result.status, data: { error: result.error } };
     }
     return { status: 200, data: { ...result.data, generatedAt: new Date().toISOString() } };
+  }
+
+  // AI Synthesis for 15 Country Intelligence Parameters
+  if (method === 'POST' && pathname === '/api/ai/parameter-synthesize') {
+    const countryName =
+      typeof body.countryName === 'string' ? body.countryName.trim().slice(0, 120) : '';
+    const isoCode =
+      typeof body.isoCode === 'string' ? body.isoCode.trim().toUpperCase().slice(0, 6) : '';
+    const region = typeof body.region === 'string' ? body.region.trim().slice(0, 120) : '';
+    const capital = typeof body.capital === 'string' ? body.capital.trim().slice(0, 120) : '';
+    const parameterKey =
+      typeof body.parameterKey === 'string' ? body.parameterKey.trim().slice(0, 64) : '';
+    const parameterLabel =
+      typeof body.parameterLabel === 'string' ? body.parameterLabel.trim().slice(0, 160) : '';
+    const existingNotes =
+      typeof body.existingNotes === 'string' ? body.existingNotes.trim().slice(0, 1600) : '';
+    const existingSources =
+      typeof body.existingSources === 'string' ? body.existingSources.trim().slice(0, 400) : '';
+    const overview = typeof body.overview === 'string' ? body.overview.trim().slice(0, 1000) : '';
+
+    if (!countryName || !parameterLabel) {
+      return {
+        status: 400,
+        data: { error: 'countryName and parameterLabel are required.' },
+      };
+    }
+
+    const result = await runStructuredAi(
+      apiKey,
+      'You are a senior country intelligence analyst preparing concise, factual, source-grounded baseline notes for a 15-parameter geopolitical dossier. Never fabricate secret citations. Reference reputable public datasets (World Bank, UN, IEA, IMF, SIPRI, OpenStreetMap, CIA World Factbook, national statistical offices) where appropriate.',
+      `Country: ${countryName} (${isoCode || 'N/A'}) | Region: ${region || 'N/A'} | Capital: ${capital || 'N/A'}\nCountry Overview: ${overview || 'None'}\nParameter [${parameterKey || 'param'}]: ${parameterLabel}\nExisting Analyst Notes: ${existingNotes || 'None'}\nExisting Sources: ${existingSources || 'None'}\n\nSynthesize an authoritative, concise 3-5 sentence baseline note for this parameter, classify its evidence confidence honestly using one of the allowed enum labels, and suggest relevant public authoritative sources.`,
+      {
+        type: 'object',
+        properties: {
+          notes: { type: 'string' },
+          evidenceClass: {
+            type: 'string',
+            enum: [
+              'Verified fact',
+              'Multiple-source corroboration',
+              'Single-source reporting',
+              'Analytical inference',
+              'Unverified claim',
+              'Hypothesis',
+            ],
+          },
+          sources: { type: 'string' },
+        },
+        required: ['notes', 'evidenceClass', 'sources'],
+      }
+    );
+
+    if (!result.ok) {
+      return { status: result.status, data: { error: result.error } };
+    }
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        parameterKey,
+        generatedAt: new Date().toISOString(),
+      },
+    };
+  }
+
+  // Automated Daily Intelligence Fusion Dispatch ("Intels" Hub)
+  if (method === 'POST' && pathname === '/api/ai/daily-intel-dispatch') {
+    const targetDate =
+      typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date.trim())
+        ? body.date.trim()
+        : new Date().toISOString().slice(0, 10);
+    const newsItems = Array.isArray(body.news) ? body.news.slice(0, 20) : [];
+    const alerts = Array.isArray(body.alerts) ? body.alerts.slice(0, 20) : [];
+    const osintLeads = Array.isArray(body.osint) ? body.osint.slice(0, 20) : [];
+    const geointPins = Array.isArray(body.geoint) ? body.geoint.slice(0, 20) : [];
+    const humintNotes = Array.isArray(body.humint) ? body.humint.slice(0, 20) : [];
+    const countries = Array.isArray(body.countries) ? body.countries.slice(0, 12) : [];
+
+    const parseRssTitles = (xml: string, max = 6): string[] =>
+      Array.from(xml.matchAll(/<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g))
+        .map((m) => (m[1] || '').replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"').trim())
+        .filter((t) => t && !t.startsWith('Google News') && !t.includes('when:1d') && !t.includes('when:2d'))
+        .slice(0, max);
+
+    // Pull real public global databases & surface-web advisories in parallel
+    const liveFeedsUsed: string[] = [];
+    let geoNewsLines: string[] = [];
+    let cyberDarkWebLines: string[] = [];
+    let cisaKevLines: string[] = [];
+    let usgsQuakeLines: string[] = [];
+    let econEnergyLines: string[] = [];
+
+    const [geoRss, cyberRss, econRss, cisaResp, usgsResp] = await Promise.allSettled([
+      fetch(
+        'https://news.google.com/rss/search?q=geopolitics+OR+conflict+OR+military+OR+diplomacy+when:1d&hl=en-US&gl=US&ceid=US:en',
+        { signal: AbortSignal.timeout(6500) }
+      ),
+      fetch(
+        'https://news.google.com/rss/search?q=%22data+breach%22+OR+%22ransomware%22+OR+%22dark+web%22+OR+%22cyberattack%22+when:2d&hl=en-US&gl=US&ceid=US:en',
+        { signal: AbortSignal.timeout(6500) }
+      ),
+      fetch(
+        'https://news.google.com/rss/search?q=%22global+trade%22+OR+%22sanctions%22+OR+%22energy+supply%22+OR+maritime+when:1d&hl=en-US&gl=US&ceid=US:en',
+        { signal: AbortSignal.timeout(6500) }
+      ),
+      fetch(
+        'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',
+        { signal: AbortSignal.timeout(6500) }
+      ),
+      fetch(
+        'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson',
+        { signal: AbortSignal.timeout(6500) }
+      ),
+    ]);
+
+    if (geoRss.status === 'fulfilled' && geoRss.value.ok) {
+      try {
+        geoNewsLines = parseRssTitles(await geoRss.value.text(), 6);
+        if (geoNewsLines.length > 0) liveFeedsUsed.push('Google News Geopolitics RSS');
+      } catch {
+        // Ignore parse errors
+      }
+    }
+    if (cyberRss.status === 'fulfilled' && cyberRss.value.ok) {
+      try {
+        cyberDarkWebLines = parseRssTitles(await cyberRss.value.text(), 6);
+        if (cyberDarkWebLines.length > 0) liveFeedsUsed.push('Public Breach & Dark-Web Advisory RSS');
+      } catch {
+        // Ignore parse errors
+      }
+    }
+    if (econRss.status === 'fulfilled' && econRss.value.ok) {
+      try {
+        econEnergyLines = parseRssTitles(await econRss.value.text(), 5);
+        if (econEnergyLines.length > 0) liveFeedsUsed.push('Global Economy & Energy RSS');
+      } catch {
+        // Ignore parse errors
+      }
+    }
+    if (cisaResp.status === 'fulfilled' && cisaResp.value.ok) {
+      try {
+        const cisaJson = (await cisaResp.value.json()) as {
+          vulnerabilities?: Array<{
+            cveID?: string;
+            vendorProject?: string;
+            product?: string;
+            vulnerabilityName?: string;
+            dateAdded?: string;
+          }>;
+        };
+        const vulns = Array.isArray(cisaJson.vulnerabilities) ? cisaJson.vulnerabilities : [];
+        const recent = vulns
+          .slice()
+          .sort((a, b) => String(b.dateAdded || '').localeCompare(String(a.dateAdded || '')))
+          .slice(0, 5);
+        cisaKevLines = recent.map(
+          (v) =>
+            `${v.cveID || 'CVE'} (${v.vendorProject || ''} ${v.product || ''}): ${v.vulnerabilityName || ''} [added ${v.dateAdded || 'recent'}]`
+        );
+        if (cisaKevLines.length > 0) liveFeedsUsed.push('CISA Known Exploited Vulnerabilities (KEV)');
+      } catch {
+        // Ignore parse errors
+      }
+    }
+    if (usgsResp.status === 'fulfilled' && usgsResp.value.ok) {
+      try {
+        const usgsJson = (await usgsResp.value.json()) as {
+          features?: Array<{
+            properties?: { mag?: number; place?: string; time?: number };
+          }>;
+        };
+        const feats = Array.isArray(usgsJson.features) ? usgsJson.features : [];
+        usgsQuakeLines = feats.slice(0, 5).map((f) => {
+          const p = f.properties || {};
+          return `M${typeof p.mag === 'number' ? p.mag.toFixed(1) : '?'} earthquake — ${p.place || 'Unknown region'}`;
+        });
+        if (usgsQuakeLines.length > 0) liveFeedsUsed.push('USGS Global Earthquakes M4.5+ GeoJSON');
+      } catch {
+        // Ignore parse errors
+      }
+    }
+
+    const deskNewsText = newsItems
+      .map((n: unknown, i: number) => {
+        const rec = n as Record<string, unknown>;
+        return `[DESK-NEWS-${i + 1}] ${String(rec.title || '')} (${String(rec.source || 'Open source')})`;
+      })
+      .join('\n');
+
+    const alertsText =
+      alerts
+        .map((a: unknown, i: number) => {
+          const rec = a as Record<string, unknown>;
+          return `[ALERT-${i + 1}] ${String(rec.domain || '')} · ${String(rec.title || '')} (${String(rec.severity || 'Elevated')})`;
+        })
+        .join('\n') || 'No active high-severity alerts logged.';
+
+    const osintText =
+      osintLeads
+        .map((o: unknown, i: number) => {
+          const rec = o as Record<string, unknown>;
+          return `[OSINT-${i + 1}] ${String(rec.title || '')} — ${String(rec.summary || '').slice(0, 180)}`;
+        })
+        .join('\n') || 'Routine open-source monitoring.';
+
+    const geointText =
+      geointPins
+        .map((g: unknown, i: number) => {
+          const rec = g as Record<string, unknown>;
+          return `[GEOINT-${i + 1}] ${String(rec.title || '')} (${String(rec.category || '')}) @ ${String(rec.lat || '')}, ${String(rec.lng || '')}`;
+        })
+        .join('\n') || 'No newly tagged GEOINT anomalies.';
+
+    const humintText =
+      humintNotes
+        .map((h: unknown, i: number) => {
+          const rec = h as Record<string, unknown>;
+          return `[HUMINT-${i + 1}] ${String(rec.alias || 'Field Source')} (${String(rec.reliability || 'C')}${String(rec.credibility || '3')}): ${String(rec.summary || '').slice(0, 180)}`;
+        })
+        .join('\n') || 'No newly filed HUMINT contact reports.';
+
+    const watchText =
+      countries
+        .map((c: unknown) => {
+          const rec = c as Record<string, unknown>;
+          return `${String(rec.name || '')} (${String(rec.isoCode || '')}, ${String(rec.region || '')})`;
+        })
+        .join(', ') || 'Global strategic watchlist';
+
+    const liveDataSection = [
+      geoNewsLines.length ? `LIVE GEOPOLITICS RSS (Verified Live Data):\n${geoNewsLines.map((l) => `- ${l}`).join('\n')}` : '',
+      econEnergyLines.length ? `LIVE ECONOMY / TRADE / ENERGY RSS (Verified Live Data):\n${econEnergyLines.map((l) => `- ${l}`).join('\n')}` : '',
+      cyberDarkWebLines.length ? `LIVE PUBLIC BREACH & DARK-WEB EXPOSURE ADVISORIES (Verified Live Data):\n${cyberDarkWebLines.map((l) => `- ${l}`).join('\n')}` : '',
+      cisaKevLines.length ? `CISA KNOWN EXPLOITED VULNERABILITIES DATABASE (Verified Live Data):\n${cisaKevLines.map((l) => `- ${l}`).join('\n')}` : '',
+      usgsQuakeLines.length ? `USGS GLOBAL SEISMIC HAZARDS M4.5+ (Verified Live Data):\n${usgsQuakeLines.map((l) => `- ${l}`).join('\n')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const result = await runStructuredAi(
+      apiKey,
+      'You are the Senior Duty Officer producing the automated Daily All-Source Intelligence Fusion Dispatch ("INTELS"). You strictly separate REAL verified live database items from analytical assumptions. Never pretend to have accessed private Tor/.onion dark web marketplaces directly — only reference publicly indexed cyber/breach/dark-web exposure advisories and CISA KEV vulnerabilities provided below, and explicitly mark every inferred projection or gap-fill item with basis "Analytical Assumption".',
+      `Report Date: ${targetDate}\nWatchlist Countries: ${watchText}\n\n${liveDataSection || 'No external live feeds reachable; mark projections as Analytical Assumption.'}\n\n${deskNewsText ? `WORKSPACE NEWS:\n${deskNewsText}\n\n` : ''}EARLY WARNING ALERTS:\n${alertsText}\n\nOSINT:\n${osintText}\n\nGEOINT:\n${geointText}\n\nHUMINT:\n${humintText}\n\nGenerate:\n1. headline, threatLevel, executiveSummary, confidenceNote (explicitly state what came from real live databases vs. assumptions and note that only public surface-web/advisory databases are queried, not direct .onion marketplaces).\n2. streamDigests for NEWS, ALERTS, OSINT, GEOINT, and HUMINT.\n3. categorizedItems: 8 to 14 structured entries categorized across "Geopolitics", "Cyber & Dark-Web Exposure", "Military & Security", "Economy & Trade", "Energy & Infrastructure", and "Humanitarian & Hazards". For EVERY item set basis strictly to "Verified Live Data" (if taken directly from the live feeds above), "Desk Record" (if from workspace records), or "Analytical Assumption" (if inferred/projected). Include the real source name.\n4. priorityWatchpoints and recommendedActions.`,
+      {
+        type: 'object',
+        properties: {
+          headline: { type: 'string' },
+          threatLevel: { type: 'string', enum: ['Low', 'Guarded', 'Elevated', 'High', 'Critical'] },
+          executiveSummary: { type: 'string' },
+          streamDigests: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                stream: {
+                  type: 'string',
+                  enum: ['NEWS', 'ALERTS', 'OSINT', 'GEOINT', 'HUMINT'],
+                },
+                status: { type: 'string', enum: ['Normal', 'Elevated', 'Urgent'] },
+                summary: { type: 'string' },
+                keyItems: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['stream', 'status', 'summary', 'keyItems'],
+            },
+          },
+          categorizedItems: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                category: {
+                  type: 'string',
+                  enum: [
+                    'Geopolitics',
+                    'Cyber & Dark-Web Exposure',
+                    'Military & Security',
+                    'Economy & Trade',
+                    'Energy & Infrastructure',
+                    'Humanitarian & Hazards',
+                  ],
+                },
+                title: { type: 'string' },
+                summary: { type: 'string' },
+                basis: {
+                  type: 'string',
+                  enum: ['Verified Live Data', 'Desk Record', 'Analytical Assumption'],
+                },
+                source: { type: 'string' },
+                severity: {
+                  type: 'string',
+                  enum: ['Low', 'Elevated', 'High', 'Critical'],
+                },
+              },
+              required: ['category', 'title', 'summary', 'basis', 'source', 'severity'],
+            },
+          },
+          priorityWatchpoints: { type: 'array', items: { type: 'string' } },
+          recommendedActions: { type: 'array', items: { type: 'string' } },
+          confidenceNote: { type: 'string' },
+        },
+        required: [
+          'headline',
+          'threatLevel',
+          'executiveSummary',
+          'streamDigests',
+          'categorizedItems',
+          'priorityWatchpoints',
+          'recommendedActions',
+          'confidenceNote',
+        ],
+      }
+    );
+
+    if (!result.ok) {
+      return { status: result.status, data: { error: result.error } };
+    }
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        date: targetDate,
+        generatedAt: new Date().toISOString(),
+        automated: Boolean(body.automated),
+        liveFeedsUsed,
+        sourceCounts: {
+          news: geoNewsLines.length + econEnergyLines.length + newsItems.length,
+          cyber: cyberDarkWebLines.length + cisaKevLines.length,
+          alerts: alerts.length + usgsQuakeLines.length,
+          osint: osintLeads.length,
+          geoint: geointPins.length + usgsQuakeLines.length,
+          humint: humintNotes.length,
+        },
+      },
+    };
   }
 
   // Live Public Data Service: World Bank Open Data Indicators

@@ -67,6 +67,7 @@ import { ApprovalCenterView } from './components/ApprovalCenterView';
 import { UsersOwnerClubView } from './components/UsersOwnerClubView';
 import { EarlyWarningView } from './components/EarlyWarningView';
 import { AiDirectorateView } from './components/AiDirectorateView';
+import { IntelsHubView } from './components/IntelsHubView';
 import {
   LiveCommsModal,
   type CommsHubContext,
@@ -82,6 +83,7 @@ import {
   type SliceKey,
 } from './utils/cloudSlices';
 import {
+  cleanupStaleChatsAndCallRecords,
   decideChangeRequest,
   deleteChangeRequest,
   deleteCloudClubMember,
@@ -94,6 +96,7 @@ import {
   pullSlicesFromCloud,
   pushChangedSlicesToCloud,
   signInWithGoogle,
+  signInWithApple,
   signOutAnalyst,
   submitChangeRequest,
   subscribeAuth,
@@ -189,6 +192,21 @@ export default function App() {
     saveWorkspaceState(state);
   }, [state]);
 
+  // Honor shared native WebRTC call room invite links (?callRoom=...&callMode=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const callRoom = params.get('callRoom')?.trim();
+    if (callRoom) {
+      const callMode = params.get('callMode') === 'call' ? 'call' : 'video';
+      setCommsContext({
+        roomLabel: callRoom,
+        initialTab: callMode,
+      });
+      setActiveSection('video');
+    }
+  }, []);
+
   // Listen to Firebase Auth state
   useEffect(() => {
     const unsub = subscribeAuth((nextUser) => {
@@ -215,6 +233,9 @@ export default function App() {
     void (async () => {
       try {
         await ensureUserProfileAndPii(user);
+        void cleanupStaleChatsAndCallRecords(user).catch(() => {
+          // Automatic 5-day retention maintenance
+        });
         if (user.emailVerified) {
           void ensureClubMemberProfile(user).catch(() => {
             // Keep workspace sync running even if optional club profile write fails
@@ -2690,6 +2711,16 @@ export default function App() {
                     }
                   })();
                 }}
+                onAppleSignIn={() => {
+                  void (async () => {
+                    try {
+                      const signedUser = await signInWithApple();
+                      notify(`Signed in with Apple as ${signedUser.displayName || signedUser.email || 'Analyst'}. Cloud sync active.`);
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : 'Apple Sign-In cancelled or blocked.');
+                    }
+                  })();
+                }}
                 onSignOut={() => {
                   void (async () => {
                     await signOutAnalyst();
@@ -2988,6 +3019,14 @@ export default function App() {
               />
             )}
 
+            {activeSection === 'intels' && (
+              <IntelsHubView
+                state={state}
+                onNavigate={(sec) => handleNavigate(sec)}
+                onNotify={notify}
+              />
+            )}
+
             {activeSection === 'news' && (
               <LiveNewsView
                 cases={state.cases}
@@ -3058,6 +3097,7 @@ export default function App() {
               <LiveCommsModal
                 open
                 embedded
+                user={user}
                 fixedMode="video"
                 context={{
                   ...commsContext,
@@ -3073,6 +3113,7 @@ export default function App() {
               <LiveCommsModal
                 open
                 embedded
+                user={user}
                 fixedMode="translate"
                 context={{
                   ...commsContext,
@@ -3118,6 +3159,20 @@ export default function App() {
                     }
                   })();
                 }}
+                onAppleSignIn={() => {
+                  void (async () => {
+                    try {
+                      const signedUser = await signInWithApple();
+                      notify(
+                        isOwnerUser(signedUser)
+                          ? `Welcome back, ${OWNER_DISPLAY_NAME}. Verified owner access active.`
+                          : `Signed in with Apple as ${signedUser.displayName || signedUser.email || 'Analyst'}.`
+                      );
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : 'Apple Sign-In cancelled or blocked.');
+                    }
+                  })();
+                }}
                 onNotify={notify}
               />
             )}
@@ -3137,6 +3192,20 @@ export default function App() {
                       );
                     } catch (err) {
                       notify(err instanceof Error ? err.message : 'Google Sign-In cancelled or blocked.');
+                    }
+                  })();
+                }}
+                onAppleSignIn={() => {
+                  void (async () => {
+                    try {
+                      const signedUser = await signInWithApple();
+                      notify(
+                        isOwnerUser(signedUser)
+                          ? `Welcome back, ${OWNER_DISPLAY_NAME}. Verified owner access active.`
+                          : `Signed in with Apple as ${signedUser.displayName || signedUser.email || 'Analyst'}. Changes require owner approval.`
+                      );
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : 'Apple Sign-In cancelled or blocked.');
                     }
                   })();
                 }}

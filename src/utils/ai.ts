@@ -234,6 +234,29 @@ export async function generateExecutiveBriefAi(
   });
 }
 
+export interface CountryBriefResponse {
+  executiveSummary: string;
+  strategicOutlook: string;
+  geopoliticalVulnerabilities: string[];
+  criticalInfrastructure: string;
+  diplomaticSecurityStance: string;
+  keyWatchpoints: string[];
+  analystConfidence: 'High' | 'Moderate' | 'Low';
+  confidenceRationale: string;
+  generatedAt: string;
+}
+
+export async function generateCountryBriefAi(payload: {
+  countryName: string;
+  isoCode?: string;
+  region?: string;
+  capital?: string;
+  existingOverview?: string;
+  parametersSummary?: string;
+}): Promise<CountryBriefResponse> {
+  return postJson<CountryBriefResponse>('/api/ai/country-brief', payload);
+}
+
 export interface TranslationLanguage {
   code: string;
   label: string;
@@ -289,10 +312,12 @@ export function buildConferenceRoomId(label: string): string {
 
 export function buildConferenceRoomUrl(roomId: string, audioOnly = false): string {
   const safeRoom = encodeURIComponent(roomId.replace(/[^a-zA-Z0-9_-]/g, '-'));
-  const hash = audioOnly
-    ? '#config.startWithVideoMuted=true&config.prejoinPageEnabled=false'
-    : '#config.prejoinPageEnabled=false';
-  return `https://meet.jit.si/${safeRoom}${hash}`;
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://meridian-desk.local';
+  const paramMode = audioOnly ? 'call' : 'video';
+  return `${origin}/?callRoom=${safeRoom}&callMode=${paramMode}`;
 }
 
 export type AutofillKind =
@@ -378,4 +403,96 @@ export async function runRedTeamCritiqueAi(payload: {
   disconfirmingIndicators: string[];
 }): Promise<RedTeamCritiqueResponse> {
   return postJson<RedTeamCritiqueResponse>('/api/ai/redteam-critique', payload);
+}
+
+export interface ParameterSynthesizeResponse {
+  parameterKey: string;
+  notes: string;
+  evidenceClass:
+    | 'Verified fact'
+    | 'Multiple-source corroboration'
+    | 'Single-source reporting'
+    | 'Analytical inference'
+    | 'Unverified claim'
+    | 'Hypothesis';
+  sources: string;
+  generatedAt: string;
+}
+
+export async function synthesizeParameterAi(payload: {
+  countryName: string;
+  isoCode?: string;
+  region?: string;
+  capital?: string;
+  parameterKey: string;
+  parameterLabel: string;
+  existingNotes?: string;
+  existingSources?: string;
+  overview?: string;
+}): Promise<ParameterSynthesizeResponse> {
+  return postJson<ParameterSynthesizeResponse>('/api/ai/parameter-synthesize', payload);
+}
+
+export type IntelStreamType = 'NEWS' | 'ALERTS' | 'OSINT' | 'GEOINT' | 'HUMINT';
+
+export interface DailyIntelStreamDigest {
+  stream: IntelStreamType;
+  status: 'Normal' | 'Elevated' | 'Urgent';
+  summary: string;
+  keyItems: string[];
+}
+
+export type IntelCategoryType =
+  | 'Geopolitics'
+  | 'Cyber & Dark-Web Exposure'
+  | 'Military & Security'
+  | 'Economy & Trade'
+  | 'Energy & Infrastructure'
+  | 'Humanitarian & Hazards';
+
+export type IntelBasisType = 'Verified Live Data' | 'Desk Record' | 'Analytical Assumption';
+
+export interface CategorizedIntelItem {
+  category: IntelCategoryType;
+  title: string;
+  summary: string;
+  basis: IntelBasisType;
+  source: string;
+  severity: 'Low' | 'Elevated' | 'High' | 'Critical';
+}
+
+export interface DailyIntelDispatch {
+  date: string;
+  headline: string;
+  threatLevel: 'Low' | 'Guarded' | 'Elevated' | 'High' | 'Critical';
+  executiveSummary: string;
+  streamDigests: DailyIntelStreamDigest[];
+  categorizedItems?: CategorizedIntelItem[];
+  liveFeedsUsed?: string[];
+  priorityWatchpoints: string[];
+  recommendedActions: string[];
+  confidenceNote: string;
+  generatedAt: string;
+  automated?: boolean;
+  sourceCounts: {
+    news: number;
+    cyber?: number;
+    alerts: number;
+    osint: number;
+    geoint: number;
+    humint: number;
+  };
+}
+
+export async function generateDailyIntelDispatchAi(payload: {
+  date?: string;
+  automated?: boolean;
+  news?: Array<{ title: string; source?: string }>;
+  alerts?: Array<{ domain?: string; title: string; severity?: string }>;
+  osint?: Array<{ title: string; summary?: string }>;
+  geoint?: Array<{ title: string; category?: string; lat?: number; lng?: number }>;
+  humint?: Array<{ alias?: string; reliability?: string; credibility?: string; summary?: string }>;
+  countries?: Array<{ name: string; isoCode?: string; region?: string }>;
+}): Promise<DailyIntelDispatch> {
+  return postJson<DailyIntelDispatch>('/api/ai/daily-intel-dispatch', payload);
 }

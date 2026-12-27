@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Menu, Plus, Search } from 'lucide-react';
+import { Lock, Menu, Plus, Search } from 'lucide-react';
 import type { IntelCase, LabTab, NavSection, OsintTab } from '../types/intel';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -26,6 +26,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   warnings: 'Early Warning',
   directorate: 'AI Directorate',
   news: 'Live News',
+  intels: 'Intels',
   timeline: 'Timeline Engine',
   cases: 'Cases',
   video: 'Video & Voice',
@@ -122,6 +123,21 @@ export function TopBar({
           <Search className="h-3.5 w-3.5 text-slate-500" />
           <span className="hidden sm:inline">Search</span>
           <span className="hidden lg:inline font-mono text-[10px] text-slate-400">Ctrl K</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onGoToSection('chat')}
+          aria-label="Open Encrypted Live Chat"
+          className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F4C5C] ${
+            activeSection === 'chat'
+              ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
+              : 'border-[#0F4C5C]/30 bg-[#0F4C5C]/5 hover:bg-[#0F4C5C]/10 text-[#0F4C5C]'
+          }`}
+          title="Encrypted Live Chat & Custom Rooms"
+        >
+          <Lock className={`h-3.5 w-3.5 ${activeSection === 'chat' ? 'text-teal-300' : 'text-[#0F4C5C]'}`} />
+          <span className="hidden sm:inline">Encrypted Chat</span>
         </button>
 
         <PWAInstallButton />

@@ -1,10 +1,16 @@
 import { useState } from 'react';
 import {
+  Check,
   Compass,
+  Copy,
+  Globe,
+  Loader2,
   PhoneCall,
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
+  Sparkles,
   Star,
   Trash2,
   X,
@@ -25,6 +31,11 @@ import {
 import { countByEvidenceClass } from '../utils/research';
 import { computeCountryRiskProfile } from '../utils/analytics';
 import { computeAdvancedCountryAssessment } from '../utils/intelEngines';
+import {
+  generateCountryBriefAi,
+  synthesizeParameterAi,
+  type CountryBriefResponse,
+} from '../utils/ai';
 import { InlineTranslateButton } from './InlineTranslateButton';
 import { AiAutofillBar } from './AiAutofillBar';
 import type { CommsHubContext } from './LiveCommsModal';
@@ -102,6 +113,15 @@ export function CountryProfilesView({
   const [liveLoading, setLiveLoading] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
 
+  const [briefLoading, setBriefLoading] = useState(false);
+  const [briefError, setBriefError] = useState<string | null>(null);
+  const [briefResult, setBriefResult] = useState<CountryBriefResponse | null>(null);
+  const [copiedBrief, setCopiedBrief] = useState(false);
+  const [synthesizingKey, setSynthesizingKey] = useState<CountryParameterKey | null>(null);
+  const [synthesizingAll, setSynthesizingAll] = useState(false);
+  const [synthProgress, setSynthProgress] = useState<{ done: number; total: number } | null>(null);
+  const [synthError, setSynthError] = useState<string | null>(null);
+
   const [newName, setNewName] = useState('');
   const [newIso, setNewIso] = useState('');
   const [newRegion, setNewRegion] = useState('');
@@ -166,6 +186,120 @@ export function CountryProfilesView({
       }
       return prev.length >= 4 ? [...prev.slice(1), id] : [...prev, id];
     });
+  };
+
+  const handleGenerateCountryBrief = async () => {
+    if (!selected) return;
+    setBriefLoading(true);
+    setBriefError(null);
+    try {
+      const paramSummary = COUNTRY_PARAMETERS.slice(0, 8)
+        .map((p) => {
+          const entry = selected.parameters[p.key];
+          return `${p.label} (${entry.evidenceClass}): ${entry.notes || 'No baseline notes'}`;
+        })
+        .join('\n');
+
+      const res = await generateCountryBriefAi({
+        countryName: selected.name,
+        isoCode: selected.isoCode,
+        region: selected.region,
+        capital: selected.capital,
+        existingOverview: selected.overview,
+        parametersSummary: paramSummary,
+      });
+
+      setBriefResult(res);
+      const combinedAssessment = `${res.strategicOutlook}\n\nKey Geopolitical Vulnerabilities:\n${res.geopoliticalVulnerabilities
+        .map((v) => `• ${v}`)
+        .join('\n')}\n\nCritical Infrastructure & Corridors:\n${res.criticalInfrastructure}\n\nDiplomatic & Security Posture:\n${
+        res.diplomaticSecurityStance
+      }\n\nEarly Warning Watchpoints:\n${res.keyWatchpoints.map((w) => `• ${w}`).join('\n')}\n\nAnalyst Confidence: ${
+        res.analystConfidence
+      } — ${res.confidenceRationale}`;
+
+      onUpdateCountry(selected.id, {
+        overview: selected.overview.trim() ? selected.overview : res.executiveSummary,
+        analystAssessment: combinedAssessment,
+      });
+      onNotify(`In-depth AI country briefing generated and saved for ${selected.name}.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to generate country briefing.';
+      setBriefError(msg);
+      onNotify(`AI Briefing error: ${msg}`);
+    } finally {
+      setBriefLoading(false);
+    }
+  };
+
+  const handleSynthesizeParameter = async (
+    key: CountryParameterKey,
+    label: string,
+    opts?: { silent?: boolean }
+  ): Promise<boolean> => {
+    if (!selected) return false;
+    setSynthesizingKey(key);
+    setSynthError(null);
+    try {
+      const current = selected.parameters[key];
+      const res = await synthesizeParameterAi({
+        countryName: selected.name,
+        isoCode: selected.isoCode,
+        region: selected.region,
+        capital: selected.capital,
+        parameterKey: key,
+        parameterLabel: label,
+        existingNotes: current.notes,
+        existingSources: current.sources,
+        overview: selected.overview,
+      });
+      onUpdateParameter(selected.id, key, {
+        notes: res.notes,
+        evidenceClass: res.evidenceClass,
+        sources: res.sources,
+      });
+      if (!opts?.silent) {
+        onNotify(`AI synthesized "${label}" for ${selected.name}.`);
+      }
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Failed to synthesize ${label}.`;
+      setSynthError(msg);
+      if (!opts?.silent) {
+        onNotify(`Parameter synthesis error: ${msg}`);
+      }
+      return false;
+    } finally {
+      setSynthesizingKey((prev) => (prev === key ? null : prev));
+    }
+  };
+
+  const handleSynthesizeAllParameters = async () => {
+    if (!selected || synthesizingAll) return;
+    setSynthesizingAll(true);
+    setSynthError(null);
+    setExpandedParam('all');
+    const total = COUNTRY_PARAMETERS.length;
+    setSynthProgress({ done: 0, total });
+    let succeeded = 0;
+    try {
+      for (let i = 0; i < total; i++) {
+        const meta = COUNTRY_PARAMETERS[i];
+        const ok = await handleSynthesizeParameter(meta.key, meta.label, { silent: true });
+        if (ok) succeeded++;
+        setSynthProgress({ done: i + 1, total });
+        if (!ok && i === 0) break;
+      }
+      onNotify(
+        succeeded === total
+          ? `Completed AI synthesis for all 15 parameters of ${selected.name}.`
+          : `Synthesized ${succeeded} of ${total} parameters for ${selected.name}.`
+      );
+    } finally {
+      setSynthesizingAll(false);
+      setSynthesizingKey(null);
+      setSynthProgress(null);
+    }
   };
 
   const handleCreateCountry = (e: React.FormEvent) => {
@@ -602,7 +736,22 @@ export function CountryProfilesView({
                       {paramEvidenceCounts?.['Single-source reporting'] ?? 0} single-source
                     </span>
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={synthesizingAll || synthesizingKey !== null}
+                      onClick={() => void handleSynthesizeAllParameters()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#0F4C5C] hover:bg-[#0A3642] disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap"
+                    >
+                      {synthesizingAll ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      {synthesizingAll && synthProgress
+                        ? `Synthesizing ${synthProgress.done}/${synthProgress.total}...`
+                        : 'Synthesize All 15'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => setExpandedParam('all')}
@@ -613,10 +762,28 @@ export function CountryProfilesView({
                   </div>
                 </div>
 
+                {synthError && (
+                  <div
+                    role="alert"
+                    className="mx-5 my-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2 flex items-center justify-between gap-2"
+                  >
+                    <span>{synthError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setSynthError(null)}
+                      aria-label="Dismiss synthesis error"
+                      className="text-red-500 hover:text-red-800"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {COUNTRY_PARAMETERS.filter(
                   (p) => expandedParam === 'all' || expandedParam === p.key
                 ).map((meta) => {
                   const entry = selected.parameters[meta.key];
+                  const isSynth = synthesizingKey === meta.key;
                   return (
                     <div key={meta.key} className="p-5 space-y-2.5">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -626,22 +793,37 @@ export function CountryProfilesView({
                           </span>
                           {meta.label}
                         </h3>
-                        <select
-                          aria-label={`Evidence classification for ${meta.label}`}
-                          value={entry.evidenceClass}
-                          onChange={(e) =>
-                            onUpdateParameter(selected.id, meta.key, {
-                              evidenceClass: e.target.value as EvidenceClass,
-                            })
-                          }
-                          className="text-xs border border-[#E2E6EA] bg-[#F8F9FA] rounded px-2.5 py-1 text-slate-700 self-start sm:self-auto"
-                        >
-                          {EVIDENCE_CLASSES.map((cls) => (
-                            <option key={cls} value={cls}>
-                              {cls}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                          <button
+                            type="button"
+                            disabled={synthesizingKey !== null || synthesizingAll}
+                            onClick={() => void handleSynthesizeParameter(meta.key, meta.label)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#0F4C5C]/30 bg-white hover:bg-[#0F4C5C]/5 disabled:opacity-60 text-[#0F4C5C] text-xs font-medium whitespace-nowrap"
+                          >
+                            {isSynth ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3 w-3" />
+                            )}
+                            {isSynth ? 'Synthesizing...' : 'AI Synthesize'}
+                          </button>
+                          <select
+                            aria-label={`Evidence classification for ${meta.label}`}
+                            value={entry.evidenceClass}
+                            onChange={(e) =>
+                              onUpdateParameter(selected.id, meta.key, {
+                                evidenceClass: e.target.value as EvidenceClass,
+                              })
+                            }
+                            className="text-xs border border-[#E2E6EA] bg-[#F8F9FA] rounded px-2.5 py-1 text-slate-700"
+                          >
+                            {EVIDENCE_CLASSES.map((cls) => (
+                              <option key={cls} value={cls}>
+                                {cls}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
 
                       <textarea
@@ -1205,6 +1387,101 @@ export function CountryProfilesView({
 
             {dossierTab === 'assessment' && (
               <div className="p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2 border-b border-[#E2E6EA]">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                      <Sparkles className="h-4 w-4 text-[#0F4C5C]" />
+                      Strategic Intelligence Briefing &amp; Assessment
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Synthesize comprehensive geopolitical, infrastructure, and forward-looking outlook for {selected.name}.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleGenerateCountryBrief}
+                    disabled={briefLoading}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] disabled:opacity-50 text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap self-start sm:self-auto"
+                  >
+                    {briefLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>{briefLoading ? 'Generating In-Depth Brief...' : 'Generate AI Strategic Briefing'}</span>
+                  </button>
+                </div>
+
+                {briefError && (
+                  <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                    {briefError}
+                  </p>
+                )}
+
+                {briefResult && (
+                  <div className="p-4 rounded-xl border border-teal-200 bg-teal-50/40 space-y-3 text-xs">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-[#0F4C5C] uppercase tracking-wide text-[10px] bg-teal-100 px-2 py-0.5 rounded">
+                          AI Executive Synthesis
+                        </span>
+                        <span className="font-mono text-slate-500 text-[10px]">
+                          Confidence: <strong className="text-slate-900">{briefResult.analystConfidence}</strong>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const text = `${briefResult.executiveSummary}\n\nStrategic Outlook:\n${briefResult.strategicOutlook}\n\nKey Vulnerabilities:\n${briefResult.geopoliticalVulnerabilities.join('\n')}\n\nCritical Infrastructure:\n${briefResult.criticalInfrastructure}\n\nDiplomatic & Security Stance:\n${briefResult.diplomaticSecurityStance}\n\nEarly Warning Watchpoints:\n${briefResult.keyWatchpoints.join('\n')}`;
+                          void navigator.clipboard.writeText(text);
+                          setCopiedBrief(true);
+                          setTimeout(() => setCopiedBrief(false), 2000);
+                          onNotify('Copied full country briefing to clipboard.');
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F4C5C] hover:underline"
+                      >
+                        {copiedBrief ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedBrief ? 'Copied' : 'Copy Brief'}</span>
+                      </button>
+                    </div>
+
+                    <div>
+                      <p className="font-semibold text-slate-900 text-xs mb-1">Executive Summary</p>
+                      <p className="text-slate-700 leading-relaxed text-xs">{briefResult.executiveSummary}</p>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      <div className="bg-white p-3 rounded-lg border border-teal-100 space-y-1">
+                        <p className="font-semibold text-slate-900 text-[11px] flex items-center gap-1">
+                          <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />
+                          Key Geopolitical Vulnerabilities
+                        </p>
+                        <ul className="list-disc list-inside text-[11px] text-slate-700 space-y-0.5">
+                          {briefResult.geopoliticalVulnerabilities.map((v, idx) => (
+                            <li key={idx}>{v}</li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      <div className="bg-white p-3 rounded-lg border border-teal-100 space-y-1">
+                        <p className="font-semibold text-slate-900 text-[11px] flex items-center gap-1">
+                          <Compass className="h-3.5 w-3.5 text-[#0F4C5C]" />
+                          Early Warning Watchpoints
+                        </p>
+                        <ul className="list-disc list-inside text-[11px] text-slate-700 space-y-0.5">
+                          {briefResult.keyWatchpoints.map((w, idx) => (
+                            <li key={idx}>{w}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+
+                    <p className="text-[10px] text-slate-500 italic pt-0.5">
+                      Analytical Rationale: {briefResult.confidenceRationale}
+                    </p>
+                  </div>
+                )}
+
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-slate-900" htmlFor="country-overview-ed">
                     Country Overview

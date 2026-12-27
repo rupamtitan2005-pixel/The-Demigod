@@ -11,10 +11,10 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
-  UserCheck,
   Users,
   X,
 } from 'lucide-react';
+import { AppleBrandIcon, GoogleBrandIcon } from './AuthBrandIcons';
 import type { User } from 'firebase/auth';
 import type {
   ClubMemberRecord,
@@ -56,6 +56,7 @@ interface UsersOwnerClubViewProps {
   onDeleteMember: (memberId: string, displayName: string, isLiveCloud: boolean) => void;
   onNavigateApprovals: () => void;
   onSignIn: () => void;
+  onAppleSignIn?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -86,6 +87,7 @@ export function UsersOwnerClubView({
   onDeleteMember,
   onNavigateApprovals,
   onSignIn,
+  onAppleSignIn,
   onNotify,
 }: UsersOwnerClubViewProps) {
   const isOwner = isOwnerUser(user);
@@ -274,14 +276,26 @@ export function UsersOwnerClubView({
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {!user ? (
-              <button
-                type="button"
-                onClick={onSignIn}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-teal-700 text-white text-xs font-semibold transition-colors"
-              >
-                <UserCheck className="h-3.5 w-3.5" />
-                Sign In to Sync Profile
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onSignIn}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white hover:bg-slate-100 text-slate-900 text-xs font-semibold transition-colors border border-slate-200"
+                >
+                  <GoogleBrandIcon className="h-4 w-4 shrink-0" />
+                  Google Sign In
+                </button>
+                {onAppleSignIn && (
+                  <button
+                    type="button"
+                    onClick={onAppleSignIn}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-black hover:bg-slate-900 text-white text-xs font-semibold transition-colors border border-white/15"
+                  >
+                    <AppleBrandIcon className="h-4 w-4 shrink-0" />
+                    Apple ID Sign In
+                  </button>
+                )}
+              </div>
             ) : (
               <button
                 type="button"
