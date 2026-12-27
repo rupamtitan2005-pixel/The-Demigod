@@ -4,6 +4,10 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { handleApiRequest, PERMISSIONS_POLICY_HEADER } from './server/apiRoutes';
+import {
+  startDailyIntelScheduler,
+  type AlertDispatchPayload,
+} from './server/dailyIntelCron';
 
 dotenv.config();
 
@@ -56,6 +60,7 @@ async function startServer() {
         req.body && typeof req.body === 'object' && !Array.isArray(req.body)
           ? (req.body as Record<string, unknown>)
           : {},
+      headers: req.headers,
       apiKey: process.env.GEMINI_API_KEY,
     });
     res.setHeader('Cache-Control', 'no-store');
@@ -153,6 +158,21 @@ export function injectQuery(url, queryToInject) {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Meridian Desk server running at http://localhost:${PORT}`);
+    startDailyIntelScheduler({
+      runDispatch: async (date) => {
+        const result = await handleApiRequest({
+          method: 'POST',
+          pathname: '/api/ai/daily-intel-dispatch',
+          query: {},
+          body: { date, automated: true },
+          apiKey: process.env.GEMINI_API_KEY,
+        });
+        if (result.status !== 200 || !result.data || typeof result.data !== 'object') {
+          return null;
+        }
+        return result.data as AlertDispatchPayload;
+      },
+    });
   });
 }
 

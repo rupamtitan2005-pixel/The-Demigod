@@ -1153,3 +1153,104 @@ test('telemetry AI and asset-details endpoints enforce validation and privacy no
   assert.equal(vData.route?.destinationLabel, 'FIHEL');
 });
 
+test('daily Intel alert formatter escapes HTML, bounds SMS length, and hides secrets', async () => {
+  const {
+    formatIntelAlertEmail,
+    formatIntelAlertSms,
+    getAlertProviderConfig,
+  } = await import('../../server/dailyIntelCron');
+  const { handleApiRequest } = await import('../../server/apiRoutes');
+
+  const sampleDispatch = {
+    date: '2026-12-27',
+    threatLevel: 'Elevated',
+    headline: 'Red Sea shipping advisory & <script>alert(1)</script> CVE notice',
+    executiveSummary: 'Two public advisories released affecting maritime logistics and border gateways.',
+    categorizedItems: [
+      {
+        category: 'Cyber & Dark-Web Exposure',
+        severity: 'High',
+        basis: 'Verified Live Data',
+        title: 'CISA KEV update <img src=x>',
+        summary: 'Patched edge appliance vulnerability observed in active scanning.',
+        source: 'CISA KEV',
+      },
+    ],
+    priorityWatchpoints: ['Monitor Strait chokepoint transit logs'],
+    confidenceNote: 'Compiled from public verified OSINT feeds.',
+  };
+
+  const sms = formatIntelAlertSms(sampleDispatch);
+  assert.ok(sms.includes('MERIDIAN INTEL (2026-12-27)'));
+  assert.ok(sms.includes('Threat: Elevated'));
+  assert.ok(sms.length <= 440, `Expected bounded SMS length, got ${sms.length}`);
+
+  const email = formatIntelAlertEmail(sampleDispatch);
+  assert.match(email.subject, /Meridian Desk · Elevated/);
+  assert.ok(!email.html.includes('<script>'), 'Expected HTML script tags to be escaped');
+  assert.ok(email.html.includes('&lt;script&gt;'));
+  assert.ok(email.text.includes('EXECUTIVE SUMMARY'));
+
+  const cfg = getAlertProviderConfig({
+    RESEND_API_KEY: 're_super_secret_value',
+    OWNER_ALERT_PHONE: '+15551234567',
+    TWILIO_ACCOUNT_SID: 'AC123',
+    TWILIO_AUTH_TOKEN: 'tok',
+    TWILIO_FROM_NUMBER: '+15550001111',
+    AUTO_INTEL_HOUR_UTC: '6',
+  });
+  assert.equal(cfg.emailProvider, 'resend');
+  assert.equal(cfg.smsProvider, 'twilio');
+  assert.equal(cfg.ownerEmail, 'rupamtitan2005@gmail.com');
+  assert.equal(cfg.scheduleHourUtc, 6);
+  assert.ok(cfg.ownerPhoneMasked && !cfg.ownerPhoneMasked.includes('123'));
+  assert.ok(!JSON.stringify(cfg).includes('re_super_secret_value'));
+
+  const statusRes = await handleApiRequest({
+    method: 'GET',
+    pathname: '/api/alerts/status',
+    query: {},
+    body: {},
+  });
+  assert.equal(statusRes.status, 200);
+  const sData = statusRes.data as { ownerEmail?: string; scheduleLabel?: string };
+  assert.ok(typeof sData.ownerEmail === 'string' && sData.ownerEmail.includes('@'));
+  assert.ok(sData.scheduleLabel?.includes('UTC'));
+});
+
+test('satelliteFeeds resolves Esri, Sentinel-2, and NASA tiles with bounds and wrapping', async () => {
+  const {
+    getSatelliteFeedMeta,
+    getUtcDateDaysAgo,
+    resolveSatelliteTileUrl,
+    SATELLITE_FEED_CATALOG,
+  } = await import('./satelliteFeeds');
+
+  assert.ok(SATELLITE_FEED_CATALOG.length >= 14);
+  assert.equal(getUtcDateDaysAgo(1, new Date('2026-12-27T05:00:00Z')), '2026-12-26');
+  assert.equal(getSatelliteFeedMeta('esri-world-imagery').provider, 'Esri / Maxar');
+
+  const esriUrl = resolveSatelliteTileUrl({ feed: 'esri-world-imagery', zoom: 3, x: 4, y: 3 });
+  assert.equal(
+    esriUrl,
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/3/3/4'
+  );
+
+  // Horizontal antimeridian wrapping
+  const wrapped = resolveSatelliteTileUrl({ feed: 'esri-clarity', zoom: 3, x: 9, y: 2 });
+  assert.equal(
+    wrapped,
+    'https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/3/2/1'
+  );
+
+  // Sentinel-2 Cloudless 2024
+  const s2 = resolveSatelliteTileUrl({ feed: 'eox-sentinel2-2024', zoom: 4, x: 8, y: 5 });
+  assert.ok(s2.includes('s2cloudless-2024_3857') && s2.endsWith('/4/5/8.jpg'));
+
+  // Out-of-range zoom or Y returns empty string
+  assert.equal(resolveSatelliteTileUrl({ feed: 'nasa-black-marble', zoom: 12, x: 0, y: 0 }), '');
+  assert.equal(resolveSatelliteTileUrl({ feed: 'esri-topo', zoom: 2, x: 0, y: 99 }), '');
+  assert.equal(resolveSatelliteTileUrl({ feed: 'none', zoom: 2, x: 0, y: 0 }), '');
+});
+
+

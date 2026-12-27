@@ -1,5 +1,11 @@
 import { GoogleGenAI } from '@google/genai/web';
 import { computeOrbitalTrack, type TleRecord } from '../src/utils/orbital';
+import {
+  getAlertProviderConfig,
+  getAlertStatus,
+  sendDailyIntelAlerts,
+  type AlertDispatchPayload,
+} from './dailyIntelCron';
 
 export const PERMISSIONS_POLICY_HEADER =
   'camera=(self), microphone=(self), geolocation=(self), display-capture=(self), autoplay=(self), clipboard-write=(self)';
@@ -9,6 +15,7 @@ export interface ApiRequestInput {
   pathname: string;
   query: Record<string, string>;
   body: Record<string, unknown>;
+  headers?: Record<string, string | string[] | undefined>;
   apiKey?: string;
 }
 
@@ -3479,6 +3486,107 @@ Return concise, accurate open-source context:
     return {
       status: 200,
       data: { ...result.data, generatedAt: new Date().toISOString() },
+    };
+  }
+
+  // Automated Daily Email & SMS Alert Status (never leaks secret keys)
+  if (method === 'GET' && pathname === '/api/alerts/status') {
+    return {
+      status: 200,
+      data: getAlertStatus(),
+    };
+  }
+
+  // Manual trigger: Send current or freshly fused daily Intel digest via Email/SMS
+  if (method === 'POST' && pathname === '/api/alerts/test') {
+    const targetDate =
+      typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+        ? body.date
+        : new Date().toISOString().slice(0, 10);
+
+    let dispatch =
+      body.dispatch && typeof body.dispatch === 'object' && !Array.isArray(body.dispatch)
+        ? (body.dispatch as AlertDispatchPayload)
+        : null;
+
+    if (!dispatch || !dispatch.headline) {
+      const generated = await handleApiRequest({
+        method: 'POST',
+        pathname: '/api/ai/daily-intel-dispatch',
+        query: {},
+        body: { date: targetDate, automated: false },
+        apiKey,
+      });
+      if (generated.status !== 200 || !generated.data || typeof generated.data !== 'object') {
+        return {
+          status: generated.status >= 400 ? generated.status : 500,
+          data: {
+            error:
+              (generated.data as { error?: string } | null)?.error ||
+              'Failed to generate daily Intel digest before sending alert.',
+            status: getAlertStatus(),
+          },
+        };
+      }
+      dispatch = generated.data as AlertDispatchPayload;
+    }
+
+    const delivery = await sendDailyIntelAlerts({ dispatch, automated: false });
+    return {
+      status: 200,
+      data: {
+        delivery,
+        status: getAlertStatus(),
+      },
+    };
+  }
+
+  // External scheduler webhook (e.g. Cloud Scheduler / cron-job.org) for scale-to-zero hosts
+  if (method === 'POST' && pathname === '/api/alerts/cron') {
+    const cfg = getAlertProviderConfig();
+    const expectedSecret = (process.env.CRON_SECRET || '').trim();
+    if (cfg.cronProtected && expectedSecret) {
+      const rawAuth = input.headers?.authorization ?? input.headers?.Authorization;
+      const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth || '';
+      const rawCustom = input.headers?.['x-cron-secret'];
+      const customHeader = Array.isArray(rawCustom) ? rawCustom[0] : rawCustom || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (bearerToken !== expectedSecret && customHeader.trim() !== expectedSecret) {
+        return { status: 401, data: { error: 'Unauthorized cron trigger.' } };
+      }
+    }
+
+    const targetDate = new Date().toISOString().slice(0, 10);
+    const generated = await handleApiRequest({
+      method: 'POST',
+      pathname: '/api/ai/daily-intel-dispatch',
+      query: {},
+      body: { date: targetDate, automated: true },
+      apiKey,
+    });
+    if (generated.status !== 200 || !generated.data || typeof generated.data !== 'object') {
+      return {
+        status: generated.status >= 400 ? generated.status : 500,
+        data: {
+          error:
+            (generated.data as { error?: string } | null)?.error ||
+            'Automated daily Intel dispatch failed.',
+          status: getAlertStatus(),
+        },
+      };
+    }
+
+    const delivery = await sendDailyIntelAlerts({
+      dispatch: generated.data as AlertDispatchPayload,
+      automated: true,
+    });
+    return {
+      status: 200,
+      data: {
+        date: targetDate,
+        delivery,
+        status: getAlertStatus(),
+      },
     };
   }
 

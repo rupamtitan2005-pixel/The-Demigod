@@ -16,13 +16,13 @@ import {
   Plus,
   Send,
   Shield,
-  ShieldAlert,
   ShieldCheck,
   Square,
   Trash2,
   Unlock,
   Volume2,
   X,
+  Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -497,6 +497,28 @@ export function AgentChatDrawer({
     onNotify(`Created chat room #${label}`);
   };
 
+  const handleQuickCreateRoom = () => {
+    const code = String(Math.floor(1000 + Math.random() * 9000));
+    const slug = sanitizeChatChannel(`quick-${code}`);
+    const roomObj: CustomChatRoom = {
+      id: slug,
+      label: `Quick Ops ${code}`,
+      desc: 'Instant tactical room · Auto-purge: 5 days',
+      isEncrypted: false,
+      createdAt: new Date().toISOString(),
+      creatorName: user?.displayName || 'Analyst',
+    };
+
+    const nextRooms = [...customRooms.filter((r) => r.id !== slug), roomObj];
+    setCustomRooms(nextRooms);
+    saveStoredRooms(nextRooms);
+    setChannel(slug);
+    setEncryptMode(false);
+    setCreateRoomOpen(false);
+    setError(null);
+    onNotify(`Instant room #${roomObj.label} ready`);
+  };
+
   const handleDeleteCustomRoom = (roomId: string, label: string) => {
     if (!window.confirm(`Delete custom room #${label}?`)) return;
     const nextRooms = customRooms.filter((r) => r.id !== roomId);
@@ -585,6 +607,17 @@ export function AgentChatDrawer({
             <span>{currentPassphrase ? 'Key Active' : 'Set E2EE Key'}</span>
           </button>
 
+          {/* 1-click instant quick room */}
+          <button
+            type="button"
+            onClick={handleQuickCreateRoom}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors"
+            title="Start an instant chat room with zero setup"
+          >
+            <Zap className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Quick Room</span>
+          </button>
+
           {/* Create room button */}
           <button
             type="button"
@@ -618,6 +651,15 @@ export function AgentChatDrawer({
       <div className="md:hidden px-3 py-2 bg-slate-100 border-b border-[#E2E6EA] flex items-center gap-1.5 overflow-x-auto desk-scroll shrink-0">
         <button
           type="button"
+          onClick={handleQuickCreateRoom}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-600 text-white shrink-0"
+          title="Instant quick chat room"
+        >
+          <Zap className="h-3 w-3" />
+          <span>Quick</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setCreateRoomOpen(true)}
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#0F4C5C] text-white shrink-0"
         >
@@ -639,57 +681,6 @@ export function AgentChatDrawer({
             <span>#{c.label}</span>
           </button>
         ))}
-      </div>
-
-      {/* Security Status Sub-banner */}
-      <div className="px-4 py-2 bg-[#0F172A] text-slate-200 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-        <div className="flex items-center gap-2">
-          {currentPassphrase ? (
-            <span className="flex items-center gap-1 text-emerald-400 font-medium">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>E2EE Active</span>
-            </span>
-          ) : (
-            <span className="flex items-center gap-1 text-amber-400 font-medium">
-              <ShieldAlert className="h-3.5 w-3.5" />
-              <span>Unencrypted Room</span>
-            </span>
-          )}
-          <span className="text-slate-400 font-mono text-[11px] hidden sm:inline">
-            {currentPassphrase
-              ? 'AES-GCM 256-bit · PBKDF2 key · Auto-purge: 5 days'
-              : 'Add room key for E2EE · Auto-purge: 5 days'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-300">
-            <input
-              type="checkbox"
-              checked={encryptMode}
-              onChange={(e) => {
-                if (e.target.checked && !currentPassphrase) {
-                  setKeyModalOpen(true);
-                } else {
-                  setEncryptMode(e.target.checked);
-                }
-              }}
-              className="rounded border-slate-700 bg-slate-800 text-teal-500 focus:ring-0 h-3.5 w-3.5"
-            />
-            <span>Encrypt Outgoing</span>
-          </label>
-
-          <button
-            type="button"
-            onClick={() => {
-              setKeyModalInput(currentPassphrase);
-              setKeyModalOpen(true);
-            }}
-            className="text-[11px] font-mono text-teal-300 hover:text-teal-200 underline"
-          >
-            {currentPassphrase ? 'Change Passphrase' : 'Set Passphrase'}
-          </button>
-        </div>
       </div>
 
       {/* Sign-in prompt if not authenticated */}
@@ -1007,6 +998,39 @@ export function AgentChatDrawer({
             onError={(msg) => setError(msg)}
           />
 
+          {/* Compact E2EE toggle button */}
+          <button
+            type="button"
+            onClick={() => {
+              if (!encryptMode && !currentPassphrase) {
+                setKeyModalInput('');
+                setKeyModalOpen(true);
+              } else {
+                setEncryptMode((prev) => !prev);
+              }
+            }}
+            aria-label={encryptMode ? 'Disable message encryption' : 'Encrypt outgoing message'}
+            aria-pressed={encryptMode}
+            title={
+              encryptMode && currentPassphrase
+                ? 'E2EE ON (AES-256-GCM · Auto-purge: 5d) — click to disable'
+                : currentPassphrase
+                  ? 'E2EE OFF — click to encrypt outgoing message'
+                  : 'Set E2EE key & encrypt outgoing message (Auto-purge: 5d)'
+            }
+            className={`p-2 rounded-xl border shrink-0 transition-colors ${
+              encryptMode && currentPassphrase
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100'
+                : 'border-transparent text-slate-500 hover:bg-slate-200/70 hover:text-slate-900'
+            }`}
+          >
+            {encryptMode && currentPassphrase ? (
+              <Lock className="h-4 w-4" />
+            ) : (
+              <Unlock className="h-4 w-4" />
+            )}
+          </button>
+
           {/* Textarea */}
           <div className="flex-1 min-w-0 relative">
             <textarea
@@ -1064,6 +1088,19 @@ export function AgentChatDrawer({
             </div>
 
             <form onSubmit={handleCreateRoomSubmit} className="p-5 space-y-4 text-xs">
+              <button
+                type="button"
+                onClick={handleQuickCreateRoom}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition-colors"
+              >
+                <Zap className="h-4 w-4" />
+                <span>Start Instant Quick Room (No Info)</span>
+              </button>
+              <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-slate-400">
+                <span className="flex-1 border-t border-slate-200" />
+                <span>or customize</span>
+                <span className="flex-1 border-t border-slate-200" />
+              </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Room Name *</label>
                 <input
@@ -1268,14 +1305,25 @@ export function AgentChatDrawer({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setCreateRoomOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-xs transition-colors shrink-0"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Create Chat Room</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleQuickCreateRoom}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-xs transition-colors"
+                title="Start an instant room with no form"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Quick Room</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreateRoomOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-xs transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Create Chat Room</span>
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 flex min-h-0">
@@ -1285,14 +1333,24 @@ export function AgentChatDrawer({
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                   Mission Channels
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setCreateRoomOpen(true)}
-                  className="p-1 rounded text-[#0F4C5C] hover:bg-slate-200"
-                  title="Create new chatroom"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={handleQuickCreateRoom}
+                    className="p-1 rounded text-emerald-700 hover:bg-emerald-100"
+                    title="Instant quick room (no setup)"
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreateRoomOpen(true)}
+                    className="p-1 rounded text-[#0F4C5C] hover:bg-slate-200"
+                    title="Create new chatroom"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
 
               {/* Standard Base Channels */}

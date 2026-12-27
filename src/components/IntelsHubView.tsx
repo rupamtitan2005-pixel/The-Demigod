@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   Calendar,
   Compass,
   Download,
   FileDown,
   Loader2,
+  Mail,
+  MessageSquare,
   Newspaper,
   Printer,
   Radar,
   RefreshCw,
+  Send,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -32,6 +36,29 @@ interface IntelsHubViewProps {
   state: WorkspaceState;
   onNavigate?: (section: NavSection) => void;
   onNotify: (msg: string) => void;
+}
+
+interface AlertStatusData {
+  ownerEmail: string;
+  ownerPhoneMasked: string | null;
+  emailConfigured: boolean;
+  emailProvider: 'resend' | 'sendgrid' | null;
+  smsConfigured: boolean;
+  smsProvider: 'twilio' | null;
+  scheduleLabel: string;
+  schedulerActive: boolean;
+  lastSentDate: string | null;
+  lastDelivery: {
+    date: string;
+    sentAt: string;
+    emailStatus: 'sent' | 'skipped' | 'failed';
+    emailDetail: string;
+    smsStatus: 'sent' | 'skipped' | 'failed';
+    smsDetail: string;
+    automated: boolean;
+  } | null;
+  missingSecrets: string[];
+  hostingNote: string;
 }
 
 function getTodayIsoDate(): string {
@@ -118,6 +145,27 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
     if (typeof window === 'undefined') return true;
     return window.localStorage.getItem('meridian_intels_autofusion') !== 'false';
   });
+  const [alertStatus, setAlertStatus] = useState<AlertStatusData | null>(null);
+  const [sendingAlert, setSendingAlert] = useState(false);
+  const [alertFeedback, setAlertFeedback] = useState<{
+    tone: 'ok' | 'warn';
+    text: string;
+  } | null>(null);
+
+  const loadAlertStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/alerts/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as AlertStatusData;
+      setAlertStatus(data);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAlertStatus();
+  }, [loadAlertStatus]);
 
   const today = getTodayIsoDate();
 
@@ -227,6 +275,54 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
       window.localStorage.setItem('meridian_intels_autofusion', checked ? 'true' : 'false');
     } catch {
       // Ignore
+    }
+  };
+
+  const handleSendAlertNow = async () => {
+    if (sendingAlert) return;
+    setSendingAlert(true);
+    setAlertFeedback(null);
+    try {
+      const res = await fetch('/api/alerts/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          date: activeDispatch?.date || today,
+          dispatch: activeDispatch || undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        status?: AlertStatusData;
+        delivery?: {
+          emailStatus: string;
+          emailDetail: string;
+          smsStatus: string;
+          smsDetail: string;
+        };
+      };
+      if (data.status) setAlertStatus(data.status);
+      if (!res.ok) {
+        setAlertFeedback({
+          tone: 'warn',
+          text: data.error || 'Could not dispatch alert right now.',
+        });
+        return;
+      }
+      const d = data.delivery;
+      const sentAny = d?.emailStatus === 'sent' || d?.smsStatus === 'sent';
+      const summary = d
+        ? `Email: ${d.emailStatus} (${d.emailDetail}) · SMS: ${d.smsStatus} (${d.smsDetail})`
+        : 'Alert check finished.';
+      setAlertFeedback({ tone: sentAny ? 'ok' : 'warn', text: summary });
+      onNotify(sentAny ? 'Daily Intel alert delivered.' : 'Alert ready — add provider secret to deliver.');
+    } catch (err) {
+      setAlertFeedback({
+        tone: 'warn',
+        text: err instanceof Error ? err.message : 'Alert request failed.',
+      });
+    } finally {
+      setSendingAlert(false);
     }
   };
 
@@ -402,6 +498,98 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
             {running ? 'Fusing All Sources...' : 'Run Daily Intel Auto-Fusion'}
           </button>
         </div>
+      </div>
+
+      {/* Automated Daily Email & SMS Alerts */}
+      <div className="bg-white border border-[#E2E6EA] rounded-xl p-4 space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Bell className="h-4 w-4 text-[#0F4C5C]" />
+              <h2 className="text-sm font-semibold text-slate-900">
+                Automated Daily Email &amp; SMS Alerts
+              </h2>
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                {alertStatus?.scheduleLabel || 'Daily at 07:00 UTC'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-600">
+              Recipient:{' '}
+              <span className="font-mono text-slate-800">
+                {alertStatus?.ownerEmail || 'rupamtitan2005@gmail.com'}
+              </span>
+              {alertStatus?.ownerPhoneMasked ? (
+                <>
+                  {' '}
+                  · SMS:{' '}
+                  <span className="font-mono text-slate-800">{alertStatus.ownerPhoneMasked}</span>
+                </>
+              ) : null}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border ${
+                alertStatus?.emailConfigured
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              <Mail className="h-3 w-3" />
+              Email:{' '}
+              {alertStatus?.emailConfigured
+                ? `Ready (${alertStatus.emailProvider})`
+                : 'Needs secret'}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border ${
+                alertStatus?.smsConfigured
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              <MessageSquare className="h-3 w-3" />
+              SMS: {alertStatus?.smsConfigured ? 'Ready (Twilio)' : 'Needs secret'}
+            </span>
+            <button
+              type="button"
+              disabled={sendingAlert}
+              onClick={() => void handleSendAlertNow()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium whitespace-nowrap"
+            >
+              {sendingAlert ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              {sendingAlert ? 'Sending...' : 'Send Alert Now'}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 border-t border-slate-100 pt-2.5">
+          <span>
+            {alertStatus?.lastDelivery
+              ? `Last run ${new Date(alertStatus.lastDelivery.sentAt).toLocaleString()} · Email: ${alertStatus.lastDelivery.emailStatus} · SMS: ${alertStatus.lastDelivery.smsStatus}`
+              : 'Configure RESEND_API_KEY (or SENDGRID_API_KEY) and/or Twilio keys in Settings > Secrets to activate live delivery.'}
+          </span>
+          <span className="font-mono text-[10px] text-slate-400">
+            Cron webhook: POST /api/alerts/cron
+          </span>
+        </div>
+
+        {alertFeedback && (
+          <div
+            className={`text-xs rounded-md px-3 py-2 border ${
+              alertFeedback.tone === 'ok'
+                ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                : 'bg-amber-50 text-amber-900 border-amber-200'
+            }`}
+          >
+            {alertFeedback.text}
+          </div>
+        )}
       </div>
 
       {/* Live Source Counts Bar */}

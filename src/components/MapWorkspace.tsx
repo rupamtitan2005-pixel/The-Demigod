@@ -5,6 +5,7 @@ import {
   InfoWindow,
   Map as GoogleMap,
   Pin,
+  RenderingType,
   useApiLoadingStatus,
   useMap,
   useMapsLibrary,
@@ -64,6 +65,13 @@ import {
   projectPosition,
   toGridLocator,
 } from '../utils/geo';
+import {
+  getSatelliteFeedMeta,
+  resolveSatelliteTileUrl,
+  SATELLITE_FEED_CATALOG,
+  type RealTimeSatelliteFeedId,
+} from '../utils/satelliteFeeds';
+export type { RealTimeSatelliteFeedId };
 import {
   buildGoogleEarthUrl,
   parseGeoJsonToPins,
@@ -210,12 +218,7 @@ function VectorOverlaysLayer({ overlays }: { overlays: MapOverlay[] }) {
   return null;
 }
 
-export type RealTimeSatelliteFeedId =
-  | 'none'
-  | 'nasa-gibs-truecolor'
-  | 'viirs-thermal'
-  | 'global-clouds'
-  | 'rainviewer-radar';
+// RealTimeSatelliteFeedId is re-exported from ../utils/satelliteFeeds
 
 export interface LiveEarthquakeItem {
   id: string;
@@ -261,9 +264,11 @@ const INITIAL_REALTIME_ASSETS: RealTimeAsset[] = [];
 function RealTimeSatelliteTileLayer({
   feed,
   radarTileTemplate,
+  opacity,
 }: {
   feed: RealTimeSatelliteFeedId;
   radarTileTemplate?: string | null;
+  opacity?: number;
 }) {
   const map = useMap();
   const layerRef = useRef<google.maps.ImageMapType | null>(null);
@@ -277,32 +282,25 @@ function RealTimeSatelliteTileLayer({
     }
     if (feed === 'none') return;
 
-    const today = new Date().toISOString().slice(0, 10);
+    const meta = getSatelliteFeedMeta(feed);
+    const effectiveOpacity =
+      typeof opacity === 'number' && Number.isFinite(opacity)
+        ? Math.min(1, Math.max(0.15, opacity))
+        : meta.defaultOpacity;
+
     const layer = new google.maps.ImageMapType({
-      getTileUrl: (coord, zoom) => {
-        if (feed === 'rainviewer-radar') {
-          if (!radarTileTemplate || zoom > 10) return '';
-          return radarTileTemplate
-            .replace('{z}', String(zoom))
-            .replace('{x}', String(coord.x))
-            .replace('{y}', String(coord.y));
-        }
-        if (zoom > 9) return '';
-        if (feed === 'nasa-gibs-truecolor') {
-          return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/${today}/GoogleMapsCompatible_Level9/${zoom}/${coord.y}/${coord.x}.jpg`;
-        }
-        if (feed === 'viirs-thermal') {
-          return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_Thermal_Anomalies_375m_All/default/${today}/GoogleMapsCompatible_Level9/${zoom}/${coord.y}/${coord.x}.png`;
-        }
-        if (feed === 'global-clouds') {
-          return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_Cloud_Top_Pressure_Day/default/${today}/GoogleMapsCompatible_Level9/${zoom}/${coord.y}/${coord.x}.png`;
-        }
-        return '';
-      },
+      getTileUrl: (coord, zoom) =>
+        resolveSatelliteTileUrl({
+          feed,
+          zoom,
+          x: coord.x,
+          y: coord.y,
+          radarTileTemplate,
+        }),
       tileSize: new google.maps.Size(256, 256),
-      opacity: feed === 'rainviewer-radar' ? 0.65 : 0.72,
+      opacity: effectiveOpacity,
       name: feed,
-      maxZoom: feed === 'rainviewer-radar' ? 10 : 9,
+      maxZoom: meta.maxZoom,
     });
 
     map.overlayMapTypes.insertAt(0, layer);
@@ -315,7 +313,7 @@ function RealTimeSatelliteTileLayer({
         layerRef.current = null;
       }
     };
-  }, [map, feed, radarTileTemplate]);
+  }, [map, feed, radarTileTemplate, opacity]);
 
   return null;
 }
@@ -795,6 +793,7 @@ function PlacesSearchBar({
 
 function MapCameraSync({
   target,
+  onTiltApplied,
 }: {
   target: {
     lat: number;
@@ -802,23 +801,46 @@ function MapCameraSync({
     zoom?: number;
     tilt?: number;
     heading?: number;
+    expect3d?: boolean;
     nonce: number;
   } | null;
+  onTiltApplied?: (info: { actualTilt: number; requestedTilt: number; renderingType: string }) => void;
 }) {
   const map = useMap();
   useEffect(() => {
     if (!map || !target) return;
-    map.panTo({ lat: target.lat, lng: target.lng });
-    if (typeof target.zoom === 'number') {
-      map.setZoom(target.zoom);
+
+    const cameraOptions: google.maps.CameraOptions = {
+      center: { lat: target.lat, lng: target.lng },
+    };
+    if (typeof target.zoom === 'number') cameraOptions.zoom = target.zoom;
+    if (typeof target.tilt === 'number') cameraOptions.tilt = target.tilt;
+    if (typeof target.heading === 'number') cameraOptions.heading = target.heading;
+
+    if (typeof map.moveCamera === 'function') {
+      map.moveCamera(cameraOptions);
+    } else {
+      map.panTo({ lat: target.lat, lng: target.lng });
+      if (typeof target.zoom === 'number') map.setZoom(target.zoom);
+      if (typeof target.tilt === 'number' && typeof map.setTilt === 'function') {
+        map.setTilt(target.tilt);
+      }
+      if (typeof target.heading === 'number' && typeof map.setHeading === 'function') {
+        map.setHeading(target.heading);
+      }
     }
-    if (typeof target.tilt === 'number' && typeof map.setTilt === 'function') {
-      map.setTilt(target.tilt);
+
+    if (target.expect3d && typeof target.tilt === 'number' && onTiltApplied) {
+      const requestedTilt = target.tilt;
+      const timer = window.setTimeout(() => {
+        const actualTilt = typeof map.getTilt === 'function' ? Math.round(map.getTilt() || 0) : 0;
+        const rType =
+          typeof map.getRenderingType === 'function' ? String(map.getRenderingType() || 'UNKNOWN') : 'UNKNOWN';
+        onTiltApplied({ actualTilt, requestedTilt, renderingType: rType });
+      }, 350);
+      return () => window.clearTimeout(timer);
     }
-    if (typeof target.heading === 'number' && typeof map.setHeading === 'function') {
-      map.setHeading(target.heading);
-    }
-  }, [map, target?.lat, target?.lng, target?.zoom, target?.tilt, target?.heading, target?.nonce]);
+  }, [map, target?.lat, target?.lng, target?.zoom, target?.tilt, target?.heading, target?.nonce, target?.expect3d, onTiltApplied]);
   return null;
 }
 
@@ -871,12 +893,14 @@ export function MapWorkspace({
   const [cameraZoom, setCameraZoom] = useState(3);
   const [cameraTilt, setCameraTilt] = useState(0);
   const [cameraHeading, setCameraHeading] = useState(0);
+  const [mapRenderingType, setMapRenderingType] = useState<string>('UNKNOWN');
   const [panTarget, setPanTarget] = useState<{
     lat: number;
     lng: number;
     zoom?: number;
     tilt?: number;
     heading?: number;
+    expect3d?: boolean;
     nonce: number;
   } | null>(null);
 
@@ -898,6 +922,7 @@ export function MapWorkspace({
 
   // Live Satellite Imagery & Weather Radar Feed State
   const [satelliteFeed, setSatelliteFeed] = useState<RealTimeSatelliteFeedId>('none');
+  const [satelliteOpacity, setSatelliteOpacity] = useState<number>(1);
   const [showEarthquakesLayer, setShowEarthquakesLayer] = useState(true);
   const [liveEarthquakes, setLiveEarthquakes] = useState<LiveEarthquakeItem[]>([]);
   const [radarTileTemplate, setRadarTileTemplate] = useState<string | null>(null);
@@ -1377,29 +1402,70 @@ export function MapWorkspace({
     lng: number,
     zoom = 13,
     tilt?: number,
-    heading?: number
+    heading?: number,
+    expect3d = false
   ) => {
-    setPanTarget({ lat, lng, zoom, tilt, heading, nonce: Date.now() });
+    setPanTarget({ lat, lng, zoom, tilt, heading, expect3d, nonce: Date.now() });
     setCameraCenter({ lat, lng });
     setCameraZoom(zoom);
     if (typeof tilt === 'number') setCameraTilt(tilt);
     if (typeof heading === 'number') setCameraHeading(((heading % 360) + 360) % 360);
   };
 
+  const handleTiltApplied = useCallback(
+    ({ actualTilt, requestedTilt, renderingType }: { actualTilt: number; requestedTilt: number; renderingType: string }) => {
+      setCameraTilt(actualTilt);
+      if (renderingType && renderingType !== 'UNKNOWN') {
+        setMapRenderingType(renderingType);
+      }
+      if (requestedTilt >= 20 && actualTilt < 10) {
+        onNotify(
+          '3D tilt is unavailable for this area or renderer. Zoom into a major city (or use Roadmap/Hybrid) or click "Open in Google Earth 3D" for full 3D globe terrain.'
+        );
+      } else if (requestedTilt >= 20 && actualTilt >= 10) {
+        onNotify(`3D view active (${actualTilt}° tilt · ${renderingType === 'VECTOR' ? 'Vector 3D' : 'Oblique 45°'}).`);
+      }
+    },
+    [onNotify]
+  );
+
+  const applyTiltPreset = (targetTilt: number) => {
+    if (targetTilt <= 0) {
+      focusCoords(cameraCenter.lat, cameraCenter.lng, cameraZoom, 0, 0, false);
+      onNotify('Returned to flat 2D North-Up view.');
+      return;
+    }
+
+    // Flat 2D tile overlays (Esri/Sentinel-2/NASA) visually hide Google's 3D buildings & tilt imagery.
+    if (satelliteFeed !== 'none') {
+      setSatelliteFeed('none');
+      onNotify('Cleared flat 2D satellite overlay so native 3D view is visible.');
+    }
+
+    const isVector = mapRenderingType === 'VECTOR';
+    // Raster 45° oblique only exists on satellite/hybrid at zoom >= 18; vector 3D works on roadmap/hybrid at zoom >= 16.
+    if (!isVector && mapType !== 'hybrid' && mapType !== 'satellite') {
+      setMapType('hybrid');
+    }
+    const nextZoom = isVector ? Math.max(cameraZoom, 16) : Math.max(cameraZoom, 18);
+    const nextHeading = cameraHeading === 0 && isVector ? 25 : cameraHeading;
+    const effectiveTilt = isVector ? targetTilt : Math.min(targetTilt, 45);
+    focusCoords(cameraCenter.lat, cameraCenter.lng, nextZoom, effectiveTilt, nextHeading, true);
+  };
+
   const handleToggleTilt = () => {
-    const nextTilt = cameraTilt >= 30 ? 0 : 45;
-    const nextZoom = nextTilt === 45 && cameraZoom < 15 ? 15 : cameraZoom;
-    focusCoords(cameraCenter.lat, cameraCenter.lng, nextZoom, nextTilt, cameraHeading);
-    onNotify(
-      nextTilt === 45
-        ? 'Switched to 45° oblique 3D perspective (available where 3D satellite imagery exists).'
-        : 'Returned to flat 2D nadir view.'
-    );
+    if (cameraTilt >= 20) {
+      applyTiltPreset(0);
+    } else {
+      applyTiltPreset(mapRenderingType === 'VECTOR' ? 60 : 45);
+    }
   };
 
   const handleRotateHeading = (delta: number) => {
     const nextHeading = ((cameraHeading + delta) % 360 + 360) % 360;
-    focusCoords(cameraCenter.lat, cameraCenter.lng, cameraZoom, cameraTilt, nextHeading);
+    const nextTilt = cameraTilt < 20 ? 45 : cameraTilt;
+    const nextZoom = cameraTilt < 20 ? Math.max(cameraZoom, 16) : cameraZoom;
+    focusCoords(cameraCenter.lat, cameraCenter.lng, nextZoom, nextTilt, nextHeading, cameraTilt < 20);
   };
 
   const handleGlobePreset = () => {
@@ -2013,7 +2079,7 @@ export function MapWorkspace({
             <div className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0B1220]/80 backdrop-blur-sm border border-[#1E293B] text-slate-300 text-[11px] font-mono">
               <span className="text-teal-400 capitalize">{mapType}</span>
               <span className="text-slate-500">·</span>
-              <span>{cameraTilt >= 30 ? '3D 45°' : '2D'}</span>
+              <span>{cameraTilt >= 15 ? `3D ${cameraTilt}°` : '2D'}</span>
               {cameraHeading !== 0 && (
                 <>
                   <span className="text-slate-500">·</span>
@@ -2021,6 +2087,21 @@ export function MapWorkspace({
                 </>
               )}
             </div>
+
+            {/* Direct One-Click 3D / 2D Toggle */}
+            <button
+              type="button"
+              onClick={handleToggleTilt}
+              title="Toggle tilted 3D perspective (automatically clears flat 2D overlays)"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border shadow-sm transition-colors whitespace-nowrap ${
+                cameraTilt >= 15
+                  ? 'bg-teal-600 text-white border-teal-500 hover:bg-teal-500'
+                  : 'bg-[#0B1220]/90 text-slate-200 border-slate-700 hover:bg-[#162238]'
+              }`}
+            >
+              <Globe2 className="h-3.5 w-3.5 text-teal-300" />
+              <span>{cameraTilt >= 15 ? `3D ${cameraTilt}°` : '3D'}</span>
+            </button>
 
             {/* One-Click Decongestion Controls: Show/Hide Live Targets & Routes */}
             <button
@@ -2096,63 +2177,140 @@ export function MapWorkspace({
               </button>
 
               {activeDropdown === 'imagery' && (
-                <div className="absolute right-0 mt-2 w-72 bg-white rounded-xl shadow-2xl border border-[#DFE4EA] p-3 text-xs z-50 space-y-3">
-                  <div>
-                    <p className="font-semibold text-slate-900 text-[11px] uppercase tracking-wider mb-1.5">
-                      Base Map Mode
-                    </p>
-                    <div className="grid grid-cols-4 gap-1">
-                      {(['hybrid', 'satellite', 'terrain', 'roadmap'] as MapTypeId[]).map((mode) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => {
-                            setMapType(mode);
-                            setActiveDropdown('none');
-                          }}
-                          className={`py-1 rounded text-center font-medium capitalize text-[11px] transition-colors ${
-                            mapType === mode
-                              ? 'bg-[#0F4C5C] text-white'
-                              : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                          }`}
-                        >
-                          {mode}
-                        </button>
-                      ))}
+                <>
+                  <div
+                    className="fixed inset-0 z-40 bg-slate-950/30 backdrop-blur-[1px]"
+                    onClick={() => setActiveDropdown('none')}
+                  />
+                  <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(420px,94vw)] max-h-[84dvh] overflow-y-auto desk-scroll bg-white rounded-2xl shadow-2xl border border-[#DFE4EA] p-4 text-xs z-50 space-y-3">
+                    <div className="flex items-center justify-between border-b border-[#E2E6EA] pb-2">
+                      <div className="flex items-center gap-1.5">
+                        <Satellite className="h-4 w-4 text-[#0F4C5C]" />
+                        <span className="font-semibold text-slate-900 text-xs">
+                          Imagery &amp; Live Feeds ({SATELLITE_FEED_CATALOG.length})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveDropdown('none')}
+                        aria-label="Close imagery menu"
+                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
                     </div>
-                  </div>
+                    <div>
+                      <p className="font-semibold text-slate-900 text-[11px] uppercase tracking-wider mb-1.5">
+                        Base Map Mode
+                      </p>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(['hybrid', 'satellite', 'terrain', 'roadmap'] as MapTypeId[]).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => {
+                              setMapType(mode);
+                              setActiveDropdown('none');
+                            }}
+                            className={`py-1.5 rounded-lg text-center font-medium capitalize text-[11px] transition-colors ${
+                              mapType === mode
+                                ? 'bg-[#0F4C5C] text-white'
+                                : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {mode}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-                  <div className="border-t border-[#E2E6EA] pt-2">
-                    <p className="font-semibold text-slate-900 text-[11px] uppercase tracking-wider mb-1.5">
-                      Live Satellite Feed Overlay
-                    </p>
-                    <div className="space-y-1">
-                      {[
-                        { id: 'none', label: 'Standard Google Satellite', desc: 'High-res basemap' },
-                        { id: 'nasa-gibs-truecolor', label: 'NASA GIBS Optical (Live)', desc: 'Daily MODIS TrueColor' },
-                        { id: 'viirs-thermal', label: 'VIIRS Thermal Anomalies', desc: 'Nighttime heat & flares' },
-                        { id: 'global-clouds', label: 'Global Cloud Top Radar', desc: 'Cloud pressure & storm fronts' },
-                        { id: 'rainviewer-radar', label: 'Live Precipitation Radar', desc: radarTimeUtc ? `RainViewer (${radarTimeUtc.slice(11, 16)}Z)` : 'RainViewer global weather' },
-                      ].map((feed) => (
-                        <button
-                          key={feed.id}
-                          type="button"
-                          onClick={() => {
-                            setSatelliteFeed(feed.id as RealTimeSatelliteFeedId);
-                            setActiveDropdown('none');
-                            onNotify(`${feed.label} selected.`);
-                          }}
-                          className={`w-full text-left p-1.5 rounded transition-colors ${
-                            satelliteFeed === feed.id
-                              ? 'bg-teal-50 border border-teal-200 text-[#0F4C5C] font-semibold'
-                              : 'hover:bg-slate-50 text-slate-700'
-                          }`}
-                        >
-                          <div className="text-[11px] font-medium">{feed.label}</div>
-                          <div className="text-[10px] text-slate-500">{feed.desc}</div>
-                        </button>
-                      ))}
-                      <label className="mt-1.5 flex items-center justify-between gap-2 p-1.5 rounded border border-amber-200 bg-amber-50/70 cursor-pointer text-[11px] text-amber-900">
+                    {satelliteFeed !== 'none' && (
+                      <div className="rounded-lg border border-teal-200 bg-teal-50/70 p-2.5 space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-[#0F4C5C]">
+                            Overlay Opacity · {getSatelliteFeedMeta(satelliteFeed).shortLabel}
+                          </span>
+                          <span className="font-mono font-semibold text-slate-700">
+                            {Math.round(satelliteOpacity * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.2}
+                          max={1}
+                          step={0.05}
+                          value={satelliteOpacity}
+                          onChange={(e) => setSatelliteOpacity(Number(e.target.value))}
+                          aria-label="Satellite imagery overlay opacity"
+                          className="w-full accent-[#0F4C5C] h-1.5"
+                        />
+                      </div>
+                    )}
+
+                    <div className="border-t border-[#E2E6EA] pt-2.5 space-y-3">
+                      {(
+                        [
+                          { key: 'base', heading: 'Default Basemap' },
+                          { key: 'esri', heading: 'Esri / ArcGIS High-Res & Tactical' },
+                          { key: 'orbital', heading: 'ESA Sentinel-2 & NASA Earthdata' },
+                          { key: 'live', heading: 'Thermal, Clouds & Live Radar' },
+                        ] as const
+                      ).map((group) => {
+                        const groupFeeds = SATELLITE_FEED_CATALOG.filter(
+                          (f) => f.category === group.key
+                        );
+                        return (
+                          <div key={group.key} className="space-y-1">
+                            <p className="font-semibold text-slate-900 text-[10px] uppercase tracking-wider">
+                              {group.heading}
+                            </p>
+                            <div className="space-y-1">
+                              {groupFeeds.map((feed) => {
+                                const desc =
+                                  feed.id === 'rainviewer-radar' && radarTimeUtc
+                                    ? `RainViewer live (${radarTimeUtc.slice(11, 16)}Z)`
+                                    : feed.description;
+                                const active = satelliteFeed === feed.id;
+                                return (
+                                  <button
+                                    key={feed.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setSatelliteFeed(feed.id);
+                                      setSatelliteOpacity(feed.defaultOpacity);
+                                      setActiveDropdown('none');
+                                      onNotify(`${feed.label} (${feed.provider}) activated.`);
+                                    }}
+                                    className={`w-full text-left p-2 rounded-lg transition-colors flex items-start justify-between gap-2 ${
+                                      active
+                                        ? 'bg-teal-50 border border-teal-300 text-[#0F4C5C] font-semibold'
+                                        : 'hover:bg-slate-50 border border-slate-100 text-slate-700'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="text-[11px] font-medium truncate">
+                                        {feed.label}
+                                      </div>
+                                      <div className="text-[10px] text-slate-500">{desc}</div>
+                                    </div>
+                                    <span
+                                      className={`shrink-0 text-[9px] font-mono px-1.5 py-0.5 rounded border ${
+                                        active
+                                          ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
+                                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                                      }`}
+                                    >
+                                      {feed.provider}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      <label className="mt-1.5 flex items-center justify-between gap-2 p-2 rounded-lg border border-amber-200 bg-amber-50/70 cursor-pointer text-[11px] text-amber-900">
                         <span className="font-medium">USGS Live Earthquakes (M2.5+)</span>
                         <input
                           type="checkbox"
@@ -2162,59 +2320,97 @@ export function MapWorkspace({
                         />
                       </label>
                     </div>
-                  </div>
 
-                  <div className="border-t border-[#E2E6EA] pt-2">
-                    <p className="font-semibold text-slate-900 text-[11px] uppercase tracking-wider mb-1.5">
-                      3D Perspective &amp; Heading
-                    </p>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={handleToggleTilt}
-                        className={`flex-1 py-1 rounded border text-center font-mono font-medium text-[11px] transition-colors ${
-                          cameraTilt >= 30 ? 'bg-teal-600 text-white border-teal-700' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        {cameraTilt >= 30 ? '3D 45° Active' : 'Enable 3D (45°)'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRotateHeading(-45)}
-                        title="Rotate -45°"
-                        className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRotateHeading(45)}
-                        title="Rotate +45°"
-                        className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
-                      >
-                        <RotateCw className="h-3.5 w-3.5" />
-                      </button>
-                      {cameraHeading !== 0 && (
+                    <div className="border-t border-[#E2E6EA] pt-2.5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <p className="font-semibold text-slate-900 text-[11px] uppercase tracking-wider">
+                          3D Perspective &amp; Heading
+                        </p>
+                        <span className="text-[10px] font-mono text-slate-500">
+                          {mapRenderingType === 'VECTOR' ? 'Vector 3D' : mapRenderingType === 'RASTER' ? 'Raster' : 'Auto'} · {cameraTilt}°
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[
+                          { label: '2D (0°)', tilt: 0 },
+                          { label: '3D 45°', tilt: 45 },
+                          { label: '3D 60°', tilt: 60 },
+                        ].map((preset) => {
+                          const isActive =
+                            preset.tilt === 0
+                              ? cameraTilt < 15
+                              : Math.abs(cameraTilt - preset.tilt) < 12;
+                          return (
+                            <button
+                              key={preset.tilt}
+                              type="button"
+                              onClick={() => {
+                                applyTiltPreset(preset.tilt);
+                                setActiveDropdown('none');
+                              }}
+                              className={`py-1.5 rounded-lg border text-center font-mono font-semibold text-[11px] transition-colors ${
+                                isActive
+                                  ? 'bg-teal-600 text-white border-teal-700'
+                                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => focusCoords(cameraCenter.lat, cameraCenter.lng, cameraZoom, cameraTilt, 0)}
-                          title="Reset North"
-                          className="px-1.5 py-1 rounded bg-teal-50 text-teal-800 font-mono font-bold text-[11px]"
+                          onClick={() => handleRotateHeading(-45)}
+                          title="Rotate -45°"
+                          className="flex-1 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center justify-center gap-1 text-[11px]"
                         >
-                          N
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>-45°</span>
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleGlobePreset}
-                        title="Globe view"
-                        className="p-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
+                        <button
+                          type="button"
+                          onClick={() => handleRotateHeading(45)}
+                          title="Rotate +45°"
+                          className="flex-1 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center justify-center gap-1 text-[11px]"
+                        >
+                          <RotateCw className="h-3.5 w-3.5" />
+                          <span>+45°</span>
+                        </button>
+                        {cameraHeading !== 0 && (
+                          <button
+                            type="button"
+                            onClick={() => focusCoords(cameraCenter.lat, cameraCenter.lng, cameraZoom, cameraTilt, 0)}
+                            title="Reset North"
+                            className="px-2.5 py-1.5 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 font-mono font-bold text-[11px]"
+                          >
+                            N
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleGlobePreset}
+                          title="Reset global overview"
+                          className="p-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
+                        >
+                          <Globe2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <a
+                        href={liveEarthUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setActiveDropdown('none')}
+                        className="w-full py-1.5 px-2.5 rounded-lg bg-[#0B1220] hover:bg-[#162238] text-white text-[11px] font-medium flex items-center justify-center gap-1.5"
                       >
-                        <Globe2 className="h-3.5 w-3.5" />
-                      </button>
+                        <Globe2 className="h-3.5 w-3.5 text-teal-300" />
+                        <span>Open Photorealistic Google Earth 3D</span>
+                        <ExternalLink className="h-3 w-3 opacity-80" />
+                      </a>
                     </div>
                   </div>
-                </div>
+                </>
               )}
             </div>
 
@@ -2235,7 +2431,28 @@ export function MapWorkspace({
               </button>
 
               {activeDropdown === 'tracking' && (
-                <div className="absolute right-0 mt-2 w-72 bg-white rounded-xl shadow-2xl border border-[#DFE4EA] p-3 text-xs z-50 space-y-3">
+                <>
+                  <div
+                    className="fixed inset-0 z-40 bg-slate-950/30 backdrop-blur-[1px]"
+                    onClick={() => setActiveDropdown('none')}
+                  />
+                  <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(360px,92vw)] max-h-[82dvh] overflow-y-auto desk-scroll bg-white rounded-2xl shadow-2xl border border-[#DFE4EA] p-4 text-xs z-50 space-y-3">
+                    <div className="flex items-center justify-between border-b border-[#E2E6EA] pb-2">
+                      <div className="flex items-center gap-1.5">
+                        <Radar className="h-4 w-4 text-emerald-600" />
+                        <span className="font-semibold text-slate-900 text-xs">
+                          Live Tracking Controls
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveDropdown('none')}
+                        aria-label="Close live tracking menu"
+                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="font-semibold text-slate-900 text-[11px] uppercase tracking-wider">
@@ -2363,7 +2580,8 @@ export function MapWorkspace({
                       <span>{showTrackingHud ? 'Close Telemetry HUD' : 'Open Telemetry Command HUD'}</span>
                     </button>
                   </div>
-                </div>
+                  </div>
+                </>
               )}
             </div>
 
@@ -2384,45 +2602,67 @@ export function MapWorkspace({
               </button>
 
               {activeDropdown === 'layers' && (
-                <div className="absolute right-0 mt-2 w-64 bg-white rounded-xl shadow-2xl border border-[#DFE4EA] p-3 text-xs z-50 space-y-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowLayerMatrix(true);
-                      setShowChangeDrawer(false);
-                      setShowTrackingHud(false);
-                      setActiveDropdown('none');
-                    }}
-                    className="w-full text-left p-2 rounded-lg hover:bg-slate-50 border border-slate-100 flex items-center justify-between"
-                  >
-                    <div>
-                      <div className="font-semibold text-slate-900">16-Layer GIS Stack</div>
-                      <div className="text-[10px] text-slate-500">Shipping, chokepoints, radar, pipelines</div>
+                <>
+                  <div
+                    className="fixed inset-0 z-40 bg-slate-950/30 backdrop-blur-[1px]"
+                    onClick={() => setActiveDropdown('none')}
+                  />
+                  <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(360px,92vw)] max-h-[82dvh] overflow-y-auto desk-scroll bg-white rounded-2xl shadow-2xl border border-[#DFE4EA] p-4 text-xs z-50 space-y-2.5">
+                    <div className="flex items-center justify-between border-b border-[#E2E6EA] pb-2">
+                      <div className="flex items-center gap-1.5">
+                        <Layers className="h-4 w-4 text-[#0F4C5C]" />
+                        <span className="font-semibold text-slate-900 text-xs">
+                          GIS &amp; Analysis
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveDropdown('none')}
+                        aria-label="Close GIS and analysis menu"
+                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
                     </div>
-                    <span className="font-mono text-xs font-bold text-[#0F4C5C]">
-                      {activeGisLayers.length}/{GIS_LAYERS.length}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLayerMatrix(true);
+                        setShowChangeDrawer(false);
+                        setShowTrackingHud(false);
+                        setActiveDropdown('none');
+                      }}
+                      className="w-full text-left p-2.5 rounded-lg hover:bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                    >
+                      <div>
+                        <div className="font-semibold text-slate-900">16-Layer GIS Stack</div>
+                        <div className="text-[10px] text-slate-500">Shipping, chokepoints, radar, pipelines</div>
+                      </div>
+                      <span className="font-mono text-xs font-bold text-[#0F4C5C] shrink-0">
+                        {activeGisLayers.length}/{GIS_LAYERS.length}
+                      </span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowChangeDrawer(true);
-                      setShowLayerMatrix(false);
-                      setShowTrackingHud(false);
-                      setActiveDropdown('none');
-                    }}
-                    className="w-full text-left p-2 rounded-lg hover:bg-slate-50 border border-slate-100 flex items-center justify-between"
-                  >
-                    <div>
-                      <div className="font-semibold text-slate-900">Temporal Comparison</div>
-                      <div className="text-[10px] text-slate-500">Baseline vs current observation</div>
-                    </div>
-                    <span className="font-mono text-xs font-bold text-amber-700">
-                      {historicalObservations.length}
-                    </span>
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowChangeDrawer(true);
+                        setShowLayerMatrix(false);
+                        setShowTrackingHud(false);
+                        setActiveDropdown('none');
+                      }}
+                      className="w-full text-left p-2.5 rounded-lg hover:bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                    >
+                      <div>
+                        <div className="font-semibold text-slate-900">Temporal Comparison</div>
+                        <div className="text-[10px] text-slate-500">Baseline vs current observation</div>
+                      </div>
+                      <span className="font-mono text-xs font-bold text-amber-700 shrink-0">
+                        {historicalObservations.length}
+                      </span>
+                    </button>
+                  </div>
+                </>
               )}
             </div>
 
@@ -2443,7 +2683,28 @@ export function MapWorkspace({
               </button>
 
               {activeDropdown === 'tools' && (
-                <div className="absolute right-0 mt-2 w-64 bg-white rounded-xl shadow-2xl border border-[#DFE4EA] p-3 text-xs z-50 space-y-2">
+                <>
+                  <div
+                    className="fixed inset-0 z-40 bg-slate-950/30 backdrop-blur-[1px]"
+                    onClick={() => setActiveDropdown('none')}
+                  />
+                  <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(360px,92vw)] max-h-[82dvh] overflow-y-auto desk-scroll bg-white rounded-2xl shadow-2xl border border-[#DFE4EA] p-4 text-xs z-50 space-y-2.5">
+                    <div className="flex items-center justify-between border-b border-[#E2E6EA] pb-2">
+                      <div className="flex items-center gap-1.5">
+                        <Crosshair className="h-4 w-4 text-amber-600" />
+                        <span className="font-semibold text-slate-900 text-xs">
+                          Tools &amp; Export
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveDropdown('none')}
+                        aria-label="Close tools menu"
+                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
                   <button
                     type="button"
                     onClick={() => {
@@ -2514,7 +2775,8 @@ export function MapWorkspace({
                       <span>KML</span>
                     </button>
                   </div>
-                </div>
+                  </div>
+                </>
               )}
             </div>
 
@@ -2541,59 +2803,70 @@ export function MapWorkspace({
 
         {/* 16-Layer Multi-Layer GIS Matrix Panel */}
         {showLayerMatrix && (
-          <div className="absolute top-14 right-3 z-30 w-[330px] max-w-[92vw] max-h-[70vh] overflow-y-auto desk-scroll bg-white/97 backdrop-blur-sm border border-[#DFE4EA] rounded-xl shadow-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between border-b border-[#E2E6EA] pb-2">
-              <div>
-                <h3 className="text-xs font-semibold text-slate-900">
-                  Multi-Layer GIS Stack ({activeGisLayers.length}/{GIS_LAYERS.length} active)
-                </h3>
-                <p className="text-[10px] text-slate-500">
-                  Toggle analytical datasets independently for QGIS / GeoJSON work.
-                </p>
+          <>
+            <div
+              className="fixed inset-0 z-40 bg-slate-950/30 backdrop-blur-[1px]"
+              onClick={() => setShowLayerMatrix(false)}
+            />
+            <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[min(400px,94vw)] max-h-[82dvh] overflow-y-auto desk-scroll bg-white border border-[#DFE4EA] rounded-2xl shadow-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between border-b border-[#E2E6EA] pb-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    Multi-Layer GIS Stack ({activeGisLayers.length}/{GIS_LAYERS.length} active)
+                  </h3>
+                  <p className="text-[10px] text-slate-500">
+                    Toggle analytical datasets independently for QGIS / GeoJSON work.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowLayerMatrix(false)}
+                  aria-label="Close GIS layers panel"
+                  className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowLayerMatrix(false)}
-                aria-label="Close GIS layers panel"
-                className="p-1 text-slate-400 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 gap-1.5">
-              {GIS_LAYERS.map((layer) => {
-                const enabled = activeGisLayers.includes(layer.id);
-                return (
-                  <label
-                    key={layer.id}
-                    className={`flex items-start gap-2.5 p-2 rounded-lg border cursor-pointer text-xs transition-colors ${
-                      enabled
-                        ? 'border-[#0F4C5C]/40 bg-[#0F4C5C]/[0.06]'
-                        : 'border-[#E2E6EA] bg-white hover:bg-slate-50'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={enabled}
-                      onChange={() => toggleGisLayer(layer.id)}
-                      className="mt-0.5 accent-[#0F4C5C]"
-                    />
-                    <span className="min-w-0">
-                      <span className="block font-medium text-slate-900 leading-tight">
-                        {layer.label}
+              <div className="grid grid-cols-1 gap-1.5">
+                {GIS_LAYERS.map((layer) => {
+                  const enabled = activeGisLayers.includes(layer.id);
+                  return (
+                    <label
+                      key={layer.id}
+                      className={`flex items-start gap-2.5 p-2 rounded-lg border cursor-pointer text-xs transition-colors ${
+                        enabled
+                          ? 'border-[#0F4C5C]/40 bg-[#0F4C5C]/[0.06]'
+                          : 'border-[#E2E6EA] bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={enabled}
+                        onChange={() => toggleGisLayer(layer.id)}
+                        className="mt-0.5 accent-[#0F4C5C]"
+                      />
+                      <span className="min-w-0">
+                        <span className="block font-medium text-slate-900 leading-tight">
+                          {layer.label}
+                        </span>
+                        <span className="block text-[10px] text-slate-500">{layer.description}</span>
                       </span>
-                      <span className="block text-[10px] text-slate-500">{layer.description}</span>
-                    </span>
-                  </label>
-                );
-              })}
+                    </label>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          </>
         )}
 
         {/* Historical Imagery Comparison & Change Detection Drawer */}
         {showChangeDrawer && (
-          <div className="absolute top-14 right-3 z-30 w-[360px] max-w-[92vw] max-h-[72vh] overflow-y-auto desk-scroll bg-white/97 backdrop-blur-sm border border-[#DFE4EA] rounded-xl shadow-2xl p-4 space-y-3">
+          <>
+            <div
+              className="fixed inset-0 z-40 bg-slate-950/30 backdrop-blur-[1px]"
+              onClick={() => setShowChangeDrawer(false)}
+            />
+            <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[min(420px,94vw)] max-h-[82dvh] overflow-y-auto desk-scroll bg-white border border-[#DFE4EA] rounded-2xl shadow-2xl p-4 space-y-3">
             <div className="flex items-center justify-between border-b border-[#E2E6EA] pb-2">
               <div>
                 <h3 className="text-xs font-semibold text-slate-900">
@@ -2762,7 +3035,8 @@ export function MapWorkspace({
                 ))
               )}
             </div>
-          </div>
+            </div>
+          </>
         )}
 
         {/* Map Component or Graceful Fallback */}
@@ -2788,18 +3062,30 @@ export function MapWorkspace({
               defaultZoom={3}
               mapTypeId={mapType}
               mapId="DEMO_MAP_ID"
+              renderingType={RenderingType.VECTOR}
+              tiltInteractionEnabled={true}
+              headingInteractionEnabled={true}
+              rotateControl={true}
               gestureHandling="greedy"
               disableDefaultUI={false}
               mapTypeControl={false}
               streetViewControl={true}
               fullscreenControl={false}
               internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+              onRenderingTypeChanged={(ev) => {
+                const rt = ev.map?.getRenderingType?.();
+                if (rt) setMapRenderingType(String(rt));
+              }}
               onCameraChanged={handleCameraChanged}
               onClick={handleMapClick}
             >
-              <MapCameraSync target={panTarget} />
+              <MapCameraSync target={panTarget} onTiltApplied={handleTiltApplied} />
               <VectorOverlaysLayer overlays={visibleOverlays} />
-              <RealTimeSatelliteTileLayer feed={satelliteFeed} radarTileTemplate={radarTileTemplate} />
+              <RealTimeSatelliteTileLayer
+                feed={satelliteFeed}
+                radarTileTemplate={radarTileTemplate}
+                opacity={satelliteOpacity}
+              />
               <GisTileOverlaysLayer activeGisLayers={activeGisLayers} />
               <StrategicCorridorsLayer enabled={activeGisLayers.includes('shipping_lanes')} />
               <LiveEarthquakesLayer earthquakes={liveEarthquakes} enabled={showEarthquakesLayer} />
@@ -3078,17 +3364,7 @@ export function MapWorkspace({
             liveFeedStatus={liveFeedStatus}
             liveTrackLoading={liveTrackLoading}
             liveEarthquakeCount={liveEarthquakes.length}
-            satelliteFeedLabel={
-              satelliteFeed === 'none'
-                ? 'Google Sat'
-                : satelliteFeed === 'nasa-gibs-truecolor'
-                  ? 'NASA GIBS'
-                  : satelliteFeed === 'viirs-thermal'
-                    ? 'VIIRS Thermal'
-                    : satelliteFeed === 'rainviewer-radar'
-                      ? 'RainViewer'
-                      : 'Cloud Radar'
-            }
+            satelliteFeedLabel={getSatelliteFeedMeta(satelliteFeed).shortLabel}
             isGpsTracking={isGpsTracking}
             gpsAccuracy={gpsPosition?.accuracy ?? null}
             followGps={followGps}
