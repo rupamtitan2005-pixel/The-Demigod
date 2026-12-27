@@ -224,6 +224,55 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidCallRoomPeer(data, roomId, peerId) {
+      return data.keys().hasAll([
+          'roomId', 'peerId', 'uid', 'displayName', 'inCall', 'callType',
+          'micEnabled', 'camEnabled', 'screenSharing', 'joinedAtMs', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'peerId', 'uid', 'displayName', 'inCall', 'callType',
+          'micEnabled', 'camEnabled', 'screenSharing', 'joinedAtMs', 'updatedAt'
+        ])
+        && data.roomId is string && data.roomId == roomId
+        && data.peerId is string && data.peerId == peerId && data.peerId.size() <= 96
+        && data.uid is string && data.uid == request.auth.uid && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.inCall is bool
+        && data.callType is string && data.callType in ['video', 'voice', 'listen']
+        && data.micEnabled is bool
+        && data.camEnabled is bool
+        && data.screenSharing is bool
+        && data.joinedAtMs is int && data.joinedAtMs >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCallRoomSignal(data, roomId, signalId) {
+      return data.keys().hasAll([
+          'signalId', 'roomId', 'fromPeerId', 'fromUid', 'type', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'signalId', 'roomId', 'fromPeerId', 'fromUid', 'toPeerId',
+          'type', 'sdpType', 'sdp', 'candidates', 'createdAt'
+        ])
+        && data.signalId is string && data.signalId == signalId && data.signalId.size() <= 96
+        && data.roomId is string && data.roomId == roomId
+        && data.fromPeerId is string && data.fromPeerId.size() >= 1 && data.fromPeerId.size() <= 96
+        && data.fromPeerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.fromUid is string && data.fromUid == request.auth.uid && data.fromUid.size() <= 128
+        && data.fromUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('toPeerId' in data) || (data.toPeerId is string && data.toPeerId.size() <= 96))
+        && data.type is string && data.type in ['offer', 'answer', 'ice', 'bye', 'ping']
+        && (!('sdpType' in data) || (data.sdpType is string && data.sdpType.size() <= 32))
+        && (!('sdp' in data) || (data.sdp is string && data.sdp.size() <= 48000))
+        && (!('candidates' in data) || (
+          data.candidates is list
+          && data.candidates.size() <= 48
+          && (data.candidates.size() == 0 || data.candidates[0] is map)
+        ))
+        && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -344,8 +393,13 @@ service cloud.firestore {
       allow update: if isValidId(callId)
         && isVerified()
         && isValidCallRecord(incoming())
+        && existing().status != 'completed'
         && incoming().callerId == existing().callerId
-        && incoming().createdAt == existing().createdAt;
+        && incoming().callId == existing().callId
+        && incoming().roomLabel == existing().roomLabel
+        && incoming().callType == existing().callType
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSeconds', 'participantCount']);
       allow delete: if isValidId(callId)
         && isVerified()
         && (
@@ -353,6 +407,56 @@ service cloud.firestore {
           || isDemigodOwner()
           || request.time >= existing().createdAt + duration.value(5, 'd')
         );
+    }
+
+    // Live WebRTC multi-user call room presence & ephemeral signaling
+    match /callRooms/{roomId} {
+      match /peers/{peerId} {
+        allow get: if isValidId(roomId) && isValidId(peerId) && isVerified();
+        allow list: if isValidId(roomId) && isVerified() && existing().roomId == roomId;
+        allow create: if isValidId(roomId)
+          && isValidId(peerId)
+          && isVerified()
+          && isValidCallRoomPeer(incoming(), roomId, peerId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(roomId)
+          && isValidId(peerId)
+          && isVerified()
+          && isValidCallRoomPeer(incoming(), roomId, peerId)
+          && existing().uid == request.auth.uid
+          && incoming().uid == existing().uid
+          && incoming().roomId == existing().roomId
+          && incoming().peerId == existing().peerId
+          && incoming().joinedAtMs == existing().joinedAtMs
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(roomId)
+          && isValidId(peerId)
+          && isVerified()
+          && (
+            existing().uid == request.auth.uid
+            || isDemigodOwner()
+            || request.time >= existing().updatedAt + duration.value(2, 'h')
+          );
+      }
+
+      match /signals/{signalId} {
+        allow get: if isValidId(roomId) && isValidId(signalId) && isVerified();
+        allow list: if isValidId(roomId) && isVerified() && existing().roomId == roomId;
+        allow create: if isValidId(roomId)
+          && isValidId(signalId)
+          && isVerified()
+          && isValidCallRoomSignal(incoming(), roomId, signalId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(roomId)
+          && isValidId(signalId)
+          && isVerified()
+          && (
+            existing().fromUid == request.auth.uid
+            || isDemigodOwner()
+            || request.time >= existing().createdAt + duration.value(1, 'h')
+          );
+      }
     }
 
     // Owner approval queue: non-owners submit pending requests; only The Demigod approves/rejects

@@ -52,6 +52,7 @@ import {
   type ChangeRequestRecord,
 } from './governance';
 import { makeInitials, sanitizeClubMemberDraft } from './club';
+import type { CloudSignalingBridge, RtcPeerPresence, RtcSignalPayload } from './webrtc';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -595,6 +596,184 @@ export async function logCloudCallRecord(
   } catch (error) {
     console.warn('Call record log notice:', error);
   }
+}
+
+export async function updateCloudCallRecord(
+  callId: string,
+  patch: {
+    status: 'initiated' | 'active' | 'completed';
+    durationSeconds: number;
+    participantCount: number;
+  }
+): Promise<void> {
+  const cleanId = callId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  try {
+    await updateDoc(doc(db, 'callRecords', cleanId), {
+      status: patch.status,
+      durationSeconds: Math.max(0, Math.round(patch.durationSeconds)),
+      participantCount: Math.max(1, Math.round(patch.participantCount)),
+    });
+  } catch (error) {
+    console.warn('Call record update notice:', error);
+  }
+}
+
+export function createFirestoreCallBridge(user: User): CloudSignalingBridge {
+  const sanitizeFirestoreId = (raw: string, maxLen: number) =>
+    (raw || 'default').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, maxLen) || 'default';
+
+  const twoHoursAgoMs = () => Date.now() - 2 * 60 * 60 * 1000;
+
+  return {
+    async upsertPeer(rawRoomId: string, peer: RtcPeerPresence): Promise<void> {
+      const roomId = sanitizeFirestoreId(rawRoomId, 128);
+      const peerId = sanitizeFirestoreId(peer.peerId, 96);
+      await setDoc(doc(db, 'callRooms', roomId, 'peers', peerId), {
+        roomId,
+        peerId,
+        uid: user.uid,
+        displayName: (peer.displayName || 'Desk Agent').slice(0, 120),
+        inCall: Boolean(peer.inCall),
+        callType: peer.callType,
+        micEnabled: Boolean(peer.micEnabled),
+        camEnabled: Boolean(peer.camEnabled),
+        screenSharing: Boolean(peer.screenSharing),
+        joinedAtMs: Math.max(0, Math.round(peer.joinedAtMs)),
+        updatedAt: serverTimestamp(),
+      });
+    },
+
+    async removePeer(rawRoomId: string, rawPeerId: string): Promise<void> {
+      const roomId = sanitizeFirestoreId(rawRoomId, 128);
+      const peerId = sanitizeFirestoreId(rawPeerId, 96);
+      await deleteDoc(doc(db, 'callRooms', roomId, 'peers', peerId));
+    },
+
+    subscribePeers(rawRoomId: string, onPeers: (peers: RtcPeerPresence[]) => void): () => void {
+      const roomId = sanitizeFirestoreId(rawRoomId, 128);
+      const q = query(
+        collection(db, 'callRooms', roomId, 'peers'),
+        where('roomId', '==', roomId),
+        limit(24)
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const out: RtcPeerPresence[] = [];
+          const cutoff = twoHoursAgoMs();
+          snapshot.forEach((docSnap) => {
+            const d = docSnap.data();
+            const ts = d.updatedAt as Timestamp | null | undefined;
+            const updatedAtMs = ts?.toMillis ? ts.toMillis() : Date.now();
+            if (updatedAtMs < cutoff) return;
+            out.push({
+              peerId: typeof d.peerId === 'string' ? d.peerId : docSnap.id,
+              displayName: typeof d.displayName === 'string' ? d.displayName : 'Desk Agent',
+              uid: typeof d.uid === 'string' ? d.uid : undefined,
+              inCall: Boolean(d.inCall),
+              callType:
+                d.callType === 'voice' || d.callType === 'listen' ? d.callType : 'video',
+              micEnabled: d.micEnabled !== false,
+              camEnabled: d.camEnabled !== false,
+              screenSharing: Boolean(d.screenSharing),
+              joinedAtMs: typeof d.joinedAtMs === 'number' ? d.joinedAtMs : updatedAtMs,
+              updatedAtMs,
+            });
+          });
+          onPeers(out);
+        },
+        (err) => {
+          console.warn('Call room peers sync notice:', err);
+        }
+      );
+    },
+
+    async sendSignal(rawRoomId: string, signal: RtcSignalPayload): Promise<void> {
+      const roomId = sanitizeFirestoreId(rawRoomId, 128);
+      const signalId = sanitizeFirestoreId(signal.signalId, 96);
+      const fromPeerId = sanitizeFirestoreId(signal.fromPeerId, 96);
+      const docPayload: Record<string, unknown> = {
+        signalId,
+        roomId,
+        fromPeerId,
+        fromUid: user.uid,
+        type: signal.type,
+        createdAt: serverTimestamp(),
+      };
+      if (signal.toPeerId) {
+        docPayload.toPeerId = sanitizeFirestoreId(signal.toPeerId, 96);
+      }
+      if (signal.sdp) {
+        docPayload.sdpType = String(signal.sdp.type || '').slice(0, 32);
+        docPayload.sdp = String(signal.sdp.sdp || '').slice(0, 48000);
+      }
+      if (Array.isArray(signal.candidates) && signal.candidates.length > 0) {
+        docPayload.candidates = signal.candidates.slice(0, 48).map((c) => ({
+          candidate: String(c.candidate || '').slice(0, 2000),
+          sdpMid: c.sdpMid ?? '',
+          sdpMLineIndex: typeof c.sdpMLineIndex === 'number' ? c.sdpMLineIndex : 0,
+        }));
+      }
+      await setDoc(doc(db, 'callRooms', roomId, 'signals', signalId), docPayload);
+    },
+
+    subscribeSignals(
+      rawRoomId: string,
+      localPeerId: string,
+      onSignal: (signal: RtcSignalPayload) => void
+    ): () => void {
+      const roomId = sanitizeFirestoreId(rawRoomId, 128);
+      const cleanLocalId = sanitizeFirestoreId(localPeerId, 96);
+      const joinCutoffMs = Date.now() - 15_000;
+      const q = query(
+        collection(db, 'callRooms', roomId, 'signals'),
+        where('roomId', '==', roomId),
+        orderBy('createdAt', 'desc'),
+        limit(40)
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          snapshot.docChanges().forEach((change) => {
+            if (change.type !== 'added') return;
+            const d = change.doc.data();
+            const ts = d.createdAt as Timestamp | null | undefined;
+            const createdAtMs = ts?.toMillis ? ts.toMillis() : Date.now();
+            if (createdAtMs < joinCutoffMs) return;
+            const fromPeerId = typeof d.fromPeerId === 'string' ? d.fromPeerId : '';
+            const toPeerId = typeof d.toPeerId === 'string' ? d.toPeerId : undefined;
+            if (!fromPeerId || fromPeerId === cleanLocalId) return;
+            if (toPeerId && toPeerId !== cleanLocalId) return;
+            onSignal({
+              signalId: typeof d.signalId === 'string' ? d.signalId : change.doc.id,
+              roomId,
+              fromPeerId,
+              toPeerId,
+              type:
+                d.type === 'offer' ||
+                d.type === 'answer' ||
+                d.type === 'ice' ||
+                d.type === 'bye' ||
+                d.type === 'ping'
+                  ? d.type
+                  : 'ping',
+              sdp:
+                typeof d.sdp === 'string' && typeof d.sdpType === 'string'
+                  ? { type: d.sdpType, sdp: d.sdp }
+                  : undefined,
+              candidates: Array.isArray(d.candidates)
+                ? (d.candidates as RTCIceCandidateInit[])
+                : undefined,
+              createdAtMs,
+            });
+          });
+        },
+        (err) => {
+          console.warn('Call room signals sync notice:', err);
+        }
+      );
+    },
+  };
 }
 
 export function subscribeToCallRecords(

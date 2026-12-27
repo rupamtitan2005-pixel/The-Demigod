@@ -1253,4 +1253,137 @@ test('satelliteFeeds resolves Esri, Sentinel-2, and NASA tiles with bounds and w
   assert.equal(resolveSatelliteTileUrl({ feed: 'none', zoom: 2, x: 0, y: 0 }), '');
 });
 
+test('WebRTC room ID normalization and deterministic anti-glare role assignment', async () => {
+  const { normalizeCallRoomId, buildConferenceRoomId } = await import('./ai');
+  const { formatJoinRoomInput, isPolitePeer, shouldInitiateOffer } = await import('./webrtc');
+
+  // Preserve numeric room codes identically across create, join, and invite links
+  assert.equal(normalizeCallRoomId('482-910'), '482-910');
+  assert.equal(normalizeCallRoomId('482910'), '482-910');
+  assert.equal(buildConferenceRoomId(' 482 910 '), '482-910');
+  assert.equal(formatJoinRoomInput('482910'), '482-910');
+  // Never double-prefix MeridianDesk-
+  assert.equal(normalizeCallRoomId('MeridianDesk-Command-Briefing'), 'MeridianDesk-Command-Briefing');
+
+  // Anti-glare asymmetry invariant: strictly one peer initiates for any a !== b
+  assert.notEqual(
+    shouldInitiateOffer('peer-alpha', 'peer-beta'),
+    shouldInitiateOffer('peer-beta', 'peer-alpha')
+  );
+  assert.equal(
+    isPolitePeer('peer-alpha', 'peer-beta'),
+    !shouldInitiateOffer('peer-alpha', 'peer-beta')
+  );
+  assert.equal(shouldInitiateOffer('peer-same', 'peer-same'), false);
+});
+
+test('Server WebRTC room signaling syncs peers, isolates rooms, and relays SDP offers/answers', async () => {
+  const { resetRtcSignalingForTest } = await import('../../server/rtcSignaling');
+  const { handleApiRequest } = await import('../../server/apiRoutes');
+
+  resetRtcSignalingForTest();
+
+  // Peer A joins room 482-910
+  const joinA = await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/rtc/join',
+    query: {},
+    body: {
+      roomId: '482910',
+      peerId: 'peer-a',
+      displayName: 'Agent Alpha',
+      inCall: true,
+      callType: 'video',
+      micEnabled: true,
+      camEnabled: true,
+    },
+  });
+  assert.equal(joinA.status, 200);
+
+  // Peer B joins the same room with hyphenated code 482-910
+  const joinB = await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/rtc/join',
+    query: {},
+    body: {
+      roomId: '482-910',
+      peerId: 'peer-b',
+      displayName: 'Agent Bravo',
+      inCall: true,
+      callType: 'voice',
+      micEnabled: true,
+      camEnabled: false,
+    },
+  });
+  assert.equal(joinB.status, 200);
+  const joinBData = joinB.data as { roomId: string; peers: Array<{ peerId: string }> };
+  assert.equal(joinBData.roomId, '482-910');
+  assert.equal(joinBData.peers.length, 2);
+
+  // Peer C in a different room must be isolated
+  await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/rtc/join',
+    query: {},
+    body: {
+      roomId: '999-111',
+      peerId: 'peer-c',
+      displayName: 'Agent Charlie',
+      inCall: true,
+    },
+  });
+
+  // Peer A sends SDP offer specifically to Peer B
+  const sigRes = await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/rtc/signal',
+    query: {},
+    body: {
+      signalId: 'sig-offer-1',
+      roomId: '482-910',
+      fromPeerId: 'peer-a',
+      toPeerId: 'peer-b',
+      type: 'offer',
+      sdp: { type: 'offer', sdp: 'v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n' },
+    },
+  });
+  assert.equal(sigRes.status, 200);
+
+  // Peer B polls room snapshot and receives Peer A's offer
+  const snapB = await handleApiRequest({
+    method: 'GET',
+    pathname: '/api/rtc/room',
+    query: { roomId: '482-910', peerId: 'peer-b', since: '0' },
+    body: {},
+  });
+  const snapBData = snapB.data as {
+    peers: Array<{ peerId: string }>;
+    signals: Array<{ signalId: string; type: string; fromPeerId: string }>;
+  };
+  assert.equal(snapBData.peers.length, 2);
+  assert.equal(snapBData.signals.length, 1);
+  assert.equal(snapBData.signals[0].signalId, 'sig-offer-1');
+  assert.equal(snapBData.signals[0].fromPeerId, 'peer-a');
+
+  // Peer A leaves; room 482-910 now has only Peer B
+  await handleApiRequest({
+    method: 'POST',
+    pathname: '/api/rtc/leave',
+    query: {},
+    body: { roomId: '482-910', peerId: 'peer-a' },
+  });
+  const afterLeave = await handleApiRequest({
+    method: 'GET',
+    pathname: '/api/rtc/room',
+    query: { roomId: '482-910', peerId: 'peer-b', since: '0' },
+    body: {},
+  });
+  const afterData = afterLeave.data as { peers: Array<{ peerId: string }> };
+  assert.deepEqual(
+    afterData.peers.map((p) => p.peerId),
+    ['peer-b']
+  );
+
+  resetRtcSignalingForTest();
+});
 

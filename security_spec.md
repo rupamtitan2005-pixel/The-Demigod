@@ -11,6 +11,8 @@
 8. Every `allow list` rule restricts reads either strictly to `resource.data.ownerId == request.auth.uid` (user-private collections) or to `email_verified == true` (`isVerified()`) on shared zero-PII collaboration collections (`/clubMembers`, `/clubActivities`, `/agentChat`).
 9. Shared `/clubMembers/{memberId}` directory stores strictly non-PII profile fields (`email` is prohibited), prevents non-owners from self-promoting `clubTier` or `designation`, and allows deletes only by verified owner `rupamtitan2005@gmail.com`.
 10. Shared `/clubActivities/{activityId}` stream is append-only (`update` and `delete` denied), enforces `actorUid == request.auth.uid`, and enforces server timestamp `createdAt == request.time`.
+11. `/callRecords/{callId}` locks `createdAt`, `callerId`, `callId`, `roomLabel`, and `callType` as immutable, restricts updates to `['status', 'durationSeconds', 'participantCount']`, and blocks updates once `status == 'completed'`.
+12. `/callRooms/{roomId}/peers/{peerId}` and `/callRooms/{roomId}/signals/{signalId}` require verified sign-in, enforce `uid`/`fromUid == request.auth.uid`, validate `roomId` and signal bounds, keep signals immutable, and auto-allow stale pruning.
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Return `PERMISSION_DENIED`)
 1. Unauthenticated write to `/users/uidA/slices/cases`.
@@ -27,3 +29,5 @@
 12. Document ID poisoning with a >128 character or invalid-character ID such as `../../etc`.
 13. Non-owner `uidA` creating `/clubMembers/uidA` with `clubTier: "Owner"` or mutating `designation`/`clubTier` on update.
 14. Spoofing `/clubActivities/act1` with `actorUid: "uidB"` while authenticated as `uidA`.
+15. Modifying `callRecords` after `status == 'completed'` or altering `createdAt`/`callerId`.
+16. Writing a `/callRooms/{roomId}/signals/{signalId}` document with spoofed `fromUid != request.auth.uid` or attempting to mutate an existing signal doc.

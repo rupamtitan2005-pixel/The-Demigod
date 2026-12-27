@@ -6,6 +6,13 @@ import {
   sendDailyIntelAlerts,
   type AlertDispatchPayload,
 } from './dailyIntelCron';
+import {
+  getRoomSnapshot,
+  relayRoomSignal,
+  removeRoomPeer,
+  upsertRoomPeer,
+  type RtcSignalRecord,
+} from './rtcSignaling';
 
 export const PERMISSIONS_POLICY_HEADER =
   'camera=(self), microphone=(self), geolocation=(self), display-capture=(self), autoplay=(self), clipboard-write=(self)';
@@ -3587,6 +3594,79 @@ Return concise, accurate open-source context:
         delivery,
         status: getAlertStatus(),
       },
+    };
+  }
+
+  // Multi-user WebRTC room presence & signaling endpoints (real-time room relay + polling fallback)
+  if (method === 'GET' && pathname === '/api/rtc/room') {
+    const roomId = input.query.roomId || '';
+    const peerId = input.query.peerId || '';
+    const sinceMs = Number(input.query.since || 0) || 0;
+    return {
+      status: 200,
+      data: getRoomSnapshot(roomId, peerId, sinceMs),
+    };
+  }
+
+  if (method === 'POST' && (pathname === '/api/rtc/join' || pathname === '/api/rtc/state')) {
+    const roomId = typeof body.roomId === 'string' ? body.roomId : '';
+    const peerId = typeof body.peerId === 'string' ? body.peerId.trim() : '';
+    if (!peerId) {
+      return { status: 400, data: { error: 'peerId is required.' } };
+    }
+    const callType =
+      body.callType === 'voice' || body.callType === 'listen' ? body.callType : 'video';
+    const joined = upsertRoomPeer(roomId, {
+      peerId,
+      displayName: typeof body.displayName === 'string' ? body.displayName : 'Desk Agent',
+      uid: typeof body.uid === 'string' ? body.uid : undefined,
+      inCall: Boolean(body.inCall),
+      callType,
+      micEnabled: body.micEnabled !== false,
+      camEnabled: body.camEnabled !== false,
+      screenSharing: Boolean(body.screenSharing),
+    });
+    return {
+      status: 200,
+      data: joined,
+    };
+  }
+
+  if (method === 'POST' && pathname === '/api/rtc/leave') {
+    const roomId = typeof body.roomId === 'string' ? body.roomId : '';
+    const peerId = typeof body.peerId === 'string' ? body.peerId.trim() : '';
+    if (!peerId) {
+      return { status: 400, data: { error: 'peerId is required.' } };
+    }
+    return {
+      status: 200,
+      data: removeRoomPeer(roomId, peerId),
+    };
+  }
+
+  if (method === 'POST' && pathname === '/api/rtc/signal') {
+    const roomId = typeof body.roomId === 'string' ? body.roomId : '';
+    const fromPeerId = typeof body.fromPeerId === 'string' ? body.fromPeerId.trim() : '';
+    const type = body.type as RtcSignalRecord['type'];
+    const result = relayRoomSignal(roomId, {
+      signalId: typeof body.signalId === 'string' ? body.signalId : '',
+      fromPeerId,
+      toPeerId: typeof body.toPeerId === 'string' ? body.toPeerId : undefined,
+      type,
+      sdp:
+        body.sdp && typeof body.sdp === 'object' && !Array.isArray(body.sdp)
+          ? (body.sdp as RtcSignalRecord['sdp'])
+          : undefined,
+      candidates: Array.isArray(body.candidates)
+        ? (body.candidates as RtcSignalRecord['candidates'])
+        : undefined,
+    });
+    if (!result.ok) {
+      return { status: 400, data: { error: result.error } };
+    }
+    return {
+      status: 200,
+      data: { ok: true, signal: result.record },
     };
   }
 

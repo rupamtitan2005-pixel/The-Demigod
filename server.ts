@@ -8,6 +8,7 @@ import {
   startDailyIntelScheduler,
   type AlertDispatchPayload,
 } from './server/dailyIntelCron';
+import { attachRoomSseSubscriber } from './server/rtcSignaling';
 
 dotenv.config();
 
@@ -44,6 +45,7 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '12mb' }));
+  app.use(express.text({ type: 'text/plain', limit: '256kb' }));
   app.use((_req: Request, res: Response, next) => {
     res.setHeader('Permissions-Policy', PERMISSIONS_POLICY_HEADER);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -51,15 +53,72 @@ async function startServer() {
     next();
   });
 
+  app.get('/api/rtc/stream', (req: Request, res: Response) => {
+    const q = normalizeQuery(req.query);
+    const roomId = q.roomId || 'MeridianDesk-Command-Briefing';
+    const peerId = (q.peerId || '').trim();
+    if (!peerId) {
+      res.status(400).json({ error: 'peerId query parameter is required.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sendEvent = (eventName: string, payload: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const detach = attachRoomSseSubscriber(
+      roomId,
+      {
+        peerId,
+        displayName: q.displayName || 'Desk Agent',
+        uid: q.uid || undefined,
+        inCall: q.inCall === '1' || q.inCall === 'true',
+        callType: q.callType === 'voice' ? 'voice' : q.callType === 'listen' ? 'listen' : 'video',
+        micEnabled: q.micEnabled !== '0' && q.micEnabled !== 'false',
+        camEnabled: q.camEnabled !== '0' && q.camEnabled !== 'false',
+        screenSharing: q.screenSharing === '1' || q.screenSharing === 'true',
+      },
+      sendEvent
+    );
+
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded) return;
+      res.write(`: keepalive ${Date.now()}\n\n`);
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      detach();
+    });
+  });
+
   app.all('/api/*', async (req: Request, res: Response) => {
+    let parsedBody: Record<string, unknown> = {};
+    if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+      parsedBody = req.body as Record<string, unknown>;
+    } else if (typeof req.body === 'string' && req.body.trim().startsWith('{')) {
+      try {
+        const obj = JSON.parse(req.body);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+          parsedBody = obj as Record<string, unknown>;
+        }
+      } catch {
+        parsedBody = {};
+      }
+    }
+
     const result = await handleApiRequest({
       method: req.method,
       pathname: req.path,
       query: normalizeQuery(req.query),
-      body:
-        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-          ? (req.body as Record<string, unknown>)
-          : {},
+      body: parsedBody,
       headers: req.headers,
       apiKey: process.env.GEMINI_API_KEY,
     });

@@ -470,6 +470,135 @@
         "section",
         "createdAt"
       ]
+    },
+    "CallRoomPeer": {
+      "title": "CallRoomPeer",
+      "description": "Live WebRTC room presence record for multi-user voice and video rooms.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "peerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "inCall": {
+          "type": "boolean"
+        },
+        "callType": {
+          "type": "string",
+          "enum": ["video", "voice", "listen"]
+        },
+        "micEnabled": {
+          "type": "boolean"
+        },
+        "camEnabled": {
+          "type": "boolean"
+        },
+        "screenSharing": {
+          "type": "boolean"
+        },
+        "joinedAtMs": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomId",
+        "peerId",
+        "uid",
+        "displayName",
+        "inCall",
+        "callType",
+        "micEnabled",
+        "camEnabled",
+        "screenSharing",
+        "joinedAtMs",
+        "updatedAt"
+      ]
+    },
+    "CallRoomSignal": {
+      "title": "CallRoomSignal",
+      "description": "Ephemeral WebRTC SDP offer/answer and batched ICE candidate signal for room peers.",
+      "type": "object",
+      "properties": {
+        "signalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromPeerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toPeerId": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "type": {
+          "type": "string",
+          "enum": ["offer", "answer", "ice", "bye", "ping"]
+        },
+        "sdpType": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "sdp": {
+          "type": "string",
+          "maxLength": 48000
+        },
+        "candidates": {
+          "type": "array",
+          "description": "Batched WebRTC ICE candidate objects (up to 48 per signal)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "signalId",
+        "roomId",
+        "fromPeerId",
+        "fromUid",
+        "type",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -508,6 +637,14 @@
     "/callRecords/{callId}": {
       "schema": { "$ref": "#/entities/CallRecord" },
       "description": "Encrypted WebRTC live audio/video call sessions with 5-day automatic retention."
+    },
+    "/callRooms/{roomId}/peers/{peerId}": {
+      "schema": { "$ref": "#/entities/CallRoomPeer" },
+      "description": "Live room presence docs for multi-user WebRTC calls."
+    },
+    "/callRooms/{roomId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/CallRoomSignal" },
+      "description": "Ephemeral WebRTC SDP and ICE candidate signaling docs per room."
     }
   }
 }

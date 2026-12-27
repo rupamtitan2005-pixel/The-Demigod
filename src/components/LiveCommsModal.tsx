@@ -9,9 +9,11 @@ import {
   ExternalLink,
   FileDown,
   FlipHorizontal2,
+  Headphones,
   Languages,
   Loader2,
   Lock,
+  LogIn,
   Mic,
   MicOff,
   MonitorUp,
@@ -25,14 +27,17 @@ import {
   ShieldCheck,
   Square,
   Trash2,
+  Users,
   Video,
   VideoOff,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
   buildConferenceRoomId,
   buildConferenceRoomUrl,
+  normalizeCallRoomId,
   TRANSLATION_LANGUAGES,
   translateTextAi,
 } from '../utils/ai';
@@ -62,12 +67,23 @@ import {
   type SpeechPlayerState,
 } from '../utils/speech';
 import {
+  createFirestoreCallBridge,
   logCloudCallRecord,
   RETENTION_DAYS,
   subscribeToCallRecords,
+  updateCloudCallRecord,
   type CloudCallRecord,
 } from '../utils/firebase';
+import {
+  createStablePeerId,
+  formatJoinRoomInput,
+  WebRTCRoomClient,
+  type RemotePeerSessionState,
+  type RtcCallMode,
+  type RtcPeerPresence,
+} from '../utils/webrtc';
 import { downloadTextFile } from '../utils/storage';
+import { RemotePeerTile } from './RemotePeerTile';
 import { VoiceRecorderButton } from './VoiceRecorderButton';
 
 export type CommsHubTab = 'call' | 'video' | 'translate';
@@ -166,11 +182,7 @@ export function LiveCommsModal({
   const [tab, setTab] = useState<CommsHubTab>(
     fixedMode === 'translate' ? 'translate' : context.initialTab ?? 'video'
   );
-  const [roomInput, setRoomInput] = useState(() => {
-    const digits = (context.roomLabel || '').replace(/\D/g, '');
-    if (digits.length === 6) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
-    return buildConferenceRoomId(context.roomLabel);
-  });
+  const [roomInput, setRoomInput] = useState(() => normalizeCallRoomId(context.roomLabel));
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -179,6 +191,18 @@ export function LiveCommsModal({
   const activeCallTypeRef = useRef<'video' | 'voice'>('video');
   const activeCallStartedAtRef = useRef<number | null>(null);
   const activeCallRoomRef = useRef<string>('');
+  const peakParticipantsRef = useRef<number>(1);
+  const lastContextRoomRef = useRef<string>(context.roomLabel);
+
+  // Multi-user WebRTC peer room state
+  const localPeerIdRef = useRef<string>(createStablePeerId(user?.uid));
+  const rtcClientRef = useRef<WebRTCRoomClient | null>(null);
+  const [roomRoster, setRoomRoster] = useState<RtcPeerPresence[]>([]);
+  const [remoteSessions, setRemoteSessions] = useState<RemotePeerSessionState[]>([]);
+  const [callModeActive, setCallModeActive] = useState<RtcCallMode>('video');
+  const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [pinnedPeerId, setPinnedPeerId] = useState<string | null>(null);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
   // Local media studio state (getUserMedia + getDisplayMedia)
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -206,6 +230,16 @@ export function LiveCommsModal({
   const [selectedCamId, setSelectedCamId] = useState('default');
   const [camPerm, setCamPerm] = useState<MediaPermissionState>('prompt');
   const [micPerm, setMicPerm] = useState<MediaPermissionState>('prompt');
+  const inLocalCallRef = useRef(inLocalCall);
+  const callModeActiveRef = useRef(callModeActive);
+  const micEnabledRef = useRef(micEnabled);
+  const camEnabledRef = useRef(camEnabled);
+  const screenSharingRef = useRef(screenSharing);
+  inLocalCallRef.current = inLocalCall;
+  callModeActiveRef.current = callModeActive;
+  micEnabledRef.current = micEnabled;
+  camEnabledRef.current = camEnabled;
+  screenSharingRef.current = screenSharing;
 
   // Live translation & voice interpreter state
   const [sourceCode, setSourceCode] = useState('auto');
@@ -314,10 +348,13 @@ export function LiveCommsModal({
       setTab('translate');
     } else if (fixedMode === 'video') {
       setTab(context.initialTab === 'call' ? 'call' : 'video');
-    } else {
-      setTab(context.initialTab ?? 'video');
+    } else if (context.initialTab) {
+      setTab(context.initialTab);
     }
-    setRoomInput(buildConferenceRoomId(context.roomLabel));
+    if (context.roomLabel && context.roomLabel !== lastContextRoomRef.current) {
+      lastContextRoomRef.current = context.roomLabel;
+      setRoomInput(normalizeCallRoomId(context.roomLabel));
+    }
     if (context.initialText) {
       setDraftText(context.initialText);
     }
@@ -330,6 +367,77 @@ export function LiveCommsModal({
       navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
     };
   }, [open, fixedMode, context.roomLabel, context.initialTab, context.initialText]);
+
+  // Real-time multi-user WebRTC room signaling (SSE + Firestore cross-device bridge)
+  const guestTag = localPeerIdRef.current.slice(-4).toUpperCase();
+  const localDisplayName =
+    user?.displayName?.trim() || user?.email?.split('@')[0] || `Agent ${guestTag}`;
+  const normalizedRoomKey = normalizeCallRoomId(roomInput || context.roomLabel);
+  const callViewActive = open && fixedMode !== 'translate' && (tab === 'call' || tab === 'video');
+
+  useEffect(() => {
+    if (!callViewActive) {
+      rtcClientRef.current?.destroy();
+      rtcClientRef.current = null;
+      setRoomRoster([]);
+      setRemoteSessions([]);
+      return;
+    }
+
+    const bridge = user && user.emailVerified ? createFirestoreCallBridge(user) : null;
+    const client = new WebRTCRoomClient({
+      roomId: normalizedRoomKey,
+      localPeerId: localPeerIdRef.current,
+      displayName: localDisplayName,
+      uid: user?.uid,
+      cloudBridge: bridge,
+      onRosterChange: (peers) => {
+        setRoomRoster(peers);
+        const liveCount = 1 + peers.filter((p) => p.inCall).length;
+        if (liveCount > peakParticipantsRef.current) {
+          peakParticipantsRef.current = liveCount;
+        }
+      },
+      onRemoteStatesChange: (states) => {
+        setRemoteSessions(states);
+        const liveCount = 1 + states.filter((s) => s.peer.inCall).length;
+        if (liveCount > peakParticipantsRef.current) {
+          peakParticipantsRef.current = liveCount;
+        }
+      },
+    });
+    rtcClientRef.current = client;
+    client.start();
+
+    if (inLocalCallRef.current) {
+      const currentStream = screenStreamRef.current || mediaStreamRef.current;
+      void client.setCallSession({
+        inCall: true,
+        callType: callModeActiveRef.current,
+        stream: currentStream,
+        micEnabled: micEnabledRef.current,
+        camEnabled: camEnabledRef.current,
+        screenSharing: screenSharingRef.current,
+      });
+    }
+
+    const onBeforeUnload = () => client.sendBeaconLeave();
+    window.addEventListener('beforeunload', onBeforeUnload);
+
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      if (rtcClientRef.current === client) {
+        rtcClientRef.current = null;
+      }
+      client.destroy();
+    };
+  }, [callViewActive, normalizedRoomKey]);
+
+  // Keep peer identity / Firestore bridge synchronized if user signs in mid-session
+  useEffect(() => {
+    const bridge = user && user.emailVerified ? createFirestoreCallBridge(user) : null;
+    rtcClientRef.current?.updateIdentity(localDisplayName, user?.uid, bridge);
+  }, [localDisplayName, user]);
 
   // Attach active MediaStream reliably after <video> mounts or mode switches
   useEffect(() => {
@@ -348,18 +456,6 @@ export function LiveCommsModal({
       setTrackStats('');
     }
   }, [inLocalCall, screenSharing, camEnabled]);
-
-  // Sync roomInput if a shared ?callRoom= invite link updates context.roomLabel
-  useEffect(() => {
-    if (!inLocalCall && context.roomLabel) {
-      const digits = context.roomLabel.replace(/\D/g, '');
-      setRoomInput(
-        digits.length === 6
-          ? `${digits.slice(0, 3)}-${digits.slice(3)}`
-          : buildConferenceRoomId(context.roomLabel)
-      );
-    }
-  }, [context.roomLabel, inLocalCall]);
 
   // Subscribe to recent encrypted call records when authenticated
   useEffect(() => {
@@ -454,19 +550,24 @@ export function LiveCommsModal({
         ? Math.max(1, Math.round((Date.now() - activeCallStartedAtRef.current) / 1000))
         : callSeconds;
       const doneId = activeCallIdRef.current;
-      const doneType = activeCallTypeRef.current;
-      const doneRoom = activeCallRoomRef.current || roomInput.trim() || 'meridian-room';
+      const participants = Math.max(1, peakParticipantsRef.current);
       activeCallIdRef.current = null;
       activeCallStartedAtRef.current = null;
-      void logCloudCallRecord(user, {
-        callId: doneId,
-        roomLabel: doneRoom,
-        callType: doneType,
+      void updateCloudCallRecord(doneId, {
         status: 'completed',
         durationSeconds: elapsedSec,
-        participantCount: 1,
+        participantCount: participants,
       });
     }
+    peakParticipantsRef.current = 1;
+    void rtcClientRef.current?.setCallSession({
+      inCall: false,
+      callType: callModeActiveRef.current,
+      stream: null,
+      micEnabled: true,
+      camEnabled: false,
+      screenSharing: false,
+    });
     stopAudioMeter();
     mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
     mediaStreamRef.current = null;
@@ -477,6 +578,8 @@ export function LiveCommsModal({
     }
     setInLocalCall(false);
     setScreenSharing(false);
+    setAutoplayBlocked(false);
+    setPinnedPeerId(null);
     setCallSeconds(0);
     setTrackStats('');
   }
@@ -691,7 +794,7 @@ export function LiveCommsModal({
     if (!navigator.mediaDevices?.getUserMedia) {
       setMediaError({
         title: 'Camera & microphone unavailable in this view',
-        hint: 'Your browser blocked direct device access inside this frame. Click "Open Room Tab" for full HD access.',
+        hint: 'Your browser blocked direct device access here. You can still click "Listen / View Only" to hear & view remote callers, or click "Open Room Tab".',
       });
       return;
     }
@@ -708,13 +811,38 @@ export function LiveCommsModal({
       prevStream?.getTracks().forEach((t) => t.stop());
       mediaStreamRef.current = stream;
       applyStreamEnhancements(stream, withVideo);
+      const nextMode: RtcCallMode = withVideo ? 'video' : 'voice';
+      setCallModeActive(nextMode);
       setMicEnabled(true);
       setCamEnabled(withVideo);
       setInLocalCall(true);
       startAudioMeter(stream);
-      if (user && !opts?.silent) {
+
+      const outboundStream = screenSharing && screenStreamRef.current ? screenStreamRef.current : stream;
+      if (inLocalCallRef.current && rtcClientRef.current) {
+        await rtcClientRef.current.updateLocalMedia({
+          stream: outboundStream,
+          callType: nextMode,
+          micEnabled: true,
+          camEnabled: withVideo,
+          screenSharing,
+        });
+      } else if (rtcClientRef.current) {
+        await rtcClientRef.current.setCallSession({
+          inCall: true,
+          callType: nextMode,
+          stream: outboundStream,
+          micEnabled: true,
+          camEnabled: withVideo,
+          screenSharing,
+        });
+      }
+
+      if (user && !opts?.silent && !activeCallIdRef.current) {
         const callId = `call-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-        const resolvedRoom = roomInput.trim() || buildConferenceRoomId(context.roomLabel);
+        const resolvedRoom = normalizeCallRoomId(roomInput || context.roomLabel);
+        const initialCount = 1 + roomRoster.filter((p) => p.inCall).length;
+        peakParticipantsRef.current = Math.max(peakParticipantsRef.current, initialCount);
         activeCallIdRef.current = callId;
         activeCallTypeRef.current = withVideo ? 'video' : 'voice';
         activeCallStartedAtRef.current = Date.now();
@@ -725,7 +853,7 @@ export function LiveCommsModal({
           callType: withVideo ? 'video' : 'voice',
           status: 'active',
           durationSeconds: 0,
-          participantCount: 1,
+          participantCount: initialCount,
         });
       }
       if (videoRef.current && !screenSharing) {
@@ -737,8 +865,8 @@ export function LiveCommsModal({
       if (!opts?.silent) {
         onNotify(
           withVideo
-            ? `Started encrypted ${VIDEO_QUALITY_PRESETS.find((p) => p.id === (opts?.preset ?? qualityPreset))?.label ?? 'HD'} WebRTC video session.`
-            : 'Started encrypted noise-suppressed WebRTC voice session.'
+            ? `Connected ${VIDEO_QUALITY_PRESETS.find((p) => p.id === (opts?.preset ?? qualityPreset))?.label ?? 'HD'} WebRTC video to room ${normalizedRoomKey}.`
+            : `Connected WebRTC voice call to room ${normalizedRoomKey}.`
         );
       }
     } catch (err) {
@@ -748,6 +876,26 @@ export function LiveCommsModal({
     } finally {
       setStartingMedia(false);
     }
+  };
+
+  const joinListenOnlySession = async () => {
+    setMediaError(null);
+    setCallModeActive('listen');
+    setMicEnabled(false);
+    setCamEnabled(false);
+    setInLocalCall(true);
+    setTrackStats('Listen / View Only');
+    if (rtcClientRef.current) {
+      await rtcClientRef.current.setCallSession({
+        inCall: true,
+        callType: 'listen',
+        stream: null,
+        micEnabled: false,
+        camEnabled: false,
+        screenSharing: false,
+      });
+    }
+    onNotify(`Joined room ${normalizedRoomKey} in Listen / View Only mode.`);
   };
 
   const requestPermissionsTest = async () => {
@@ -850,12 +998,19 @@ export function LiveCommsModal({
 
   const toggleMic = () => {
     const stream = mediaStreamRef.current;
-    if (!stream) return;
+    if (!stream || stream.getAudioTracks().length === 0) {
+      void startLocalMedia(camEnabled, { silent: true });
+      return;
+    }
     const next = !micEnabled;
     stream.getAudioTracks().forEach((t) => {
       t.enabled = next;
     });
     setMicEnabled(next);
+    void rtcClientRef.current?.updateLocalMedia({
+      stream: screenSharing ? screenStreamRef.current : stream,
+      micEnabled: next,
+    });
     if (!next && meterBarRef.current) {
       meterBarRef.current.style.width = '0%';
       meterPeakRef.current = 0;
@@ -864,18 +1019,31 @@ export function LiveCommsModal({
 
   const toggleCam = () => {
     const stream = mediaStreamRef.current;
-    if (!stream) return;
-    const tracks = stream.getVideoTracks();
-    if (tracks.length === 0) {
-      // Seamlessly upgrade audio-only session to video
+    if (!stream || stream.getVideoTracks().length === 0) {
+      // Seamlessly upgrade audio-only or listen-only session to video
       void startLocalMedia(true, { silent: true });
       return;
     }
+    const tracks = stream.getVideoTracks();
     const next = !camEnabled;
     tracks.forEach((t) => {
       t.enabled = next;
     });
     setCamEnabled(next);
+    void rtcClientRef.current?.updateLocalMedia({
+      stream: screenSharing ? screenStreamRef.current : stream,
+      camEnabled: next,
+      callType: next ? 'video' : 'voice',
+    });
+  };
+
+  const buildCombinedShareStream = (screenStream: MediaStream): MediaStream => {
+    const tracks = [...screenStream.getVideoTracks()];
+    const micAudio = mediaStreamRef.current?.getAudioTracks() ?? [];
+    for (const at of micAudio) {
+      tracks.push(at);
+    }
+    return new MediaStream(tracks);
   };
 
   const restoreCameraPreview = () => {
@@ -886,6 +1054,11 @@ export function LiveCommsModal({
     }
     const camTrack = baseStream?.getVideoTracks()[0];
     setTrackStats(camTrack ? formatTrackStats(camTrack.getSettings()) : 'Voice HD · 48 kHz');
+    void rtcClientRef.current?.updateLocalMedia({
+      stream: baseStream,
+      screenSharing: false,
+      camEnabled: Boolean(camTrack && camEnabledRef.current),
+    });
   };
 
   const toggleScreenShare = async () => {
@@ -913,13 +1086,19 @@ export function LiveCommsModal({
           // Ignore unsupported contentHint
         }
       }
-      screenStreamRef.current = screen;
+      const combined = buildCombinedShareStream(screen);
+      screenStreamRef.current = combined;
       setScreenSharing(true);
       setTrackStats(formatTrackStats(vTrack?.getSettings()));
       if (videoRef.current) {
-        videoRef.current.srcObject = screen;
+        videoRef.current.srcObject = combined;
         void videoRef.current.play().catch(() => {});
       }
+      await rtcClientRef.current?.updateLocalMedia({
+        stream: combined,
+        screenSharing: true,
+        callType: 'video',
+      });
       vTrack?.addEventListener('ended', () => {
         screenStreamRef.current = null;
         setScreenSharing(false);
@@ -931,6 +1110,15 @@ export function LiveCommsModal({
         setMediaError({ title: 'Screen share stopped or blocked', hint: info.hint });
       }
     }
+  };
+
+  const unlockRemoteAudio = () => {
+    setSpeakerMuted(false);
+    setAutoplayBlocked(false);
+    document.querySelectorAll('audio').forEach((el) => {
+      el.muted = false;
+      void el.play().catch(() => {});
+    });
   };
 
   const startRecognitionInstance = () => {
@@ -1255,7 +1443,7 @@ export function LiveCommsModal({
             <p className="font-mono text-[11px] text-slate-300 truncate">
               {fixedMode === 'translate'
                 ? 'Cross-browser HD voice transcription, live translation, and speech playback'
-                : `Room: ${roomId}${inLocalCall ? ` · Live ${formatDuration(callSeconds)}` : ''}`}
+                : `Room: ${roomId} · ${1 + roomRoster.length} in room${inLocalCall ? ` · Live ${formatDuration(callSeconds)}` : ''}`}
             </p>
           </div>
 
@@ -1294,290 +1482,430 @@ export function LiveCommsModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-[#F3F5F8] space-y-4">
-          {(tab === 'call' || tab === 'video') && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              {/* Left: Conference Room / Local Studio */}
-              <div className="lg:col-span-8 space-y-3">
-                {/* Numeric Room ID Create & Join Bar */}
-                <div className="bg-white border border-[#E2E6EA] rounded-xl p-3.5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                        Active Room Code
-                      </span>
-                      <span className="font-mono text-sm font-bold tracking-wider px-2.5 py-1 rounded-md bg-[#0B1220] text-[#6FD0DF] tabular-nums">
-                        {roomInput}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard
-                            ?.writeText(roomInput)
-                            .then(() => {
-                              setCopiedCode(true);
-                              onNotify(`Copied room code ${roomInput}`);
-                              window.setTimeout(() => setCopiedCode(false), 1800);
-                            })
-                            .catch(() => onNotify('Could not copy room code.'));
-                        }}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E6EA] bg-slate-50 hover:bg-slate-100 text-[11px] font-medium text-slate-700"
+          {(tab === 'call' || tab === 'video') && (() => {
+            const activeRemoteSessions = remoteSessions.filter((s) => s.peer.inCall);
+            const lobbyRemotePeers = roomRoster.filter((p) => !p.inCall);
+            const pinnedRemote = pinnedPeerId
+              ? activeRemoteSessions.find((s) => s.peer.peerId === pinnedPeerId) ?? null
+              : null;
+            const otherRemoteSessions = pinnedRemote
+              ? activeRemoteSessions.filter((s) => s.peer.peerId !== pinnedRemote.peer.peerId)
+              : activeRemoteSessions;
+            const totalGridCount = activeRemoteSessions.length + 1;
+
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                {/* Left: Conference Room / Multi-User WebRTC Stage */}
+                <div className="lg:col-span-8 space-y-3">
+                  {/* Room ID Create, Copy & Join Bar */}
+                  <div className="bg-white border border-[#E2E6EA] rounded-xl p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Active Room ID
+                        </span>
+                        <span
+                          data-testid="active-room-code"
+                          className="font-mono text-sm font-bold tracking-wider px-2.5 py-1 rounded-md bg-[#0B1220] text-[#6FD0DF] tabular-nums"
+                        >
+                          {roomInput}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard
+                              ?.writeText(roomInput)
+                              .then(() => {
+                                setCopiedCode(true);
+                                onNotify(`Copied room code ${roomInput}`);
+                                window.setTimeout(() => setCopiedCode(false), 1800);
+                              })
+                              .catch(() => onNotify('Could not copy room code.'));
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#E2E6EA] bg-slate-50 hover:bg-slate-100 text-[11px] font-medium text-slate-700"
+                        >
+                          {copiedCode ? (
+                            <Check className="h-3 w-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          {copiedCode ? 'Copied' : 'Copy Code'}
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const newCode = generateNumericRoomCode();
+                            setRoomInput(newCode);
+                            setJoinCodeInput('');
+                            void navigator.clipboard?.writeText(newCode).catch(() => {});
+                            onNotify(`Created numeric conference Room ID: ${newCode}`);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-semibold whitespace-nowrap"
+                        >
+                          <Radio className="h-3.5 w-3.5" />
+                          Create Room ID
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyRoomLink()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#E2E6EA] bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+                        >
+                          {copiedRoom ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          {copiedRoom ? 'Link Copied' : 'Invite Link'}
+                        </button>
+                        <a
+                          href={roomUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#E2E6EA] bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium whitespace-nowrap"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Open Tab
+                        </a>
+                      </div>
+                    </div>
+
+                    {/* Join by Numeric Code or Named Room */}
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = joinCodeInput.trim();
+                        if (!trimmed) {
+                          onNotify('Enter a 6-digit Room ID (e.g. 482-910) or room name.');
+                          return;
+                        }
+                        const digitsOnly = trimmed.replace(/[-\s]/g, '');
+                        if (/^\d+$/.test(digitsOnly) && digitsOnly.length !== 6) {
+                          onNotify('Numeric room codes must be 6 digits (e.g. 482-910).');
+                          return;
+                        }
+                        const formatted = formatJoinRoomInput(trimmed);
+                        setRoomInput(formatted);
+                        setJoinCodeInput('');
+                        onNotify(`Joined room ${formatted}. Syncing participants...`);
+                      }}
+                      className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-[#E2E6EA]"
+                    >
+                      <label
+                        htmlFor="numeric-join-code"
+                        className="text-xs font-medium text-slate-600 whitespace-nowrap"
                       >
-                        {copiedCode ? (
-                          <Check className="h-3 w-3 text-emerald-600" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                        {copiedCode ? 'Copied' : 'Copy Code'}
+                        Join Room Code / Name:
+                      </label>
+                      <input
+                        id="numeric-join-code"
+                        type="text"
+                        maxLength={48}
+                        value={joinCodeInput}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (/^[\d\-\s]*$/.test(raw)) {
+                            const digits = raw.replace(/\D/g, '').slice(0, 6);
+                            setJoinCodeInput(
+                              digits.length > 3 ? `${digits.slice(0, 3)}-${digits.slice(3)}` : digits
+                            );
+                          } else {
+                            setJoinCodeInput(raw);
+                          }
+                        }}
+                        placeholder="482-910 or room name"
+                        aria-label="Enter 6-digit room code or room name to join"
+                        className="w-56 max-w-full font-mono text-sm font-semibold tracking-wider placeholder:tracking-normal placeholder:font-normal text-center border border-[#E2E6EA] rounded-md px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-[#0F4C5C] tabular-nums"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!joinCodeInput.trim()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 hover:bg-black disabled:opacity-40 text-white text-xs font-semibold transition-colors"
+                      >
+                        <LogIn className="h-3.5 w-3.5" />
+                        Join Room
                       </button>
+                      <span className="text-[11px] text-slate-500">
+                        All teammates entering this same Room ID sync live.
+                      </span>
+                    </form>
+
+                    {/* Live Room Lobby & Active Participants Strip */}
+                    <div
+                      data-testid="room-participants-bar"
+                      className="pt-2.5 border-t border-[#E2E6EA] flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 mr-1">
+                          <Users className="h-3.5 w-3.5 text-[#0F4C5C]" />
+                          In Room ({1 + roomRoster.length}):
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-100 border border-[#E2E6EA] text-[11px] font-medium text-slate-800">
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              inLocalCall ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                            }`}
+                          />
+                          {localDisplayName} (You{inLocalCall ? ` · ${callModeActive === 'listen' ? 'Listening' : 'Live'}` : ''})
+                        </span>
+                        {roomRoster.map((peer) => (
+                          <span
+                            key={peer.peerId}
+                            data-testid={`roster-peer-${peer.peerId}`}
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-medium ${
+                              peer.inCall
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                : 'bg-white border-[#E2E6EA] text-slate-700'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                peer.inCall ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'
+                              }`}
+                            />
+                            <span className="truncate max-w-[120px]">{peer.displayName}</span>
+                            <span className="text-[10px] opacity-75">
+                              {peer.inCall ? (peer.callType === 'voice' ? 'Voice' : peer.callType === 'listen' ? 'Listening' : 'Video') : 'Lobby'}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+
+                      {!inLocalCall && activeRemoteSessions.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void startLocalMedia(tab !== 'call')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold animate-pulse"
+                        >
+                          <Phone className="h-3 w-3" />
+                          Join Active Call ({activeRemoteSessions.length} live)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Native Encrypted WebRTC Security Banner */}
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
+                    <div className="flex items-center gap-2">
+                      <Lock className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                      <span className="font-semibold">Encrypted Peer-to-Peer WebRTC</span>
+                      <span className="text-emerald-800/80 hidden sm:inline">
+                        DTLS-SRTP · Multi-user mesh
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono text-emerald-800">
+                      Auto-purge: {RETENTION_DAYS} days
+                    </span>
+                  </div>
+
+                  {/* Permission status & quality bar */}
+                  <div className="bg-white border border-[#E2E6EA] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ShieldCheck className="h-3.5 w-3.5 text-[#0F4C5C] shrink-0" />
+                      <span
+                        className={`font-mono px-1.5 py-0.5 rounded border ${
+                          camPerm === 'granted'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : camPerm === 'denied'
+                              ? 'bg-red-50 text-red-800 border-red-200'
+                              : 'bg-slate-50 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        Cam: {camPerm === 'granted' ? 'Allowed' : camPerm === 'denied' ? 'Blocked' : camPerm === 'prompt' ? 'Ask' : 'Ready'}
+                      </span>
+                      <span
+                        className={`font-mono px-1.5 py-0.5 rounded border ${
+                          micPerm === 'granted'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : micPerm === 'denied'
+                              ? 'bg-red-50 text-red-800 border-red-200'
+                              : 'bg-slate-50 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        Mic: {micPerm === 'granted' ? 'Allowed' : micPerm === 'denied' ? 'Blocked' : micPerm === 'prompt' ? 'Ask' : 'Ready'}
+                      </span>
+                      {(camPerm !== 'granted' || micPerm !== 'granted') && (
+                        <button
+                          type="button"
+                          onClick={() => void requestPermissionsTest()}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#0F4C5C]/30 text-[#0F4C5C] hover:bg-[#0F4C5C]/5 font-medium"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Allow Devices
+                        </button>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const newCode = generateNumericRoomCode();
-                          setRoomInput(newCode);
-                          setJoinCodeInput('');
-                          void navigator.clipboard?.writeText(newCode).catch(() => {});
-                          onNotify(`Created numeric conference Room ID: ${newCode}`);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-semibold whitespace-nowrap"
+                      <span className="text-slate-500">Quality</span>
+                      <select
+                        value={qualityPreset}
+                        onChange={(e) => handleChangeQuality(e.target.value as VideoQualityPreset)}
+                        aria-label="Video quality preset"
+                        className="text-[11px] font-medium border border-[#E2E6EA] rounded px-1.5 py-0.5 bg-[#F8FAFC] text-slate-800"
                       >
-                        <Radio className="h-3.5 w-3.5" />
-                        Create Room ID
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyRoomLink()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#E2E6EA] bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
-                      >
-                        {copiedRoom ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        {copiedRoom ? 'Link Copied' : 'Invite Link'}
-                      </button>
-                      <a
-                        href={roomUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#E2E6EA] bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium whitespace-nowrap"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        Open Tab
-                      </a>
+                        {VIDEO_QUALITY_PRESETS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
 
-                  {/* Join by Numeric Code */}
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const digits = joinCodeInput.replace(/\D/g, '');
-                      if (digits.length !== 6) {
-                        onNotify('Enter a valid 6-digit numeric Room ID (e.g. 482-910).');
-                        return;
-                      }
-                      const formatted = `${digits.slice(0, 3)}-${digits.slice(3)}`;
-                      setRoomInput(formatted);
-                      if (user) {
-                        void logCloudCallRecord(user, {
-                          callId: `join-${Date.now()}-${digits}`,
-                          roomLabel: formatted,
-                          callType: tab === 'call' ? 'voice' : 'video',
-                          status: 'initiated',
-                          durationSeconds: 0,
-                          participantCount: 2,
-                        });
-                      }
-                      onNotify(`Joined conference room ${formatted}. Press Start Voice or Video Call to connect.`);
-                      setJoinCodeInput('');
-                    }}
-                    className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-[#E2E6EA]"
-                  >
-                    <label
-                      htmlFor="numeric-join-code"
-                      className="text-xs font-medium text-slate-600 whitespace-nowrap"
+                  {mediaError && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1.5"
                     >
-                      Join with Numeric Code:
-                    </label>
-                    <input
-                      id="numeric-join-code"
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={7}
-                      value={joinCodeInput}
-                      onChange={(e) => {
-                        const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
-                        setJoinCodeInput(
-                          digits.length > 3 ? `${digits.slice(0, 3)}-${digits.slice(3)}` : digits
-                        );
-                      }}
-                      placeholder="e.g. 482-910"
-                      aria-label="Enter 6-digit numeric room code to join"
-                      className="w-36 font-mono text-sm font-semibold tracking-widest text-center border border-[#E2E6EA] rounded-md px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-[#0F4C5C] tabular-nums"
-                    />
-                    <button
-                      type="submit"
-                      disabled={joinCodeInput.replace(/\D/g, '').length !== 6}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900 hover:bg-black disabled:opacity-40 text-white text-xs font-semibold transition-colors"
-                    >
-                      <Phone className="h-3.5 w-3.5" />
-                      Join Room
-                    </button>
-                    <span className="text-[11px] text-slate-500">
-                      Share the 6-digit code with teammates so they can join directly.
-                    </span>
-                  </form>
-                </div>
-
-                {/* Native Encrypted WebRTC Security Banner */}
-                <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
-                  <div className="flex items-center gap-2">
-                    <Lock className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
-                    <span className="font-semibold">Native Encrypted WebRTC</span>
-                    <span className="text-emerald-800/80 hidden sm:inline">
-                      DTLS-SRTP media encryption · Zero duration limits · Peer-to-peer direct
-                    </span>
-                  </div>
-                  <span className="text-[11px] font-mono text-emerald-800">
-                    Auto-purge: {RETENTION_DAYS} days
-                  </span>
-                </div>
-
-                {/* Permission status & quality bar */}
-                <div className="bg-white border border-[#E2E6EA] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <ShieldCheck className="h-3.5 w-3.5 text-[#0F4C5C] shrink-0" />
-                    <span
-                      className={`font-mono px-1.5 py-0.5 rounded border ${
-                        camPerm === 'granted'
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                          : camPerm === 'denied'
-                            ? 'bg-red-50 text-red-800 border-red-200'
-                            : 'bg-slate-50 text-slate-600 border-slate-200'
-                      }`}
-                    >
-                      Cam: {camPerm === 'granted' ? 'Allowed' : camPerm === 'denied' ? 'Blocked' : camPerm === 'prompt' ? 'Ask' : 'Ready'}
-                    </span>
-                    <span
-                      className={`font-mono px-1.5 py-0.5 rounded border ${
-                        micPerm === 'granted'
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                          : micPerm === 'denied'
-                            ? 'bg-red-50 text-red-800 border-red-200'
-                            : 'bg-slate-50 text-slate-600 border-slate-200'
-                      }`}
-                    >
-                      Mic: {micPerm === 'granted' ? 'Allowed' : micPerm === 'denied' ? 'Blocked' : micPerm === 'prompt' ? 'Ask' : 'Ready'}
-                    </span>
-                    {(camPerm !== 'granted' || micPerm !== 'granted') && (
-                      <button
-                        type="button"
-                        onClick={() => void requestPermissionsTest()}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#0F4C5C]/30 text-[#0F4C5C] hover:bg-[#0F4C5C]/5 font-medium"
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                        Allow Devices
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-slate-500">Quality</span>
-                    <select
-                      value={qualityPreset}
-                      onChange={(e) => handleChangeQuality(e.target.value as VideoQualityPreset)}
-                      aria-label="Video quality preset"
-                      className="text-[11px] font-medium border border-[#E2E6EA] rounded px-1.5 py-0.5 bg-[#F8FAFC] text-slate-800"
-                    >
-                      {VIDEO_QUALITY_PRESETS.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {mediaError && (
-                  <div
-                    role="alert"
-                    className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1.5"
-                  >
-                    <p className="font-semibold">{mediaError.title}</p>
-                    <p className="text-amber-800/90 leading-relaxed">{mediaError.hint}</p>
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => void requestPermissionsTest()}
-                        className="px-2.5 py-1 rounded bg-amber-900 text-white text-[11px] font-medium hover:bg-amber-800"
-                      >
-                        Retry Permissions
-                      </button>
-                      <a
-                        href={roomUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-2.5 py-1 rounded border border-amber-400 bg-white text-amber-900 text-[11px] font-medium hover:bg-amber-100/50"
-                      >
-                        Open Room Tab
-                      </a>
-                    </div>
-                  </div>
-                )}
-
-                <div className="rounded-lg overflow-hidden border border-[#E2E6EA] bg-[#0B1220] flex flex-col">
-                    <div className="relative aspect-video min-h-[280px] flex items-center justify-center bg-[#0B1220] overflow-hidden">
-                      <video
-                        ref={videoRef}
-                        autoPlay
-                        muted
-                        playsInline
-                        className={`w-full h-full object-cover transition-opacity duration-200 ${
-                          inLocalCall && (camEnabled || screenSharing)
-                            ? 'opacity-100'
-                            : 'opacity-0 pointer-events-none absolute'
-                        } ${mirrorCam && !screenSharing ? 'scale-x-[-1]' : ''}`}
-                      />
-                      {inLocalCall && trackStats && (
-                        <span className="absolute top-3 left-3 px-2 py-0.5 rounded bg-slate-950/75 text-[#6FD0DF] font-mono text-[10px] border border-white/10">
-                          {screenSharing ? 'Screen' : 'Live'} · {trackStats}
-                        </span>
-                      )}
-                      {inLocalCall && camEnabled && !screenSharing && (
+                      <p className="font-semibold">{mediaError.title}</p>
+                      <p className="text-amber-800/90 leading-relaxed">{mediaError.hint}</p>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={() => setMirrorCam((v) => !v)}
-                          title="Mirror camera preview"
-                          aria-label="Toggle mirror camera"
-                          className="absolute top-3 right-3 p-1.5 rounded bg-slate-950/75 text-white/90 hover:text-white border border-white/10"
+                          onClick={() => void requestPermissionsTest()}
+                          className="px-2.5 py-1 rounded bg-amber-900 text-white text-[11px] font-medium hover:bg-amber-800"
                         >
-                          <FlipHorizontal2 className="h-3.5 w-3.5" />
+                          Retry Permissions
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => void joinListenOnlySession()}
+                          className="px-2.5 py-1 rounded bg-[#0F4C5C] text-white text-[11px] font-medium hover:bg-[#0A3642]"
+                        >
+                          Join Listen / View Only
+                        </button>
+                        <a
+                          href={roomUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1 rounded border border-amber-400 bg-white text-amber-900 text-[11px] font-medium hover:bg-amber-100/50"
+                        >
+                          Open Room Tab
+                        </a>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Conference Stage Container */}
+                  <div className="rounded-lg overflow-hidden border border-[#E2E6EA] bg-[#0B1220] flex flex-col">
+                    {autoplayBlocked && (
+                      <div className="bg-amber-500/20 border-b border-amber-400/40 px-3 py-2 flex items-center justify-between gap-2 text-xs text-amber-100">
+                        <span>Browser paused remote call audio until user confirmation.</span>
+                        <button
+                          type="button"
+                          onClick={unlockRemoteAudio}
+                          className="px-2.5 py-1 rounded bg-amber-400 text-slate-950 font-semibold text-[11px]"
+                        >
+                          Tap to Enable Audio
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="p-2.5 space-y-2.5 bg-[#0B1220]">
+                      {/* Pinned Remote Spotlight if any */}
+                      {pinnedRemote && (
+                        <RemotePeerTile
+                          session={pinnedRemote}
+                          speakerMuted={speakerMuted}
+                          pinned
+                          onTogglePin={(id) => setPinnedPeerId((prev) => (prev === id ? null : id))}
+                          onAutoplayBlocked={() => setAutoplayBlocked(true)}
+                        />
                       )}
-                      {(!inLocalCall || (!camEnabled && !screenSharing)) && (
-                        <div className="text-center space-y-2 p-6">
-                          <div className="h-14 w-14 mx-auto rounded-full bg-[#0F4C5C]/40 border border-[#6FD0DF]/40 flex items-center justify-center">
-                            {tab === 'call' ? (
-                              <Phone className="h-6 w-6 text-[#6FD0DF]" />
-                            ) : (
-                              <Video className="h-6 w-6 text-[#6FD0DF]" />
-                            )}
-                          </div>
-                          <p className="text-sm font-medium text-white">
-                            {inLocalCall
-                              ? 'Camera off · Audio session active'
-                              : `Ready for local ${tab === 'call' ? 'voice briefing' : 'video & screen briefing'}`}
-                          </p>
-                          <p className="text-xs text-slate-400">
-                            {inLocalCall
-                              ? `Duration ${formatDuration(callSeconds)} · Noise suppression active`
-                              : 'Noise suppression, echo cancellation, and smooth HD scaling are enabled automatically.'}
-                          </p>
+
+                      <div
+                        className={`grid gap-2.5 ${
+                          totalGridCount === 1
+                            ? 'grid-cols-1'
+                            : totalGridCount === 2 && !pinnedRemote
+                              ? 'grid-cols-1 md:grid-cols-2'
+                              : 'grid-cols-1 sm:grid-cols-2'
+                        }`}
+                      >
+                        {/* Remote Active Participants */}
+                        {otherRemoteSessions.map((session) => (
+                          <RemotePeerTile
+                            key={session.peer.peerId}
+                            session={session}
+                            speakerMuted={speakerMuted}
+                            pinned={false}
+                            onTogglePin={(id) => setPinnedPeerId((prev) => (prev === id ? null : id))}
+                            onAutoplayBlocked={() => setAutoplayBlocked(true)}
+                          />
+                        ))}
+
+                        {/* Local Studio Tile */}
+                        <div
+                          className={`relative w-full rounded-lg overflow-hidden border border-white/10 bg-[#10192B] flex items-center justify-center ${
+                            totalGridCount === 1
+                              ? 'min-h-[210px] sm:min-h-[260px] sm:aspect-video'
+                              : 'min-h-[190px] sm:min-h-0 sm:aspect-video'
+                          }`}
+                        >
+                          <video
+                            ref={videoRef}
+                            autoPlay
+                            muted
+                            playsInline
+                            className={`w-full h-full object-cover transition-opacity duration-200 ${
+                              inLocalCall && (camEnabled || screenSharing)
+                                ? 'opacity-100'
+                                : 'opacity-0 pointer-events-none absolute'
+                            } ${mirrorCam && !screenSharing ? 'scale-x-[-1]' : ''}`}
+                          />
+                          {inLocalCall && (
+                            <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-slate-950/75 text-[#6FD0DF] font-mono text-[10px] border border-white/10">
+                              You · {screenSharing ? 'Screen' : callModeActive === 'listen' ? 'Listen-Only' : callModeActive === 'voice' ? 'Voice' : 'Live'}
+                              {trackStats ? ` · ${trackStats}` : ''}
+                            </span>
+                          )}
+                          {inLocalCall && camEnabled && !screenSharing && (
+                            <button
+                              type="button"
+                              onClick={() => setMirrorCam((v) => !v)}
+                              title="Mirror camera preview"
+                              aria-label="Toggle mirror camera"
+                              className="absolute top-2.5 right-2.5 p-1.5 rounded bg-slate-950/75 text-white/90 hover:text-white border border-white/10"
+                            >
+                              <FlipHorizontal2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {(!inLocalCall || (!camEnabled && !screenSharing)) && (
+                            <div className="text-center space-y-2 p-5">
+                              <div className="h-12 w-12 mx-auto rounded-full bg-[#0F4C5C]/40 border border-[#6FD0DF]/40 flex items-center justify-center">
+                                {callModeActive === 'listen' && inLocalCall ? (
+                                  <Headphones className="h-5 w-5 text-[#6FD0DF]" />
+                                ) : tab === 'call' ? (
+                                  <Phone className="h-5 w-5 text-[#6FD0DF]" />
+                                ) : (
+                                  <Video className="h-5 w-5 text-[#6FD0DF]" />
+                                )}
+                              </div>
+                              <p className="text-sm font-medium text-white">
+                                {inLocalCall
+                                  ? callModeActive === 'listen'
+                                    ? 'Listen & View Only · Connected to room'
+                                    : 'Camera off · Audio session active'
+                                  : activeRemoteSessions.length > 0
+                                    ? `${activeRemoteSessions.length} agent${activeRemoteSessions.length > 1 ? 's' : ''} live in room ${normalizedRoomKey}`
+                                    : `Ready in room ${normalizedRoomKey} (${tab === 'call' ? 'Voice' : 'Video'} mode)`}
+                              </p>
+                              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                                {inLocalCall
+                                  ? activeRemoteSessions.length > 0
+                                    ? `Duration ${formatDuration(callSeconds)} · Synced with ${activeRemoteSessions.length} peer${activeRemoteSessions.length > 1 ? 's' : ''}`
+                                    : lobbyRemotePeers.length > 0
+                                      ? `${lobbyRemotePeers.length} peer in lobby · Waiting for them to press Start Call`
+                                      : `Duration ${formatDuration(callSeconds)} · Waiting for teammates to join ${normalizedRoomKey}`
+                                  : 'Press Start Call below so other agents in this room sync audio & video live.'}
+                              </p>
+                            </div>
+                          )}
                         </div>
-                      )}
+                      </div>
                     </div>
 
                     {/* Device selectors + live 60fps mic level bar */}
@@ -1624,6 +1952,7 @@ export function LiveCommsModal({
                       )}
                     </div>
 
+                    {/* Call Action Controls */}
                     <div className="bg-slate-900 border-t border-white/10 px-4 py-3 flex flex-wrap items-center justify-center gap-2">
                       {!inLocalCall ? (
                         <>
@@ -1631,7 +1960,11 @@ export function LiveCommsModal({
                             type="button"
                             disabled={startingMedia}
                             onClick={() => void startLocalMedia(false)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146478] disabled:opacity-60 text-white text-xs font-medium"
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium disabled:opacity-60 ${
+                              tab === 'call'
+                                ? 'bg-[#0F4C5C] hover:bg-[#146478] text-white'
+                                : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-white/15'
+                            }`}
                           >
                             {startingMedia ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Phone className="h-3.5 w-3.5" />}
                             Start Voice Call
@@ -1640,10 +1973,23 @@ export function LiveCommsModal({
                             type="button"
                             disabled={startingMedia}
                             onClick={() => void startLocalMedia(true)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white text-slate-900 hover:bg-slate-100 disabled:opacity-60 text-xs font-medium"
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium disabled:opacity-60 ${
+                              tab === 'video'
+                                ? 'bg-white text-slate-900 hover:bg-slate-100'
+                                : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border border-white/15'
+                            }`}
                           >
                             {startingMedia ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Video className="h-3.5 w-3.5" />}
                             Start HD Video Call
+                          </button>
+                          <button
+                            type="button"
+                            disabled={startingMedia}
+                            onClick={() => void joinListenOnlySession()}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-white/10 text-xs font-medium"
+                          >
+                            <Headphones className="h-3.5 w-3.5 text-[#6FD0DF]" />
+                            Listen / View Only
                           </button>
                         </>
                       ) : (
@@ -1656,7 +2002,7 @@ export function LiveCommsModal({
                             }`}
                           >
                             {micEnabled ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-                            {micEnabled ? 'Mute' : 'Unmute'}
+                            {callModeActive === 'listen' ? 'Enable Mic' : micEnabled ? 'Mute' : 'Unmute'}
                           </button>
                           <button
                             type="button"
@@ -1680,6 +2026,17 @@ export function LiveCommsModal({
                           </button>
                           <button
                             type="button"
+                            onClick={() => setSpeakerMuted((m) => !m)}
+                            aria-label={speakerMuted ? 'Unmute call speaker' : 'Mute call speaker'}
+                            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium ${
+                              speakerMuted ? 'bg-amber-600 text-white hover:bg-amber-700' : 'bg-slate-700 text-white hover:bg-slate-600'
+                            }`}
+                          >
+                            {speakerMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                            {speakerMuted ? 'Speaker Off' : 'Speaker On'}
+                          </button>
+                          <button
+                            type="button"
                             onClick={stopAllMedia}
                             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium"
                           >
@@ -1691,54 +2048,75 @@ export function LiveCommsModal({
                     </div>
                   </div>
 
-                {/* Recent Call Records (Auto-purged after 5 days) */}
-                <div className="bg-white border border-[#E2E6EA] rounded-lg overflow-hidden">
-                  <div className="px-4 py-2.5 bg-[#F8F9FA] border-b border-[#E2E6EA] flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
-                      <Clock className="h-3.5 w-3.5 text-[#0F4C5C]" />
-                      Recent Call Records
-                    </h3>
-                    <span className="text-[11px] text-slate-500">
-                      Automatically purged from database after {RETENTION_DAYS} days
-                    </span>
-                  </div>
-                  {!user ? (
-                    <p className="px-4 py-3 text-xs text-slate-500">
-                      Sign in to sync encrypted call records across devices. Local WebRTC calling works without an account.
-                    </p>
-                  ) : callRecords.length === 0 ? (
-                    <p className="px-4 py-3 text-xs text-slate-500">
-                      No recent calls logged in the last {RETENTION_DAYS} days.
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-[#E2E6EA] max-h-48 overflow-y-auto">
-                      {callRecords.slice(0, 12).map((rec) => (
-                        <div
-                          key={rec.id}
-                          className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <p className="font-medium text-slate-900 truncate flex items-center gap-1.5">
-                              {rec.callType === 'voice' ? (
-                                <Phone className="h-3 w-3 text-[#0F4C5C] shrink-0" />
-                              ) : (
-                                <Video className="h-3 w-3 text-[#0F4C5C] shrink-0" />
-                              )}
-                              <span className="font-mono truncate">{rec.roomLabel}</span>
-                            </p>
-                            <p className="text-[11px] text-slate-500 truncate">
-                              {rec.callerName} · {rec.status} · {new Date(rec.createdAtIso).toLocaleString()}
-                            </p>
-                          </div>
-                          <span className="font-mono text-[11px] text-slate-600 tabular-nums shrink-0">
-                            {rec.durationSeconds ? formatDuration(rec.durationSeconds) : 'Active'}
-                          </span>
-                        </div>
-                      ))}
+                  {/* Recent Call Records (Auto-purged after 5 days) */}
+                  <div className="bg-white border border-[#E2E6EA] rounded-lg overflow-hidden">
+                    <div className="px-4 py-2.5 bg-[#F8F9FA] border-b border-[#E2E6EA] flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 text-[#0F4C5C]" />
+                        Recent Call Records
+                      </h3>
+                      <span className="text-[11px] text-slate-500">
+                        Automatically purged from database after {RETENTION_DAYS} days
+                      </span>
                     </div>
-                  )}
+                    {!user ? (
+                      <p className="px-4 py-3 text-xs text-slate-500">
+                        Sign in to save encrypted call history across devices. Live multi-user WebRTC calling works right away without signing in.
+                      </p>
+                    ) : callRecords.length === 0 ? (
+                      <p className="px-4 py-3 text-xs text-slate-500">
+                        No recent calls logged in the last {RETENTION_DAYS} days.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-[#E2E6EA] max-h-52 overflow-y-auto">
+                        {callRecords.slice(0, 12).map((rec) => {
+                          const normalizedRecRoom = normalizeCallRoomId(rec.roomLabel);
+                          return (
+                            <div
+                              key={rec.id}
+                              className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-medium text-slate-900 truncate flex items-center gap-1.5">
+                                  {rec.callType === 'voice' ? (
+                                    <Phone className="h-3 w-3 text-[#0F4C5C] shrink-0" />
+                                  ) : (
+                                    <Video className="h-3 w-3 text-[#0F4C5C] shrink-0" />
+                                  )}
+                                  <span className="font-mono truncate">{normalizedRecRoom}</span>
+                                  {rec.participantCount && rec.participantCount > 1 && (
+                                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                                      {rec.participantCount} peers
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {rec.callerName} · {rec.status} · {new Date(rec.createdAtIso).toLocaleString()}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+                                  {rec.durationSeconds ? formatDuration(rec.durationSeconds) : rec.status === 'completed' ? '00:01' : 'Active'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRoomInput(normalizedRecRoom);
+                                    setTab(rec.callType === 'voice' ? 'call' : 'video');
+                                    onNotify(`Switched to room ${normalizedRecRoom}.`);
+                                  }}
+                                  className="px-2 py-1 rounded border border-[#E2E6EA] bg-slate-50 hover:bg-slate-100 text-[11px] font-medium text-[#0F4C5C]"
+                                >
+                                  Rejoin
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
 
               {/* Right: Live Translation Sidecar */}
               <div className="lg:col-span-4 bg-white border border-[#E2E6EA] rounded-lg p-4 space-y-3">
@@ -2000,7 +2378,8 @@ export function LiveCommsModal({
                 )}
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {tab === 'translate' && (
             <div className="space-y-4">

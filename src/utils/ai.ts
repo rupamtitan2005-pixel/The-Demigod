@@ -301,13 +301,29 @@ export async function translateTextAi(payload: {
   return postJson<TranslateResponse>('/api/ai/translate', payload);
 }
 
-export function buildConferenceRoomId(label: string): string {
-  const cleaned = label
-    .trim()
+export function normalizeCallRoomId(label: string): string {
+  const raw = (label || '').trim();
+  const sixDigits = raw.match(/^(?:room\s*)?(\d{3})[-\s]?(\d{3})$/i);
+  if (sixDigits) {
+    return `${sixDigits[1]}-${sixDigits[2]}`;
+  }
+  if (/^MeridianDesk-/i.test(raw)) {
+    const suffix = raw
+      .replace(/^MeridianDesk-/i, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    return `MeridianDesk-${suffix || 'Command-Briefing'}`;
+  }
+  const cleaned = raw
     .replace(/[^a-zA-Z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 40);
   return `MeridianDesk-${cleaned || 'Command-Briefing'}`;
+}
+
+export function buildConferenceRoomId(label: string): string {
+  return normalizeCallRoomId(label);
 }
 
 export function buildConferenceRoomUrl(roomId: string, audioOnly = false): string {

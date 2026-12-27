@@ -3102,7 +3102,7 @@ export default function App() {
                 context={{
                   ...commsContext,
                   roomLabel: commsContext.roomLabel || activeCase?.code || 'meridian-command',
-                  initialTab: 'video',
+                  initialTab: commsContext.initialTab || 'video',
                 }}
                 onClose={() => handleNavigate('overview')}
                 onNotify={notify}
