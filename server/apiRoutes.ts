@@ -1,7 +1,8 @@
 import { GoogleGenAI } from '@google/genai/web';
+import { computeOrbitalTrack, type TleRecord } from '../src/utils/orbital';
 
 export const PERMISSIONS_POLICY_HEADER =
-  'camera=(self), microphone=(self), display-capture=(self), autoplay=(self), clipboard-write=(self)';
+  'camera=(self), microphone=(self), geolocation=(self), display-capture=(self), autoplay=(self), clipboard-write=(self)';
 
 export interface ApiRequestInput {
   method: string;
@@ -2475,6 +2476,728 @@ Generate:
       const msg = err instanceof Error ? err.message : 'Unable to reach World Bank Open Data API.';
       return { status: 502, data: { error: msg } };
     }
+  }
+
+  // Verified Global Multi-Domain Live Tracking Feed:
+  // - Aircraft: ADSB.lol global hubs + publicly broadcast military/government ADS-B (optional ?lat=&lng=&dist= viewport scan)
+  // - Vessels: Finnish Transport & Communications Agency Digitraffic Marine AIS + ship registry metadata
+  // - Satellites: WhereTheISS (exact NORAD 25544) + NASA/NORAD TLE Keplerian propagation (tle.ivanstanojevic.me)
+  // - Reference Chokepoints: Clearly labeled unclassified corridors (military submarine telemetry is classified worldwide)
+  if (method === 'GET' && pathname === '/api/live/tracks') {
+    const nowUnix = Math.floor(Date.now() / 1000);
+    const qLat = query.lat !== undefined ? Number(query.lat) : NaN;
+    const qLng = query.lng !== undefined ? Number(query.lng) : NaN;
+    const qDist = query.dist !== undefined ? Math.min(250, Math.max(50, Number(query.dist) || 250)) : 250;
+    const isViewportScan = Number.isFinite(qLat) && Number.isFinite(qLng) && Math.abs(qLat) <= 90 && Math.abs(qLng) <= 180;
+
+    interface LiveTrackPoint {
+      lat: number;
+      lng: number;
+      timestamp: string;
+      label?: string;
+    }
+
+    interface LiveTrackRecord {
+      id: string;
+      callsign: string;
+      type: 'flight' | 'satellite' | 'vessel' | 'submarine';
+      lat: number;
+      lng: number;
+      heading: number;
+      speedKnots: number;
+      altitudeMeters: number;
+      originCountry: string;
+      organization?: string;
+      registration?: string;
+      aircraftOrVesselType?: string;
+      destination?: string;
+      imo?: string;
+      mmsi?: string;
+      squawk?: string;
+      military?: boolean;
+      routeLabel: string;
+      etaUtc: string;
+      lastContactUtc: string;
+      source: string;
+      verifiedLive: boolean;
+      status: string;
+      path: LiveTrackPoint[];
+    }
+
+    // Small 20-second in-memory cache for full global sweeps (respectful to open public feeds)
+    const globalCacheKey = '__meridian_global_tracks_cache_v2__';
+    const g = globalThis as unknown as Record<string, { ts: number; data: unknown } | undefined>;
+    if (!isViewportScan && g[globalCacheKey] && Date.now() - g[globalCacheKey]!.ts < 20_000) {
+      return { status: 200, data: g[globalCacheKey]!.data };
+    }
+
+    const AIRLINE_ORG: Record<string, string> = {
+      DAL: 'Delta Air Lines',
+      UAL: 'United Airlines',
+      AAL: 'American Airlines',
+      SWA: 'Southwest Airlines',
+      JBU: 'JetBlue Airways',
+      BAW: 'British Airways',
+      RYR: 'Ryanair',
+      EZY: 'easyJet',
+      DLH: 'Lufthansa',
+      AFR: 'Air France',
+      KLM: 'KLM Royal Dutch',
+      UAE: 'Emirates',
+      QTR: 'Qatar Airways',
+      ETD: 'Etihad Airways',
+      SVA: 'Saudia',
+      THY: 'Turkish Airlines',
+      IGO: 'IndiGo',
+      AIC: 'Air India',
+      VTI: 'Vistara',
+      SIA: 'Singapore Airlines',
+      MAS: 'Malaysia Airlines',
+      CPA: 'Cathay Pacific',
+      ANA: 'All Nippon Airways',
+      JAL: 'Japan Airlines',
+      KAL: 'Korean Air',
+      CCA: 'Air China',
+      CSN: 'China Southern',
+      QFA: 'Qantas',
+      JST: 'Jetstar',
+      TAM: 'LATAM Brasil',
+      GLO: 'GOL Linhas Aéreas',
+      SAA: 'South African Airways',
+      ETH: 'Ethiopian Airlines',
+      FDX: 'FedEx Express',
+      UPS: 'UPS Airlines',
+      CLX: 'Cargolux',
+      QAF: 'Qatar Amiri Flight (Gov/Mil)',
+      RCH: 'USAF Air Mobility Command (Mil)',
+      RRR: 'Royal Air Force (Mil)',
+      CNV: 'US Navy Transport (Mil)',
+      GAF: 'German Air Force (Mil)',
+      FAF: 'French Air Force (Mil)',
+      MMF: 'NATO Multinational MRTT (Mil)',
+      CFC: 'Royal Canadian Air Force (Mil)',
+      ASY: 'Royal Australian Air Force (Mil)',
+      IAM: 'Italian Air Force (Mil)',
+      NATO: 'NATO AWACS / Command (Mil)',
+    };
+
+    const SHIP_TYPE_LABEL = (code: number): string => {
+      if (code >= 80 && code <= 89) return 'Tanker';
+      if (code >= 70 && code <= 79) return 'Cargo / Container';
+      if (code >= 60 && code <= 69) return 'Passenger / Ferry';
+      if (code >= 50 && code <= 59) return 'Special Craft / Tug / SAR';
+      if (code === 35) return 'Military Ops (Public AIS)';
+      if (code === 36 || code === 37) return 'Sailing / Pleasure';
+      if (code === 30) return 'Fishing Vessel';
+      if (code >= 40 && code <= 49) return 'High-Speed Craft';
+      return 'Commercial Vessel';
+    };
+
+    const decodeOrgFromCallsign = (cs: string, isMil: boolean): string => {
+      const prefix3 = cs.slice(0, 3).toUpperCase();
+      if (AIRLINE_ORG[prefix3]) return AIRLINE_ORG[prefix3];
+      const prefix4 = cs.slice(0, 4).toUpperCase();
+      if (AIRLINE_ORG[prefix4]) return AIRLINE_ORG[prefix4];
+      if (isMil) return 'Public Military / State Aircraft';
+      return 'Civil Aviation Operator';
+    };
+
+    const projectForward = (
+      lat: number,
+      lng: number,
+      headingDeg: number,
+      speedKnots: number,
+      baseUnix: number,
+      minutesList: number[]
+    ): LiveTrackPoint[] => {
+      const R = 6371;
+      const brng = (headingDeg * Math.PI) / 180;
+      const lat1 = (lat * Math.PI) / 180;
+      const lng1 = (lng * Math.PI) / 180;
+      const pts: LiveTrackPoint[] = [
+        { lat: Number(lat.toFixed(4)), lng: Number(lng.toFixed(4)), timestamp: new Date(baseUnix * 1000).toISOString(), label: 'Live Fix' },
+      ];
+      const speedKmh = Math.max(0, speedKnots * 1.852);
+      if (speedKmh < 1) return pts;
+      for (const mins of minutesList) {
+        const distKm = (speedKmh * mins) / 60;
+        const dR = distKm / R;
+        const lat2 = Math.asin(
+          Math.sin(lat1) * Math.cos(dR) + Math.cos(lat1) * Math.sin(dR) * Math.cos(brng)
+        );
+        const lng2 =
+          lng1 +
+          Math.atan2(
+            Math.sin(brng) * Math.sin(dR) * Math.cos(lat1),
+            Math.cos(dR) - Math.sin(lat1) * Math.sin(lat2)
+          );
+        pts.push({
+          lat: Number(((lat2 * 180) / Math.PI).toFixed(4)),
+          lng: Number((((((lng2 * 180) / Math.PI) + 540) % 360) - 180).toFixed(4)),
+          timestamp: new Date((baseUnix + mins * 60) * 1000).toISOString(),
+          label: mins >= 60 ? `+${Math.round(mins / 60)}h` : `+${mins}m`,
+        });
+      }
+      return pts;
+    };
+
+    const tracks: LiveTrackRecord[] = [];
+    const seenAircraft = new Set<string>();
+    const feedStatus: Record<string, string> = {};
+    const orgCounts = { flights: 0, militaryFlights: 0, vessels: 0, satellites: 0, referenceCorridors: 0 };
+
+    const headers = { 'User-Agent': 'MeridianDesk/2.0 (OSINT Workbench)' };
+
+    // 1. Real Aircraft via ADSB.lol (global hubs + mil, or focused viewport scan)
+    const adsbHubs: Array<{ label: string; url: string; cap: number }> = isViewportScan
+      ? [
+          {
+            label: 'Viewport',
+            url: `https://api.adsb.lol/v2/point/${qLat.toFixed(2)}/${qLng.toFixed(2)}/${qDist}`,
+            cap: 140,
+          },
+        ]
+      : [
+          { label: 'Global Mil', url: 'https://api.adsb.lol/v2/mil', cap: 35 },
+          { label: 'Europe', url: 'https://api.adsb.lol/v2/point/50.0/10.0/250', cap: 24 },
+          { label: 'US East', url: 'https://api.adsb.lol/v2/point/40.7/-74.0/250', cap: 22 },
+          { label: 'US West', url: 'https://api.adsb.lol/v2/point/34.0/-118.2/250', cap: 18 },
+          { label: 'Middle East', url: 'https://api.adsb.lol/v2/point/25.2/55.3/250', cap: 18 },
+          { label: 'South Asia', url: 'https://api.adsb.lol/v2/point/22.5/78.9/250', cap: 18 },
+          { label: 'SE Asia', url: 'https://api.adsb.lol/v2/point/1.35/103.8/250', cap: 18 },
+          { label: 'East Asia', url: 'https://api.adsb.lol/v2/point/35.6/139.7/250', cap: 20 },
+          { label: 'Oceania', url: 'https://api.adsb.lol/v2/point/-33.8/151.2/250', cap: 14 },
+          { label: 'South America', url: 'https://api.adsb.lol/v2/point/-23.5/-46.6/250', cap: 14 },
+          { label: 'Africa', url: 'https://api.adsb.lol/v2/point/-26.2/28.0/250', cap: 14 },
+        ];
+
+    const orbitTimestamps = Array.from({ length: 13 }, (_, i) => nowUnix + i * 300).join(',');
+
+    // Fire all upstream org feeds concurrently!
+    const [adsbResults, aisLocRes, aisMetaRes, issNowRes, issPathRes, tleSatResults] =
+      await Promise.all([
+        Promise.allSettled(
+          adsbHubs.map((hub) =>
+            fetch(hub.url, { headers, signal: AbortSignal.timeout(5500) }).then((r) =>
+              r.ok ? r.json() : null
+            )
+          )
+        ),
+        isViewportScan
+          ? Promise.resolve({ status: 'skipped' as const })
+          : fetch('https://meri.digitraffic.fi/api/ais/v1/locations', {
+              headers,
+              signal: AbortSignal.timeout(6000),
+            }).then(async (r) => (r.ok ? { status: 'ok' as const, json: await r.json() } : { status: 'err' as const })).catch(() => ({ status: 'err' as const })),
+        isViewportScan
+          ? Promise.resolve({ status: 'skipped' as const })
+          : fetch('https://meri.digitraffic.fi/api/ais/v1/vessels', {
+              headers,
+              signal: AbortSignal.timeout(6000),
+            }).then(async (r) => (r.ok ? { status: 'ok' as const, json: await r.json() } : { status: 'err' as const })).catch(() => ({ status: 'err' as const })),
+        fetch('https://api.wheretheiss.at/v1/satellites/25544', {
+          headers,
+          signal: AbortSignal.timeout(4500),
+        }).then(async (r) => (r.ok ? { status: 'ok' as const, json: await r.json() } : { status: 'err' as const })).catch(() => ({ status: 'err' as const })),
+        fetch(
+          `https://api.wheretheiss.at/v1/satellites/25544/positions?timestamps=${orbitTimestamps}&units=kilometers`,
+          { headers, signal: AbortSignal.timeout(4500) }
+        ).then(async (r) => (r.ok ? { status: 'ok' as const, json: await r.json() } : { status: 'err' as const })).catch(() => ({ status: 'err' as const })),
+        Promise.allSettled(
+          ['SENTINEL', 'LANDSAT', 'NOAA', 'TIANGONG', 'HUBBLE'].map((q) =>
+            fetch(`https://tle.ivanstanojevic.me/api/tle/?search=${encodeURIComponent(q)}&page-size=5`, {
+              headers,
+              signal: AbortSignal.timeout(5000),
+            }).then((r) => (r.ok ? r.json() : null))
+          )
+        ),
+      ]);
+
+    // Parse ADSB.lol Aircraft
+    let liveHubSuccess = 0;
+    adsbResults.forEach((res, hubIdx) => {
+      if (res.status !== 'fulfilled' || !res.value) return;
+      const body = res.value as {
+        now?: number;
+        ac?: Array<{
+          hex?: string;
+          flight?: string;
+          r?: string;
+          t?: string;
+          desc?: string;
+          lat?: number;
+          lon?: number;
+          alt_baro?: number | 'ground';
+          alt_geom?: number;
+          gs?: number;
+          track?: number;
+          squawk?: string;
+          dbFlags?: number;
+          seen_pos?: number;
+        }>;
+      };
+      const acList = Array.isArray(body.ac) ? body.ac : [];
+      if (acList.length > 0) liveHubSuccess += 1;
+
+      const cap = adsbHubs[hubIdx].cap;
+      let added = 0;
+      for (const ac of acList) {
+        if (added >= cap) break;
+        if (typeof ac.lat !== 'number' || typeof ac.lon !== 'number') continue;
+        if (ac.alt_baro === 'ground') continue;
+        const hex = String(ac.hex || '').trim().toUpperCase();
+        if (!hex || seenAircraft.has(hex)) continue;
+
+        const callsign = String(ac.flight || ac.r || hex).trim() || hex;
+        const isMil = Boolean((ac.dbFlags ?? 0) & 1) || adsbHubs[hubIdx].label === 'Global Mil';
+        const altFt =
+          typeof ac.alt_baro === 'number'
+            ? ac.alt_baro
+            : typeof ac.alt_geom === 'number'
+              ? ac.alt_geom
+              : 30000;
+        const speedKt = typeof ac.gs === 'number' ? Math.round(ac.gs) : 0;
+        if (speedKt < 45 && !isMil) continue; // skip parked / taxiing
+
+        const heading = typeof ac.track === 'number' ? Math.round(((ac.track % 360) + 360) % 360) : 0;
+        const seenUnix = Math.round(nowUnix - (typeof ac.seen_pos === 'number' ? ac.seen_pos : 0));
+        const org = decodeOrgFromCallsign(callsign, isMil);
+
+        seenAircraft.add(hex);
+        added += 1;
+        orgCounts.flights += 1;
+        if (isMil) orgCounts.militaryFlights += 1;
+
+        tracks.push({
+          id: `flt-${hex}`,
+          callsign,
+          type: 'flight',
+          lat: Number(ac.lat.toFixed(4)),
+          lng: Number(ac.lon.toFixed(4)),
+          heading,
+          speedKnots: speedKt,
+          altitudeMeters: Math.max(0, Math.round(altFt * 0.3048)),
+          originCountry: adsbHubs[hubIdx].label,
+          organization: org,
+          registration: ac.r ? String(ac.r) : undefined,
+          aircraftOrVesselType: ac.t ? String(ac.t) : ac.desc ? String(ac.desc) : undefined,
+          squawk: ac.squawk ? String(ac.squawk) : undefined,
+          military: isMil,
+          routeLabel: `${isMil ? 'MIL/STATE' : 'CIVIL'} ADS-B · ${ac.t || 'Aircraft'} · FL${Math.round(altFt / 100)} (${adsbHubs[hubIdx].label})`,
+          etaUtc: new Date((seenUnix + 3600) * 1000).toISOString(),
+          lastContactUtc: new Date(seenUnix * 1000).toISOString(),
+          source: 'ADSB.lol Open Network (Live)',
+          verifiedLive: true,
+          status: isMil ? 'Mil/Gov Live' : 'Airborne Live',
+          path: projectForward(ac.lat, ac.lon, heading, speedKt, seenUnix, [15, 30, 45, 60]),
+        });
+      }
+    });
+    feedStatus.flights = liveHubSuccess > 0 ? `live (${orgCounts.flights} ac / ${liveHubSuccess} regions)` : 'unavailable';
+
+    // Parse Digitraffic Marine AIS Vessels (joined with registry metadata)
+    if (aisLocRes.status === 'ok') {
+      try {
+        const metaMap = new Map<
+          number,
+          { name?: string; imo?: number; callSign?: string; destination?: string; draught?: number; shipType?: number }
+        >();
+        if (aisMetaRes.status === 'ok' && Array.isArray(aisMetaRes.json)) {
+          for (const m of aisMetaRes.json as Array<Record<string, unknown>>) {
+            const mmsi = Number(m.mmsi);
+            if (Number.isFinite(mmsi)) {
+              metaMap.set(mmsi, {
+                name: typeof m.name === 'string' ? m.name.trim() : undefined,
+                imo: typeof m.imo === 'number' && m.imo > 0 ? m.imo : undefined,
+                callSign: typeof m.callSign === 'string' ? m.callSign.trim() : undefined,
+                destination: typeof m.destination === 'string' ? m.destination.trim() : undefined,
+                draught: typeof m.draught === 'number' ? m.draught : undefined,
+                shipType: typeof m.shipType === 'number' ? m.shipType : undefined,
+              });
+            }
+          }
+        }
+        const features = Array.isArray((aisLocRes.json as { features?: unknown[] })?.features)
+          ? ((aisLocRes.json as { features: Array<Record<string, unknown>> }).features)
+          : [];
+
+        // Prioritize moving named vessels with destination metadata
+        const candidates = features
+          .filter((f) => {
+            const geom = f.geometry as { coordinates?: number[] } | undefined;
+            const props = f.properties as { sog?: number } | undefined;
+            return Array.isArray(geom?.coordinates) && geom!.coordinates!.length >= 2 && (props?.sog ?? 0) >= 2.0;
+          })
+          .sort((a, b) => {
+            const ma = metaMap.get(Number(a.mmsi));
+            const mb = metaMap.get(Number(b.mmsi));
+            const sa = (ma?.name ? 2 : 0) + (ma?.destination ? 1 : 0);
+            const sb = (mb?.name ? 2 : 0) + (mb?.destination ? 1 : 0);
+            return sb - sa;
+          })
+          .slice(0, 75);
+
+        for (const f of candidates) {
+          const mmsi = Number(f.mmsi);
+          const coords = (f.geometry as { coordinates: [number, number] }).coordinates;
+          const props = f.properties as {
+            sog?: number;
+            cog?: number;
+            heading?: number;
+            timestampExternal?: number;
+          };
+          const lng = coords[0];
+          const lat = coords[1];
+          const sog = typeof props.sog === 'number' ? Number(props.sog.toFixed(1)) : 0;
+          const heading =
+            typeof props.heading === 'number' && props.heading < 360
+              ? Math.round(props.heading)
+              : typeof props.cog === 'number'
+                ? Math.round(((props.cog % 360) + 360) % 360)
+                : 0;
+          const meta = metaMap.get(mmsi);
+          const name = meta?.name || `MMSI ${mmsi}`;
+          const vesselType = meta?.shipType ? SHIP_TYPE_LABEL(meta.shipType) : 'Commercial Vessel';
+          const tsUnix = props.timestampExternal ? Math.round(props.timestampExternal / 1000) : nowUnix;
+          const dest = meta?.destination || 'Baltic / North Sea Corridor';
+
+          orgCounts.vessels += 1;
+          tracks.push({
+            id: `ves-${mmsi}`,
+            callsign: name,
+            type: 'vessel',
+            lat: Number(lat.toFixed(4)),
+            lng: Number(lng.toFixed(4)),
+            heading,
+            speedKnots: sog,
+            altitudeMeters: 0,
+            originCountry: 'Nordic / Baltic AIS',
+            organization: 'Digitraffic Marine AIS (Fintraffic)',
+            mmsi: String(mmsi),
+            imo: meta?.imo ? String(meta.imo) : undefined,
+            registration: meta?.callSign || undefined,
+            aircraftOrVesselType: vesselType,
+            destination: dest,
+            routeLabel: `${vesselType}${meta?.destination ? ` → ${meta.destination}` : ''}${meta?.imo ? ` · IMO ${meta.imo}` : ''}`,
+            etaUtc: new Date((tsUnix + 6 * 3600) * 1000).toISOString(),
+            lastContactUtc: new Date(tsUnix * 1000).toISOString(),
+            source: 'Fintraffic Digitraffic AIS (Live)',
+            verifiedLive: true,
+            status: 'Underway Live',
+            path: projectForward(lat, lng, heading, sog, tsUnix, [30, 60, 120, 180]),
+          });
+        }
+        feedStatus.vessels = `live (${orgCounts.vessels} AIS ships)`;
+      } catch {
+        feedStatus.vessels = 'parse_error';
+      }
+    } else if (aisLocRes.status === 'skipped') {
+      feedStatus.vessels = 'viewport_mode';
+    } else {
+      feedStatus.vessels = 'unavailable';
+    }
+
+    // Parse Exact ISS (NORAD 25544)
+    const seenSatIds = new Set<number>();
+    if (issNowRes.status === 'ok' && issNowRes.json) {
+      try {
+        const iss = issNowRes.json as {
+          latitude?: number;
+          longitude?: number;
+          altitude?: number;
+          velocity?: number;
+          visibility?: string;
+          timestamp?: number;
+        };
+        let path: LiveTrackPoint[] = [];
+        if (issPathRes.status === 'ok' && Array.isArray(issPathRes.json)) {
+          path = (issPathRes.json as Array<{ latitude?: number; longitude?: number; timestamp?: number }>)
+            .filter((p) => typeof p.latitude === 'number' && typeof p.longitude === 'number')
+            .map((p, idx) => ({
+              lat: Number((p.latitude as number).toFixed(4)),
+              lng: Number((p.longitude as number).toFixed(4)),
+              timestamp: new Date(((p.timestamp || nowUnix) as number) * 1000).toISOString(),
+              label: idx === 0 ? 'Live Fix' : `+${idx * 5}m`,
+            }));
+        }
+        if (typeof iss.latitude === 'number' && typeof iss.longitude === 'number') {
+          let heading = 51;
+          if (path.length >= 2) {
+            const dLon = ((path[1].lng - path[0].lng) * Math.PI) / 180;
+            const lat1 = (path[0].lat * Math.PI) / 180;
+            const lat2 = (path[1].lat * Math.PI) / 180;
+            const y = Math.sin(dLon) * Math.cos(lat2);
+            const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+            heading = Math.round(((Math.atan2(y, x) * 180) / Math.PI + 360) % 360);
+          }
+          seenSatIds.add(25544);
+          orgCounts.satellites += 1;
+          tracks.push({
+            id: 'sat-iss-25544',
+            callsign: 'ISS (ZARYA · 25544)',
+            type: 'satellite',
+            lat: Number(iss.latitude.toFixed(4)),
+            lng: Number(iss.longitude.toFixed(4)),
+            heading,
+            speedKnots: Math.round((iss.velocity || 27600) * 0.539957),
+            altitudeMeters: Math.round((iss.altitude || 420) * 1000),
+            originCountry: 'International (LEO)',
+            organization: 'NASA / Roscosmos / ESA / JAXA / CSA',
+            aircraftOrVesselType: 'Crewed Orbital Station',
+            routeLabel: `LEO Orbit · ${iss.visibility || 'sunlit'} · 92.9 min period`,
+            etaUtc: new Date((nowUnix + 5574) * 1000).toISOString(),
+            lastContactUtc: new Date(((iss.timestamp || nowUnix) as number) * 1000).toISOString(),
+            source: 'WhereTheISS / NORAD 25544 (Live)',
+            verifiedLive: true,
+            status: 'Live Orbital Lock',
+            path,
+          });
+        }
+      } catch {
+        // continue to TLE sats
+      }
+    }
+
+    // Parse NASA/NORAD TLE Satellites (Sentinel, Landsat, NOAA, Tiangong, Hubble)
+    const inferSatAgency = (name: string): string => {
+      const up = name.toUpperCase();
+      if (up.includes('SENTINEL')) return 'ESA / Copernicus EU';
+      if (up.includes('LANDSAT')) return 'NASA / USGS';
+      if (up.includes('NOAA')) return 'NOAA (US)';
+      if (up.includes('TIANGONG') || up.includes('CSS')) return 'CNSA (China)';
+      if (up.includes('HUBBLE') || up.includes('HST')) return 'NASA / ESA';
+      return 'NORAD Space Catalog';
+    };
+
+    for (const res of tleSatResults) {
+      if (res.status !== 'fulfilled' || !res.value) continue;
+      const members = Array.isArray((res.value as { member?: unknown[] }).member)
+        ? ((res.value as { member: TleRecord[] }).member)
+        : [];
+      for (const m of members) {
+        if (!m?.satelliteId || seenSatIds.has(m.satelliteId)) continue;
+        if (orgCounts.satellites >= 22) break;
+        const prop = computeOrbitalTrack(m, nowUnix, 300, 11);
+        if (!prop) continue;
+        seenSatIds.add(m.satelliteId);
+        orgCounts.satellites += 1;
+        const agency = inferSatAgency(m.name);
+        tracks.push({
+          id: `sat-${m.satelliteId}`,
+          callsign: `${m.name.trim()} (${m.satelliteId})`,
+          type: 'satellite',
+          lat: prop.state.lat,
+          lng: prop.state.lng,
+          heading: prop.state.headingDeg,
+          speedKnots: Math.round(prop.state.speedKmS * 1943.84),
+          altitudeMeters: Math.round(prop.state.altitudeKm * 1000),
+          originCountry: agency,
+          organization: agency,
+          aircraftOrVesselType: 'Earth Obs / Science Satellite',
+          routeLabel: `Live TLE Propagated · ${prop.state.altitudeKm} km alt · ${prop.state.speedKmS} km/s`,
+          etaUtc: new Date((nowUnix + 5400) * 1000).toISOString(),
+          lastContactUtc: new Date(nowUnix * 1000).toISOString(),
+          source: 'NASA/NORAD TLE (Live Propagated)',
+          verifiedLive: true,
+          status: 'Orbital Track Live',
+          path: prop.path,
+        });
+      }
+    }
+    feedStatus.satellites =
+      orgCounts.satellites > 0 ? `live (${orgCounts.satellites} satellites)` : 'unavailable';
+
+    // Global Strategic Maritime Chokepoint & Unclassified Submarine Reference Corridors
+    const refTime = new Date().toISOString();
+    const refTracks: LiveTrackRecord[] = [
+      {
+        id: 'mar-ref-hormuz',
+        callsign: 'CHOKPT · STRAIT OF HORMUZ',
+        type: 'vessel',
+        lat: 26.566,
+        lng: 56.25,
+        heading: 295,
+        speedKnots: 14,
+        altitudeMeters: 0,
+        originCountry: 'Persian Gulf',
+        organization: 'Reference Maritime Chokepoint (Unclassified)',
+        aircraftOrVesselType: 'Energy Transit Lane',
+        routeLabel: 'Fujairah -> Ras Tanura (~21% global oil transit lane)',
+        etaUtc: new Date((nowUnix + 18 * 3600) * 1000).toISOString(),
+        lastContactUtc: refTime,
+        source: 'Unclassified Chokepoint Model',
+        verifiedLive: false,
+        status: 'Reference Lane',
+        path: [
+          { lat: 25.12, lng: 56.36, timestamp: new Date((nowUnix - 3600 * 6) * 1000).toISOString(), label: 'Gulf of Oman' },
+          { lat: 26.566, lng: 56.25, timestamp: refTime, label: 'Hormuz Narrow' },
+          { lat: 26.64, lng: 50.16, timestamp: new Date((nowUnix + 18 * 3600) * 1000).toISOString(), label: 'Ras Tanura' },
+        ],
+      },
+      {
+        id: 'mar-ref-malacca',
+        callsign: 'CHOKPT · STRAIT OF MALACCA',
+        type: 'vessel',
+        lat: 1.25,
+        lng: 103.82,
+        heading: 120,
+        speedKnots: 15,
+        altitudeMeters: 0,
+        originCountry: 'Southeast Asia',
+        organization: 'Reference Maritime Chokepoint (Unclassified)',
+        aircraftOrVesselType: 'Container Trunk Route',
+        routeLabel: 'Port Klang -> Singapore -> South China Sea',
+        etaUtc: new Date((nowUnix + 12 * 3600) * 1000).toISOString(),
+        lastContactUtc: refTime,
+        source: 'Unclassified Chokepoint Model',
+        verifiedLive: false,
+        status: 'Reference Lane',
+        path: [
+          { lat: 3.0, lng: 100.75, timestamp: new Date((nowUnix - 3600 * 10) * 1000).toISOString(), label: 'North Malacca' },
+          { lat: 1.25, lng: 103.82, timestamp: refTime, label: 'Singapore Strait' },
+          { lat: 2.8, lng: 105.5, timestamp: new Date((nowUnix + 12 * 3600) * 1000).toISOString(), label: 'South China Sea' },
+        ],
+      },
+      {
+        id: 'mar-ref-suez',
+        callsign: 'CHOKPT · SUEZ / BAB EL-MANDEB',
+        type: 'vessel',
+        lat: 12.6,
+        lng: 43.4,
+        heading: 335,
+        speedKnots: 13,
+        altitudeMeters: 0,
+        originCountry: 'Red Sea Corridor',
+        organization: 'Reference Maritime Chokepoint (Unclassified)',
+        aircraftOrVesselType: 'Red Sea Transit Corridor',
+        routeLabel: 'Aden -> Bab el-Mandeb -> Suez Canal',
+        etaUtc: new Date((nowUnix + 72 * 3600) * 1000).toISOString(),
+        lastContactUtc: refTime,
+        source: 'Unclassified Chokepoint Model',
+        verifiedLive: false,
+        status: 'Reference Lane',
+        path: [
+          { lat: 12.6, lng: 43.4, timestamp: refTime, label: 'Bab el-Mandeb' },
+          { lat: 21.5, lng: 38.2, timestamp: new Date((nowUnix + 36 * 3600) * 1000).toISOString(), label: 'Central Red Sea' },
+          { lat: 29.96, lng: 32.55, timestamp: new Date((nowUnix + 72 * 3600) * 1000).toISOString(), label: 'Port Suez' },
+        ],
+      },
+      {
+        id: 'sub-ref-giuk',
+        callsign: 'SUB REF · GIUK GAP CORRIDOR',
+        type: 'submarine',
+        lat: 63.8,
+        lng: -12.4,
+        heading: 225,
+        speedKnots: 12,
+        altitudeMeters: -180,
+        originCountry: 'North Atlantic',
+        organization: 'Unclassified Reference Zone (Classified Real Ops)',
+        aircraftOrVesselType: 'Subsurface Watch Zone',
+        routeLabel: 'GIUK Gap Watch Corridor (Real military submarine positions are classified worldwide)',
+        etaUtc: new Date((nowUnix + 36 * 3600) * 1000).toISOString(),
+        lastContactUtc: refTime,
+        source: 'Reference Zone Only (Not Live Sub Telemetry)',
+        verifiedLive: false,
+        status: 'Classified Domain',
+        path: [
+          { lat: 65.4, lng: -8.2, timestamp: new Date((nowUnix - 12 * 3600) * 1000).toISOString(), label: 'North Sector' },
+          { lat: 63.8, lng: -12.4, timestamp: refTime, label: 'Mid Gap' },
+          { lat: 60.2, lng: -18.5, timestamp: new Date((nowUnix + 36 * 3600) * 1000).toISOString(), label: 'Atlantic Gate' },
+        ],
+      },
+    ];
+    if (!isViewportScan) {
+      tracks.push(...refTracks);
+      orgCounts.referenceCorridors = refTracks.length;
+    }
+
+    const payload = {
+      fetchedAt: new Date().toISOString(),
+      viewportScan: isViewportScan,
+      counts: orgCounts,
+      feedStatus,
+      note: 'Aircraft (ADSB.lol global civil + public military/state feeds), Vessels (Fintraffic Digitraffic Marine AIS registry), and Satellites (WhereTheISS NORAD 25544 + live NASA/NORAD TLE orbital propagation) are verified live feeds. Real-time military submarine locations and global commercial satellite-AIS beyond open regional authorities are restricted/classified.',
+      tracks,
+    };
+
+    if (!isViewportScan) {
+      g[globalCacheKey] = { ts: Date.now(), data: payload };
+    }
+
+    return { status: 200, data: payload };
+  }
+
+  // Live Global Hazards Overlay Feed: USGS M2.5+ Earthquakes + RainViewer Precipitation Radar
+  if (method === 'GET' && pathname === '/api/live/hazards') {
+    const headers = { 'User-Agent': 'MeridianDesk/2.0 (OSINT Workbench)' };
+    const [eqRes, rvRes] = await Promise.allSettled([
+      fetch('https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson', {
+        headers,
+        signal: AbortSignal.timeout(5500),
+      }).then((r) => (r.ok ? r.json() : null)),
+      fetch('https://api.rainviewer.com/public/weather-maps.json', {
+        headers,
+        signal: AbortSignal.timeout(4500),
+      }).then((r) => (r.ok ? r.json() : null)),
+    ]);
+
+    const earthquakes: Array<{
+      id: string;
+      title: string;
+      mag: number;
+      lat: number;
+      lng: number;
+      depthKm: number;
+      timeUtc: string;
+      url?: string;
+    }> = [];
+
+    if (eqRes.status === 'fulfilled' && eqRes.value) {
+      const features = Array.isArray((eqRes.value as { features?: unknown[] }).features)
+        ? ((eqRes.value as { features: Array<Record<string, unknown>> }).features)
+        : [];
+      for (const f of features.slice(0, 60)) {
+        const geom = f.geometry as { coordinates?: number[] } | undefined;
+        const props = f.properties as { title?: string; mag?: number; time?: number; url?: string } | undefined;
+        if (!geom?.coordinates || geom.coordinates.length < 2) continue;
+        earthquakes.push({
+          id: String(f.id || Math.random()),
+          title: String(props?.title || 'Seismic Event'),
+          mag: Number(props?.mag ?? 0),
+          lng: Number(geom.coordinates[0]),
+          lat: Number(geom.coordinates[1]),
+          depthKm: Number(geom.coordinates[2] ?? 0),
+          timeUtc: new Date(Number(props?.time ?? Date.now())).toISOString(),
+          url: typeof props?.url === 'string' ? props.url : undefined,
+        });
+      }
+    }
+
+    let radarTileTemplate: string | null = null;
+    let radarTimeUtc: string | null = null;
+    if (rvRes.status === 'fulfilled' && rvRes.value) {
+      const rv = rvRes.value as {
+        host?: string;
+        radar?: { past?: Array<{ path?: string; time?: number }> };
+      };
+      const past = rv.radar?.past;
+      const latest = Array.isArray(past) && past.length > 0 ? past[past.length - 1] : null;
+      if (rv.host && latest?.path) {
+        radarTileTemplate = `${rv.host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`;
+        radarTimeUtc = latest.time ? new Date(latest.time * 1000).toISOString() : null;
+      }
+    }
+
+    return {
+      status: 200,
+      data: {
+        fetchedAt: new Date().toISOString(),
+        earthquakes,
+        radarTileTemplate,
+        radarTimeUtc,
+      },
+    };
   }
 
   return {

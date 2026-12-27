@@ -72,6 +72,7 @@ import {
 } from '../utils/research';
 import { buildMaritimeAndInfraSummary } from '../utils/analytics';
 import { downloadTextFile } from '../utils/storage';
+import { downloadReportPdf } from '../utils/pdf';
 import { useAutocompleteSuggestions } from './useAutocompleteSuggestions';
 import type { CommsHubContext } from './LiveCommsModal';
 import { AiAutofillBar } from './AiAutofillBar';
@@ -203,12 +204,24 @@ export type RealTimeSatelliteFeedId =
   | 'none'
   | 'nasa-gibs-truecolor'
   | 'viirs-thermal'
-  | 'global-clouds';
+  | 'global-clouds'
+  | 'rainviewer-radar';
+
+export interface LiveEarthquakeItem {
+  id: string;
+  title: string;
+  mag: number;
+  lat: number;
+  lng: number;
+  depthKm: number;
+  timeUtc: string;
+  url?: string;
+}
 
 export interface RealTimeAsset {
   id: string;
   callsign: string;
-  type: 'Satellite' | 'Vessel' | 'Airborne' | 'Ground Unit';
+  type: 'Satellite' | 'Vessel' | 'Airborne' | 'Submarine' | 'Ground Unit';
   lat: number;
   lng: number;
   heading: number;
@@ -217,67 +230,31 @@ export interface RealTimeAsset {
   mission: string;
   status: 'Transmitting' | 'Surveillance' | 'Transit' | 'Standby';
   lastPingIso: string;
+  etaUtc?: string;
+  originCountry?: string;
+  organization?: string;
+  registration?: string;
+  aircraftOrVesselType?: string;
+  destination?: string;
+  imo?: string;
+  mmsi?: string;
+  squawk?: string;
+  military?: boolean;
+  source?: string;
+  verifiedLive?: boolean;
+  waypoints?: Array<{ lat: number; lng: number; timestamp: string; label?: string }>;
   trail: Array<{ lat: number; lng: number }>;
 }
 
-const INITIAL_REALTIME_ASSETS: RealTimeAsset[] = [
-  {
-    id: 'asset-sat-sentinel',
-    callsign: 'SENTINEL-2C (ESA/EU)',
-    type: 'Satellite',
-    lat: 52.48,
-    lng: 4.85,
-    heading: 198,
-    speedKnots: 14600,
-    altitudeMeters: 786000,
-    mission: 'High-Res Optical Earth Observation Pass',
-    status: 'Surveillance',
-    lastPingIso: new Date().toISOString(),
-    trail: [
-      { lat: 54.1, lng: 3.9 },
-      { lat: 53.3, lng: 4.4 },
-      { lat: 52.48, lng: 4.85 },
-    ],
-  },
-  {
-    id: 'asset-ais-tanker',
-    callsign: 'MV NORDIC MERIDIAN (AIS: 244780000)',
-    type: 'Vessel',
-    lat: 51.98,
-    lng: 3.82,
-    heading: 235,
-    speedKnots: 15.8,
-    altitudeMeters: 0,
-    mission: 'Commercial Energy Transit (Rotterdam Gateway)',
-    status: 'Transit',
-    lastPingIso: new Date().toISOString(),
-    trail: [
-      { lat: 52.05, lng: 4.12 },
-      { lat: 52.01, lng: 3.96 },
-      { lat: 51.98, lng: 3.82 },
-    ],
-  },
-  {
-    id: 'asset-sigint-recon',
-    callsign: 'ARES-91 (G550 CAEW Recon)',
-    type: 'Airborne',
-    lat: 51.75,
-    lng: 4.45,
-    heading: 85,
-    speedKnots: 420,
-    altitudeMeters: 12500,
-    mission: 'Regional SIGINT / Maritime Surveillance Orbit',
-    status: 'Surveillance',
-    lastPingIso: new Date().toISOString(),
-    trail: [
-      { lat: 51.65, lng: 3.95 },
-      { lat: 51.7, lng: 4.2 },
-      { lat: 51.75, lng: 4.45 },
-    ],
-  },
-];
+const INITIAL_REALTIME_ASSETS: RealTimeAsset[] = [];
 
-function RealTimeSatelliteTileLayer({ feed }: { feed: RealTimeSatelliteFeedId }) {
+function RealTimeSatelliteTileLayer({
+  feed,
+  radarTileTemplate,
+}: {
+  feed: RealTimeSatelliteFeedId;
+  radarTileTemplate?: string | null;
+}) {
   const map = useMap();
   const layerRef = useRef<google.maps.ImageMapType | null>(null);
 
@@ -293,6 +270,13 @@ function RealTimeSatelliteTileLayer({ feed }: { feed: RealTimeSatelliteFeedId })
     const today = new Date().toISOString().slice(0, 10);
     const layer = new google.maps.ImageMapType({
       getTileUrl: (coord, zoom) => {
+        if (feed === 'rainviewer-radar') {
+          if (!radarTileTemplate || zoom > 10) return '';
+          return radarTileTemplate
+            .replace('{z}', String(zoom))
+            .replace('{x}', String(coord.x))
+            .replace('{y}', String(coord.y));
+        }
         if (zoom > 9) return '';
         if (feed === 'nasa-gibs-truecolor') {
           return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/${today}/GoogleMapsCompatible_Level9/${zoom}/${coord.y}/${coord.x}.jpg`;
@@ -306,9 +290,9 @@ function RealTimeSatelliteTileLayer({ feed }: { feed: RealTimeSatelliteFeedId })
         return '';
       },
       tileSize: new google.maps.Size(256, 256),
-      opacity: 0.72,
+      opacity: feed === 'rainviewer-radar' ? 0.65 : 0.72,
       name: feed,
-      maxZoom: 9,
+      maxZoom: feed === 'rainviewer-radar' ? 10 : 9,
     });
 
     map.overlayMapTypes.insertAt(0, layer);
@@ -321,7 +305,263 @@ function RealTimeSatelliteTileLayer({ feed }: { feed: RealTimeSatelliteFeedId })
         layerRef.current = null;
       }
     };
-  }, [map, feed]);
+  }, [map, feed, radarTileTemplate]);
+
+  return null;
+}
+
+const GIS_TILE_LAYER_URLS: Record<string, { url: (z: number, x: number, y: number) => string; opacity: number; maxZoom: number }> = {
+  terrain_elev: {
+    url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/${z}/${y}/${x}`,
+    opacity: 0.42,
+    maxZoom: 15,
+  },
+  admin_country: {
+    url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/${z}/${y}/${x}`,
+    opacity: 0.9,
+    maxZoom: 16,
+  },
+  admin_state: {
+    url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/${z}/${y}/${x}`,
+    opacity: 0.75,
+    maxZoom: 16,
+  },
+  roads_net: {
+    url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/${z}/${y}/${x}`,
+    opacity: 0.85,
+    maxZoom: 17,
+  },
+  rail_net: {
+    url: (z, x, y) => `https://a.tiles.openrailwaymap.org/standard/${z}/${x}/${y}.png`,
+    opacity: 0.88,
+    maxZoom: 16,
+  },
+  rivers_water: {
+    url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Reference/MapServer/tile/${z}/${y}/${x}`,
+    opacity: 0.82,
+    maxZoom: 15,
+  },
+  maritime_ports: {
+    url: (z, x, y) => `https://tiles.openseamap.org/seamark/${z}/${x}/${y}.png`,
+    opacity: 0.95,
+    maxZoom: 17,
+  },
+};
+
+function GisTileOverlaysLayer({ activeGisLayers }: { activeGisLayers: string[] }) {
+  const map = useMap();
+  const mountedRef = useRef<Map<string, google.maps.ImageMapType>>(new Map());
+
+  useEffect(() => {
+    if (!map) return;
+
+    // Remove disabled overlays
+    mountedRef.current.forEach((layer, id) => {
+      if (!activeGisLayers.includes(id)) {
+        const idx = map.overlayMapTypes.getArray().indexOf(layer);
+        if (idx !== -1) map.overlayMapTypes.removeAt(idx);
+        mountedRef.current.delete(id);
+      }
+    });
+
+    // Mount newly enabled overlays
+    activeGisLayers.forEach((id) => {
+      const def = GIS_TILE_LAYER_URLS[id];
+      if (!def || mountedRef.current.has(id)) return;
+      const layer = new google.maps.ImageMapType({
+        getTileUrl: (coord, zoom) => {
+          if (zoom > def.maxZoom || coord.y < 0 || coord.y >= Math.pow(2, zoom)) return '';
+          const wrapX = ((coord.x % Math.pow(2, zoom)) + Math.pow(2, zoom)) % Math.pow(2, zoom);
+          return def.url(zoom, wrapX, coord.y);
+        },
+        tileSize: new google.maps.Size(256, 256),
+        opacity: def.opacity,
+        name: `gis-${id}`,
+        maxZoom: def.maxZoom,
+      });
+      map.overlayMapTypes.push(layer);
+      mountedRef.current.set(id, layer);
+    });
+  }, [map, activeGisLayers]);
+
+  useEffect(() => {
+    return () => {
+      if (!map) return;
+      mountedRef.current.forEach((layer) => {
+        const idx = map.overlayMapTypes.getArray().indexOf(layer);
+        if (idx !== -1) map.overlayMapTypes.removeAt(idx);
+      });
+      mountedRef.current.clear();
+    };
+  }, [map]);
+
+  return null;
+}
+
+const GLOBAL_SHIPPING_CORRIDORS: Array<{ name: string; color: string; path: Array<{ lat: number; lng: number }> }> = [
+  {
+    name: 'North Atlantic Trunk (Rotterdam – New York)',
+    color: '#38BDF8',
+    path: [
+      { lat: 51.95, lng: 4.02 },
+      { lat: 50.1, lng: -5.5 },
+      { lat: 47.0, lng: -32.0 },
+      { lat: 40.67, lng: -74.04 },
+    ],
+  },
+  {
+    name: 'Europe – Suez – Singapore Trunk',
+    color: '#0EA5E9',
+    path: [
+      { lat: 36.13, lng: -5.35 },
+      { lat: 31.26, lng: 32.3 },
+      { lat: 29.96, lng: 32.55 },
+      { lat: 12.6, lng: 43.4 },
+      { lat: 12.0, lng: 55.0 },
+      { lat: 6.0, lng: 80.2 },
+      { lat: 1.25, lng: 103.82 },
+    ],
+  },
+  {
+    name: 'Hormuz Energy Corridor',
+    color: '#F59E0B',
+    path: [
+      { lat: 26.64, lng: 50.16 },
+      { lat: 26.57, lng: 56.25 },
+      { lat: 25.12, lng: 56.36 },
+      { lat: 18.9, lng: 72.8 },
+    ],
+  },
+  {
+    name: 'Trans-Pacific Trunk (Singapore – Tokyo – LA)',
+    color: '#22D3EE',
+    path: [
+      { lat: 1.25, lng: 103.82 },
+      { lat: 22.3, lng: 114.17 },
+      { lat: 35.45, lng: 139.64 },
+      { lat: 37.5, lng: 175.0 },
+      { lat: 33.74, lng: -118.27 },
+    ],
+  },
+  {
+    name: 'Panama Canal – Americas Link',
+    color: '#818CF8',
+    path: [
+      { lat: 40.67, lng: -74.04 },
+      { lat: 19.5, lng: -75.0 },
+      { lat: 9.35, lng: -79.92 },
+      { lat: 8.95, lng: -79.57 },
+      { lat: 33.74, lng: -118.27 },
+    ],
+  },
+];
+
+function StrategicCorridorsLayer({ enabled }: { enabled: boolean }) {
+  const map = useMap();
+  const linesRef = useRef<google.maps.Polyline[]>([]);
+
+  useEffect(() => {
+    if (!map) return;
+    linesRef.current.forEach((l) => l.setMap(null));
+    linesRef.current = [];
+    if (!enabled) return;
+
+    GLOBAL_SHIPPING_CORRIDORS.forEach((c) => {
+      const poly = new google.maps.Polyline({
+        map,
+        path: c.path,
+        strokeColor: c.color,
+        strokeOpacity: 0.48,
+        strokeWeight: 2,
+        geodesic: true,
+        clickable: false,
+      });
+      linesRef.current.push(poly);
+    });
+
+    return () => {
+      linesRef.current.forEach((l) => l.setMap(null));
+      linesRef.current = [];
+    };
+  }, [map, enabled]);
+
+  return null;
+}
+
+function LiveEarthquakesLayer({
+  earthquakes,
+  enabled,
+}: {
+  earthquakes: LiveEarthquakeItem[];
+  enabled: boolean;
+}) {
+  const map = useMap();
+  const circlesRef = useRef<google.maps.Circle[]>([]);
+
+  useEffect(() => {
+    if (!map) return;
+    circlesRef.current.forEach((c) => c.setMap(null));
+    circlesRef.current = [];
+    if (!enabled) return;
+
+    earthquakes.forEach((eq) => {
+      const radiusMeters = Math.max(45000, Math.pow(Math.max(eq.mag, 2.5), 2.8) * 1800);
+      const color = eq.mag >= 5.5 ? '#EF4444' : eq.mag >= 4.5 ? '#F97316' : '#FACC15';
+      const circle = new google.maps.Circle({
+        map,
+        center: { lat: eq.lat, lng: eq.lng },
+        radius: radiusMeters,
+        fillColor: color,
+        fillOpacity: 0.25,
+        strokeColor: color,
+        strokeOpacity: 0.9,
+        strokeWeight: 1.5,
+        clickable: false,
+      });
+      circlesRef.current.push(circle);
+    });
+
+    return () => {
+      circlesRef.current.forEach((c) => c.setMap(null));
+      circlesRef.current = [];
+    };
+  }, [map, earthquakes, enabled]);
+
+  return null;
+}
+
+function GpsTrailLayer({ trail }: { trail: Array<{ lat: number; lng: number }> }) {
+  const map = useMap();
+  const lineRef = useRef<google.maps.Polyline | null>(null);
+
+  useEffect(() => {
+    if (!map) return;
+    if (trail.length < 2) {
+      lineRef.current?.setMap(null);
+      lineRef.current = null;
+      return;
+    }
+    if (!lineRef.current) {
+      lineRef.current = new google.maps.Polyline({
+        map,
+        path: trail,
+        strokeColor: '#0EA5E9',
+        strokeOpacity: 0.9,
+        strokeWeight: 3.5,
+        geodesic: true,
+        clickable: false,
+      });
+    } else {
+      lineRef.current.setPath(trail);
+    }
+  }, [map, trail]);
+
+  useEffect(() => {
+    return () => {
+      lineRef.current?.setMap(null);
+      lineRef.current = null;
+    };
+  }, []);
 
   return null;
 }
@@ -371,46 +611,77 @@ function RealTimeGpsCircle({
   return null;
 }
 
-function RealTimeAssetTrailsLayer({ assets }: { assets: RealTimeAsset[] }) {
+function RealTimeAssetTrailsLayer({
+  assets,
+  selectedAssetId,
+}: {
+  assets: RealTimeAsset[];
+  selectedAssetId: string | null;
+}) {
   const map = useMap();
   const polylinesRef = useRef<Map<string, google.maps.Polyline>>(new Map());
 
   useEffect(() => {
     if (!map) return;
 
+    // Only draw full trails for selected asset, satellites (orbit arc), and reference corridors so global view stays sharp & fast
+    const shouldDraw = (a: RealTimeAsset) =>
+      a.id === selectedAssetId || a.type === 'Satellite' || a.verifiedLive === false;
+
+    const activeIds = new Set<string>();
+
     assets.forEach((asset) => {
+      if (!shouldDraw(asset)) return;
+      activeIds.add(asset.id);
       let line = polylinesRef.current.get(asset.id);
+      const isSelected = asset.id === selectedAssetId;
       const color =
         asset.type === 'Satellite'
           ? '#C084FC'
+          : asset.military
+          ? '#F87171'
           : asset.type === 'Vessel'
           ? '#38BDF8'
-          : asset.type === 'Airborne'
-          ? '#FBBF24'
-          : '#34D399';
+          : asset.type === 'Submarine'
+          ? '#34D399'
+          : '#FBBF24';
 
-      const path = [...asset.trail, { lat: asset.lat, lng: asset.lng }];
+      const path = asset.trail.length >= 2 ? asset.trail : [...asset.trail, { lat: asset.lat, lng: asset.lng }];
       if (!line) {
         line = new google.maps.Polyline({
           map,
           path,
           strokeColor: color,
-          strokeOpacity: 0.8,
-          strokeWeight: 2.5,
+          strokeOpacity: isSelected ? 0.95 : 0.42,
+          strokeWeight: isSelected ? 3 : 1.5,
           geodesic: true,
           clickable: false,
         });
         polylinesRef.current.set(asset.id, line);
       } else {
         line.setPath(path);
+        line.setOptions({
+          strokeColor: color,
+          strokeOpacity: isSelected ? 0.95 : 0.42,
+          strokeWeight: isSelected ? 3 : 1.5,
+        });
       }
     });
 
+    polylinesRef.current.forEach((l, id) => {
+      if (!activeIds.has(id)) {
+        l.setMap(null);
+        polylinesRef.current.delete(id);
+      }
+    });
+  }, [map, assets, selectedAssetId]);
+
+  useEffect(() => {
     return () => {
       polylinesRef.current.forEach((l) => l.setMap(null));
       polylinesRef.current.clear();
     };
-  }, [map, assets]);
+  }, []);
 
   return null;
 }
@@ -582,8 +853,8 @@ export function MapWorkspace({
   const [obsSeverity, setObsSeverity] = useState<'Major' | 'Moderate' | 'Minor'>('Moderate');
   const [dropMode, setDropMode] = useState(false);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
-  const [cameraCenter, setCameraCenter] = useState({ lat: 51.9542, lng: 4.0226 });
-  const [cameraZoom, setCameraZoom] = useState(11);
+  const [cameraCenter, setCameraCenter] = useState({ lat: 24, lng: 18 });
+  const [cameraZoom, setCameraZoom] = useState(3);
   const [cameraTilt, setCameraTilt] = useState(0);
   const [cameraHeading, setCameraHeading] = useState(0);
   const [panTarget, setPanTarget] = useState<{
@@ -611,11 +882,16 @@ export function MapWorkspace({
   const [overlayType, setOverlayType] = useState<'circle' | 'corridor'>('circle');
   const [overlayRadius, setOverlayRadius] = useState('3500');
 
-  // Live Satellite Imagery Feed State
+  // Live Satellite Imagery & Weather Radar Feed State
   const [satelliteFeed, setSatelliteFeed] = useState<RealTimeSatelliteFeedId>('none');
+  const [showEarthquakesLayer, setShowEarthquakesLayer] = useState(true);
+  const [liveEarthquakes, setLiveEarthquakes] = useState<LiveEarthquakeItem[]>([]);
+  const [radarTileTemplate, setRadarTileTemplate] = useState<string | null>(null);
+  const [radarTimeUtc, setRadarTimeUtc] = useState<string | null>(null);
 
-  // Real-Time GPS Tracking State
+  // Smooth Real-Time GPS Tracking State (unbroken watcher + breadcrumb trail)
   const [isGpsTracking, setIsGpsTracking] = useState(false);
+  const [gpsStatusLabel, setGpsStatusLabel] = useState<'idle' | 'high' | 'network' | 'locked' | 'error'>('idle');
   const [gpsPosition, setGpsPosition] = useState<{
     lat: number;
     lng: number;
@@ -625,11 +901,19 @@ export function MapWorkspace({
     altitudeMeters: number | null;
     timestamp: number;
   } | null>(null);
-  const [followGps, setFollowGps] = useState(false);
+  const [gpsTrail, setGpsTrail] = useState<Array<{ lat: number; lng: number }>>([]);
+  const [gpsDistanceKm, setGpsDistanceKm] = useState(0);
+  const [followGps, setFollowGps] = useState(true);
   const gpsWatchIdRef = useRef<number | null>(null);
+  const followGpsRef = useRef(followGps);
+  const onNotifyRef = useRef(onNotify);
+  const hasCenteredFirstFixRef = useRef(false);
+  followGpsRef.current = followGps;
+  onNotifyRef.current = onNotify;
 
-  // Real-Time Intelligence Asset Tracking Stream
+  // Real-Time Global Multi-Domain Intelligence Tracking Stream
   const [realtimeAssets, setRealtimeAssets] = useState<RealTimeAsset[]>(INITIAL_REALTIME_ASSETS);
+  const [assetDomainFilter, setAssetDomainFilter] = useState<'ALL' | 'FLT' | 'MIL' | 'SEA' | 'SAT' | 'REF'>('ALL');
   const [isAssetStreaming, setIsAssetStreaming] = useState(true);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
   const [showTrackingHud, setShowTrackingHud] = useState(false);
@@ -649,84 +933,284 @@ export function MapWorkspace({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [activeDropdown]);
 
-  // GPS Tracking Watcher
+  const [liveTrackLoading, setLiveTrackLoading] = useState(false);
+  const [liveFeedNote, setLiveFeedNote] = useState<string>('');
+  const [liveFeedStatus, setLiveFeedStatus] = useState<Record<string, string>>({});
+  const [liveCounts, setLiveCounts] = useState<{
+    flights: number;
+    militaryFlights: number;
+    vessels: number;
+    satellites: number;
+    referenceCorridors: number;
+  }>({ flights: 0, militaryFlights: 0, vessels: 0, satellites: 0, referenceCorridors: 0 });
+
+  const fetchVerifiedLiveTracks = useCallback(
+    async (opts?: { silent?: boolean; viewport?: { lat: number; lng: number; dist?: number } }) => {
+      setLiveTrackLoading(true);
+      try {
+        const qs = opts?.viewport
+          ? `?lat=${opts.viewport.lat.toFixed(2)}&lng=${opts.viewport.lng.toFixed(2)}&dist=${opts.viewport.dist ?? 250}`
+          : '';
+        const resp = await fetch(`/api/live/tracks${qs}`);
+        if (!resp.ok) throw new Error(`Live tracks HTTP ${resp.status}`);
+        const data = (await resp.json()) as {
+          note?: string;
+          viewportScan?: boolean;
+          counts?: {
+            flights: number;
+            militaryFlights: number;
+            vessels: number;
+            satellites: number;
+            referenceCorridors: number;
+          };
+          feedStatus?: Record<string, string>;
+          tracks?: Array<{
+            id: string;
+            callsign: string;
+            type: 'flight' | 'satellite' | 'vessel' | 'submarine';
+            lat: number;
+            lng: number;
+            heading: number;
+            speedKnots: number;
+            altitudeMeters: number;
+            originCountry: string;
+            organization?: string;
+            registration?: string;
+            aircraftOrVesselType?: string;
+            destination?: string;
+            imo?: string;
+            mmsi?: string;
+            squawk?: string;
+            military?: boolean;
+            routeLabel: string;
+            etaUtc: string;
+            lastContactUtc: string;
+            source: string;
+            verifiedLive: boolean;
+            status: string;
+            path: Array<{ lat: number; lng: number; timestamp: string; label?: string }>;
+          }>;
+        };
+        if (Array.isArray(data.tracks)) {
+          const mapped: RealTimeAsset[] = data.tracks.map((t) => ({
+            id: t.id,
+            callsign: t.callsign,
+            type:
+              t.type === 'satellite'
+                ? 'Satellite'
+                : t.type === 'flight'
+                  ? 'Airborne'
+                  : t.type === 'submarine'
+                    ? 'Submarine'
+                    : 'Vessel',
+            lat: t.lat,
+            lng: t.lng,
+            heading: t.heading,
+            speedKnots: t.speedKnots,
+            altitudeMeters: t.altitudeMeters,
+            mission: t.routeLabel,
+            status: t.verifiedLive ? 'Transmitting' : 'Transit',
+            lastPingIso: t.lastContactUtc,
+            etaUtc: t.etaUtc,
+            originCountry: t.originCountry,
+            organization: t.organization,
+            registration: t.registration,
+            aircraftOrVesselType: t.aircraftOrVesselType,
+            destination: t.destination,
+            imo: t.imo,
+            mmsi: t.mmsi,
+            squawk: t.squawk,
+            military: t.military,
+            source: t.source,
+            verifiedLive: t.verifiedLive,
+            waypoints: t.path,
+            trail: (t.path || []).map((p) => ({ lat: p.lat, lng: p.lng })),
+          }));
+          if (opts?.viewport) {
+            setRealtimeAssets((prev) => {
+              const byId = new Map(prev.map((a) => [a.id, a]));
+              mapped.forEach((m) => byId.set(m.id, m));
+              return Array.from(byId.values());
+            });
+          } else {
+            setRealtimeAssets(mapped);
+          }
+          if (data.counts) setLiveCounts(data.counts);
+          setLiveFeedStatus(data.feedStatus || {});
+          setLiveFeedNote(data.note || '');
+          if (!opts?.silent) {
+            const liveCount = mapped.filter((m) => m.verifiedLive).length;
+            onNotifyRef.current(
+              opts?.viewport
+                ? `Viewport scan added ${liveCount} live targets in your current sector.`
+                : `Synced ${liveCount} live global targets (planes, AIS vessels, satellites) + ${mapped.length - liveCount} reference lanes.`
+            );
+          }
+        }
+      } catch (err) {
+        if (!opts?.silent) {
+          onNotifyRef.current(err instanceof Error ? err.message : 'Unable to reach live tracking feeds.');
+        }
+      } finally {
+        setLiveTrackLoading(false);
+      }
+    },
+    []
+  );
+
+  const fetchLiveHazards = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/live/hazards');
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        earthquakes?: LiveEarthquakeItem[];
+        radarTileTemplate?: string | null;
+        radarTimeUtc?: string | null;
+      };
+      if (Array.isArray(data.earthquakes)) setLiveEarthquakes(data.earthquakes);
+      if (data.radarTileTemplate) setRadarTileTemplate(data.radarTileTemplate);
+      if (data.radarTimeUtc) setRadarTimeUtc(data.radarTimeUtc);
+    } catch {
+      // silent background hazard sync
+    }
+  }, []);
+
+  // Initial sync + periodic 60s refresh when streaming is active
+  useEffect(() => {
+    void fetchVerifiedLiveTracks({ silent: true });
+    void fetchLiveHazards();
+    const timer = window.setInterval(() => {
+      if (isAssetStreaming) void fetchVerifiedLiveTracks({ silent: true });
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [fetchVerifiedLiveTracks, fetchLiveHazards, isAssetStreaming]);
+
+  // Smooth Unbroken Two-Stage GPS Tracking Watcher (never tears down on camera pan/tilt!)
   useEffect(() => {
     if (!isGpsTracking) {
       if (gpsWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
         navigator.geolocation.clearWatch(gpsWatchIdRef.current);
         gpsWatchIdRef.current = null;
       }
+      hasCenteredFirstFixRef.current = false;
+      setGpsStatusLabel('idle');
       return;
     }
 
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      onNotify('Geolocation is not supported in this browser environment.');
+      onNotifyRef.current('Geolocation is not supported in this browser environment.');
       setIsGpsTracking(false);
+      setGpsStatusLabel('error');
       return;
     }
 
-    gpsWatchIdRef.current = navigator.geolocation.watchPosition(
-      (pos) => {
-        const speedKnots =
-          typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed)
-            ? Number((pos.coords.speed * 1.94384).toFixed(1))
-            : null;
-        const newPos = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: pos.coords.accuracy,
-          speedKnots,
-          heading: pos.coords.heading,
-          altitudeMeters: pos.coords.altitude ? Math.round(pos.coords.altitude) : null,
-          timestamp: pos.timestamp,
-        };
-        setGpsPosition(newPos);
-        if (followGps) {
-          focusCoords(newPos.lat, newPos.lng, 14, cameraTilt, newPos.heading ?? cameraHeading);
+    let cancelled = false;
+    let fallbackStarted = false;
+
+    const handleSuccess = (pos: GeolocationPosition) => {
+      if (cancelled) return;
+      const speedKnots =
+        typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed) && pos.coords.speed >= 0
+          ? Number((pos.coords.speed * 1.94384).toFixed(1))
+          : 0;
+      const next = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+        speedKnots,
+        heading: typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading) ? pos.coords.heading : null,
+        altitudeMeters: typeof pos.coords.altitude === 'number' ? Math.round(pos.coords.altitude) : null,
+        timestamp: pos.timestamp,
+      };
+      setGpsStatusLabel('locked');
+      setGpsPosition(next);
+
+      // Update smooth breadcrumb trail & distance traveled (ignore tiny <5m jitter)
+      setGpsTrail((prev) => {
+        if (prev.length === 0) return [{ lat: next.lat, lng: next.lng }];
+        const last = prev[prev.length - 1];
+        const stepKm = haversineDistanceKm(last, { lat: next.lat, lng: next.lng });
+        if (stepKm < 0.005) return prev;
+        setGpsDistanceKm((d) => d + stepKm);
+        return [...prev, { lat: next.lat, lng: next.lng }].slice(-200);
+      });
+
+      // Zoom in gently only on FIRST fix; subsequent fixes pan smoothly without fighting user zoom!
+      if (!hasCenteredFirstFixRef.current) {
+        hasCenteredFirstFixRef.current = true;
+        setPanTarget({ lat: next.lat, lng: next.lng, zoom: 14, nonce: Date.now() });
+      } else if (followGpsRef.current) {
+        setPanTarget({ lat: next.lat, lng: next.lng, nonce: Date.now() });
+      }
+    };
+
+    const startWatcher = (highAccuracy: boolean) => {
+      if (gpsWatchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+        gpsWatchIdRef.current = null;
+      }
+      setGpsStatusLabel(highAccuracy ? 'high' : 'network');
+      gpsWatchIdRef.current = navigator.geolocation.watchPosition(
+        handleSuccess,
+        (err) => {
+          if (cancelled) return;
+          if (highAccuracy && !fallbackStarted && (err.code === 2 || err.code === 3)) {
+            fallbackStarted = true;
+            onNotifyRef.current('High-accuracy GPS timed out — switching to smooth Wi-Fi / network location.');
+            startWatcher(false);
+            return;
+          }
+          setGpsStatusLabel('error');
+          if (err.code === 1) {
+            onNotifyRef.current('Location permission denied. Allow location access in browser settings (lock icon) and retry.');
+            setIsGpsTracking(false);
+          } else if (err.code === 2) {
+            onNotifyRef.current('GPS unavailable on this device. Enable OS Location Services and retry.');
+          } else {
+            onNotifyRef.current(`GPS signal timeout: ${err.message}`);
+          }
+        },
+        {
+          enableHighAccuracy: highAccuracy,
+          maximumAge: highAccuracy ? 1500 : 12000,
+          timeout: highAccuracy ? 9000 : 18000,
         }
-      },
-      (err) => {
-        onNotify(`GPS signal error: ${err.message}`);
-      },
-      { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
-    );
+      );
+    };
+
+    startWatcher(true);
 
     return () => {
+      cancelled = true;
       if (gpsWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
         navigator.geolocation.clearWatch(gpsWatchIdRef.current);
         gpsWatchIdRef.current = null;
       }
     };
-  }, [isGpsTracking, followGps, cameraTilt, cameraHeading, onNotify]);
+  }, [isGpsTracking]);
 
-  // Live Recon Asset Telemetry Streaming
+  // Smooth Kinematic Interpolation Between Live API Refreshes (no random jitter!)
   useEffect(() => {
     if (!isAssetStreaming) return;
 
     const interval = setInterval(() => {
       setRealtimeAssets((prev) =>
         prev.map((asset) => {
-          const distKm = (asset.speedKnots * 1.852 * 2.5) / 3600;
-          const drift = (Math.random() - 0.5) * 1.5;
-          const nextHeading = (asset.heading + drift + 360) % 360;
+          if (asset.speedKnots < 2) return asset;
+          const distKm = (asset.speedKnots * 1.852 * 3.0) / 3600;
           const nextCoord = projectPosition(
             { lat: asset.lat, lng: asset.lng },
-            nextHeading,
-            Math.max(distKm, 0.05)
+            asset.heading,
+            Math.max(distKm, 0.01)
           );
-
-          const trail = [...asset.trail, { lat: asset.lat, lng: asset.lng }].slice(-16);
           return {
             ...asset,
             lat: nextCoord.lat,
             lng: nextCoord.lng,
-            heading: Math.round(nextHeading),
-            lastPingIso: new Date().toISOString(),
-            trail,
           };
         })
       );
-    }, 2500);
+    }, 3000);
 
     return () => clearInterval(interval);
   }, [isAssetStreaming]);
@@ -744,14 +1228,16 @@ export function MapWorkspace({
   }, [focusRequest]);
 
   const toggleGisLayer = (id: string) => {
-    setActiveGisLayers((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
-    if (id === 'terrain_elev') {
-      setMapType('terrain');
-    } else if (id === 'sat_base') {
-      setMapType('hybrid');
-    }
+    setActiveGisLayers((prev) => {
+      const turningOn = !prev.includes(id);
+      const next = turningOn ? [...prev, id] : prev.filter((x) => x !== id);
+      if (id === 'sat_base') {
+        setMapType(turningOn ? 'hybrid' : 'roadmap');
+      } else if (id === 'terrain_elev') {
+        setMapType(turningOn ? 'terrain' : prev.includes('sat_base') ? 'hybrid' : 'roadmap');
+      }
+      return next;
+    });
   };
 
   const disabledCategories = new Set(
@@ -792,6 +1278,42 @@ export function MapWorkspace({
     onNotify(
       `Exported ${visiblePins.length} pins and ${visibleOverlays.length} overlays as KML for Google Earth.`
     );
+  };
+
+  const handleExportAtlasPdf = () => {
+    const sections = [
+      {
+        heading: 'Atlas Viewport & Summary',
+        body: `Center: ${decimalToDMS(cameraCenter.lat, 'lat')}, ${decimalToDMS(cameraCenter.lng, 'lng')} (Grid ${toGridLocator(cameraCenter.lat, cameraCenter.lng)})\nVisible Pins: ${visiblePins.length}\nOverlays: ${visibleOverlays.length}\nLive Tracked Assets: ${realtimeAssets.length}`,
+      },
+      {
+        heading: 'Live Multi-Domain Tracking (Verified & Reference)',
+        body:
+          realtimeAssets
+            .map(
+              (a) =>
+                `• ${a.callsign} [${a.type}] — ${a.verifiedLive ? 'VERIFIED LIVE' : 'REFERENCE'}\n  Coord: ${formatCoordPair(a.lat, a.lng)} | HDG ${a.heading}° | ${a.speedKnots} kt | Alt ${Math.round(a.altitudeMeters ?? 0)}m\n  Source: ${a.source || 'Desk Telemetry'} | Route: ${a.mission}`
+            )
+            .join('\n\n') || 'No active live tracks.',
+      },
+      {
+        heading: 'Collection Pins & Observations',
+        body:
+          visiblePins
+            .map(
+              (p) =>
+                `• ${p.title} (${p.category} · ${p.confidence})\n  Coord: ${formatCoordPair(p.lat, p.lng)} | Notes: ${p.notes || 'None'}`
+            )
+            .join('\n\n') || 'No visible pins.',
+      },
+    ];
+    downloadReportPdf(
+      `meridian-geoint-atlas-${new Date().toISOString().slice(0, 10)}.pdf`,
+      'GEOINT Atlas & Live Tracking Brief',
+      sections,
+      'Meridian Desk · GEOINT Laboratory'
+    );
+    onNotify('Downloaded GEOINT Atlas brief as PDF.');
   };
 
   const handleImportGeoJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1526,10 +2048,11 @@ export function MapWorkspace({
                     </p>
                     <div className="space-y-1">
                       {[
-                        { id: 'none', label: '🛰️ Standard Google Satellite', desc: 'High-res basemap' },
-                        { id: 'nasa-gibs-truecolor', label: '🌍 NASA GIBS Optical (Live)', desc: 'Daily MODIS TrueColor' },
-                        { id: 'viirs-thermal', label: '🔥 VIIRS Thermal Anomalies', desc: 'Nighttime heat & flares' },
-                        { id: 'global-clouds', label: '☁️ Global Cloud Top Radar', desc: 'Cloud pressure & storm fronts' },
+                        { id: 'none', label: 'Standard Google Satellite', desc: 'High-res basemap' },
+                        { id: 'nasa-gibs-truecolor', label: 'NASA GIBS Optical (Live)', desc: 'Daily MODIS TrueColor' },
+                        { id: 'viirs-thermal', label: 'VIIRS Thermal Anomalies', desc: 'Nighttime heat & flares' },
+                        { id: 'global-clouds', label: 'Global Cloud Top Radar', desc: 'Cloud pressure & storm fronts' },
+                        { id: 'rainviewer-radar', label: 'Live Precipitation Radar', desc: radarTimeUtc ? `RainViewer (${radarTimeUtc.slice(11, 16)}Z)` : 'RainViewer global weather' },
                       ].map((feed) => (
                         <button
                           key={feed.id}
@@ -1549,6 +2072,15 @@ export function MapWorkspace({
                           <div className="text-[10px] text-slate-500">{feed.desc}</div>
                         </button>
                       ))}
+                      <label className="mt-1.5 flex items-center justify-between gap-2 p-1.5 rounded border border-amber-200 bg-amber-50/70 cursor-pointer text-[11px] text-amber-900">
+                        <span className="font-medium">USGS Live Earthquakes (M2.5+)</span>
+                        <input
+                          type="checkbox"
+                          checked={showEarthquakesLayer}
+                          onChange={(e) => setShowEarthquakesLayer(e.target.checked)}
+                          className="accent-amber-600"
+                        />
+                      </label>
                     </div>
                   </div>
 
@@ -1820,7 +2352,18 @@ export function MapWorkspace({
                     <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
                   </a>
 
-                  <div className="border-t border-[#E2E6EA] pt-2 grid grid-cols-2 gap-1.5">
+                  <div className="border-t border-[#E2E6EA] pt-2 grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleExportAtlasPdf();
+                        setActiveDropdown('none');
+                      }}
+                      className="p-1.5 rounded bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-[11px] font-semibold flex items-center justify-center gap-1"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>PDF</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -1841,7 +2384,7 @@ export function MapWorkspace({
                       className="p-1.5 rounded bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-medium flex items-center justify-center gap-1"
                     >
                       <Globe2 className="h-3 w-3" />
-                      <span>KML Earth</span>
+                      <span>KML</span>
                     </button>
                   </div>
                 </div>
@@ -2114,8 +2657,8 @@ export function MapWorkspace({
           <div className={`w-full h-full ${dropMode ? 'cursor-crosshair' : ''}`}>
             <GoogleMap
               style={{ width: '100%', height: '100%' }}
-              defaultCenter={{ lat: 51.9542, lng: 4.0226 }}
-              defaultZoom={11}
+              defaultCenter={{ lat: 24, lng: 18 }}
+              defaultZoom={3}
               mapTypeId={mapType}
               mapId="DEMO_MAP_ID"
               gestureHandling="greedy"
@@ -2129,9 +2672,13 @@ export function MapWorkspace({
             >
               <MapCameraSync target={panTarget} />
               <VectorOverlaysLayer overlays={visibleOverlays} />
-              <RealTimeSatelliteTileLayer feed={satelliteFeed} />
+              <RealTimeSatelliteTileLayer feed={satelliteFeed} radarTileTemplate={radarTileTemplate} />
+              <GisTileOverlaysLayer activeGisLayers={activeGisLayers} />
+              <StrategicCorridorsLayer enabled={activeGisLayers.includes('shipping_lanes')} />
+              <LiveEarthquakesLayer earthquakes={liveEarthquakes} enabled={showEarthquakesLayer} />
               <RealTimeGpsCircle position={gpsPosition} accuracy={gpsPosition?.accuracy ?? null} />
-              <RealTimeAssetTrailsLayer assets={realtimeAssets} />
+              <GpsTrailLayer trail={gpsTrail} />
+              <RealTimeAssetTrailsLayer assets={realtimeAssets} selectedAssetId={selectedAssetId} />
 
               {/* Real-time GPS User Position Marker */}
               {gpsPosition && (
@@ -2140,9 +2687,9 @@ export function MapWorkspace({
                   title="My Live GPS Position"
                   onClick={() => {
                     onNotify(
-                      `GPS Telemetry: ${formatCoordPair(gpsPosition.lat, gpsPosition.lng)} · Accuracy ±${Math.round(
+                      `GPS Lock: ${formatCoordPair(gpsPosition.lat, gpsPosition.lng)} · ±${Math.round(
                         gpsPosition.accuracy ?? 0
-                      )}m · Speed: ${gpsPosition.speedKnots ?? 0} kt`
+                      )}m · ${gpsPosition.speedKnots ?? 0} kt · Trail ${gpsDistanceKm.toFixed(2)} km`
                     );
                   }}
                 >
@@ -2158,72 +2705,108 @@ export function MapWorkspace({
                 </AdvancedMarker>
               )}
 
-              {/* Real-time Tracked Intelligence Assets Markers */}
-              {realtimeAssets.map((asset) => {
-                const isSelected = selectedAssetId === asset.id;
-                return (
-                  <AdvancedMarker
-                    key={asset.id}
-                    position={{ lat: asset.lat, lng: asset.lng }}
-                    title={`${asset.callsign} (${asset.type})`}
-                    onClick={() => {
-                      setSelectedAssetId(asset.id);
-                      setSelectedPinId(null);
-                    }}
-                  >
-                    <div className="relative cursor-pointer group">
-                      <div
-                        className={`px-2 py-1 rounded-md text-[10px] font-mono font-bold text-white shadow-lg flex items-center gap-1 border transition-transform ${
-                          isSelected
-                            ? 'ring-2 ring-white scale-110 border-white'
-                            : 'border-white/50 group-hover:scale-105'
-                        }`}
-                        style={{
-                          backgroundColor:
-                            asset.type === 'Satellite'
-                              ? '#7C3AED'
-                              : asset.type === 'Vessel'
-                              ? '#0284C7'
-                              : asset.type === 'Airborne'
-                              ? '#D97706'
-                              : '#059669',
-                        }}
-                      >
-                        {asset.type === 'Satellite' ? (
-                          <Satellite className="h-3 w-3 animate-pulse" />
-                        ) : asset.type === 'Airborne' ? (
-                          <Navigation
-                            className="h-3 w-3 transition-transform"
-                            style={{ transform: `rotate(${asset.heading}deg)` }}
-                          />
-                        ) : (
-                          <Radio className="h-3 w-3 animate-pulse" />
-                        )}
-                        <span className="truncate max-w-[85px]">{asset.callsign.split(' ')[0]}</span>
-                      </div>
-                    </div>
-                  </AdvancedMarker>
-                );
-              })}
+              {/* Compact High-Density Global Tracked Intelligence Assets Markers */}
+              {realtimeAssets
+                .filter((a) => {
+                  if (assetDomainFilter === 'ALL') return true;
+                  if (assetDomainFilter === 'FLT') return a.type === 'Airborne' && !a.military;
+                  if (assetDomainFilter === 'MIL') return a.type === 'Airborne' && Boolean(a.military);
+                  if (assetDomainFilter === 'SEA') return a.type === 'Vessel' && a.verifiedLive !== false;
+                  if (assetDomainFilter === 'SAT') return a.type === 'Satellite';
+                  if (assetDomainFilter === 'REF') return a.verifiedLive === false;
+                  return true;
+                })
+                .map((asset) => {
+                  const isSelected = selectedAssetId === asset.id;
+                  const bg =
+                    asset.type === 'Satellite'
+                      ? '#7C3AED'
+                      : asset.military
+                      ? '#DC2626'
+                      : asset.type === 'Vessel'
+                      ? asset.verifiedLive === false
+                        ? '#0369A1'
+                        : '#0284C7'
+                      : asset.type === 'Submarine'
+                      ? '#059669'
+                      : '#D97706';
+
+                  return (
+                    <AdvancedMarker
+                      key={asset.id}
+                      position={{ lat: asset.lat, lng: asset.lng }}
+                      title={`${asset.callsign} (${asset.organization || asset.type})`}
+                      zIndex={isSelected ? 50 : asset.type === 'Satellite' || asset.military ? 20 : 10}
+                      onClick={() => {
+                        setSelectedAssetId(asset.id);
+                        setSelectedPinId(null);
+                      }}
+                    >
+                      {isSelected || asset.type === 'Satellite' ? (
+                        <div
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold text-white shadow-md flex items-center gap-1 border cursor-pointer ${
+                            isSelected ? 'ring-2 ring-white scale-110 border-white' : 'border-white/50'
+                          }`}
+                          style={{ backgroundColor: bg }}
+                        >
+                          {asset.type === 'Satellite' ? (
+                            <Satellite className="h-2.5 w-2.5" />
+                          ) : asset.type === 'Airborne' ? (
+                            <Navigation className="h-2.5 w-2.5" style={{ transform: `rotate(${asset.heading}deg)` }} />
+                          ) : (
+                            <Radio className="h-2.5 w-2.5" />
+                          )}
+                          <span className="truncate max-w-[78px]">{asset.callsign.split(' ')[0]}</span>
+                        </div>
+                      ) : (
+                        <div
+                          className="h-4 w-4 rounded-full border border-white/85 shadow flex items-center justify-center text-white cursor-pointer hover:scale-125 transition-transform"
+                          style={{ backgroundColor: bg }}
+                        >
+                          {asset.type === 'Airborne' ? (
+                            <Navigation className="h-2.5 w-2.5" style={{ transform: `rotate(${asset.heading}deg)` }} />
+                          ) : (
+                            <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                          )}
+                        </div>
+                      )}
+                    </AdvancedMarker>
+                  );
+                })}
 
               {/* InfoWindow for Real-Time Tracked Asset */}
               {selectedAsset && (
                 <InfoWindow
                   position={{ lat: selectedAsset.lat, lng: selectedAsset.lng }}
-                  pixelOffset={[0, -32]}
+                  pixelOffset={[0, -24]}
                   onCloseClick={() => setSelectedAssetId(null)}
                 >
-                  <div className="max-w-[260px] p-1 text-slate-900 space-y-2">
-                    <div className="border-b border-slate-200 pb-1.5 flex items-start justify-between gap-1">
-                      <div>
-                        <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
-                          {selectedAsset.type}
-                        </span>
+                  <div className="max-w-[290px] p-1 text-slate-900 space-y-2">
+                    <div className="border-b border-slate-200 pb-1.5 flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
+                            {selectedAsset.military ? 'MIL / STATE' : selectedAsset.type}
+                          </span>
+                          <span
+                            className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded font-bold ${
+                              selectedAsset.verifiedLive
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {selectedAsset.verifiedLive ? 'VERIFIED LIVE' : 'UNCLASSIFIED REF'}
+                          </span>
+                        </div>
                         <h4 className="text-xs font-bold text-slate-900 mt-1 leading-tight">
                           {selectedAsset.callsign}
                         </h4>
+                        {selectedAsset.organization && (
+                          <p className="text-[10px] font-medium text-[#0F4C5C] leading-tight">
+                            {selectedAsset.organization}
+                          </p>
+                        )}
                       </div>
-                      <span className="h-2 w-2 rounded-full bg-emerald-500 animate-ping mt-1 shrink-0" />
                     </div>
                     <p className="text-[11px] text-slate-600 leading-snug">{selectedAsset.mission}</p>
                     <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono bg-slate-50 p-1.5 rounded border border-slate-200">
@@ -2248,17 +2831,44 @@ export function MapWorkspace({
                         </div>
                       )}
                       <div>
-                        <span className="text-slate-400 block text-[9px]">STATUS</span>
-                        <span className="font-semibold text-emerald-700">{selectedAsset.status}</span>
+                        <span className="text-slate-400 block text-[9px]">TYPE / REG</span>
+                        <span className="font-semibold text-slate-800 truncate block">
+                          {[selectedAsset.aircraftOrVesselType, selectedAsset.registration].filter(Boolean).join(' · ') || selectedAsset.status}
+                        </span>
                       </div>
+                      {(selectedAsset.mmsi || selectedAsset.imo) && (
+                        <div className="col-span-2">
+                          <span className="text-slate-400 block text-[9px]">MARITIME IDS</span>
+                          <span className="font-semibold text-slate-800">
+                            {[selectedAsset.mmsi ? `MMSI ${selectedAsset.mmsi}` : '', selectedAsset.imo ? `IMO ${selectedAsset.imo}` : ''].filter(Boolean).join(' · ')}
+                          </span>
+                        </div>
+                      )}
+                      {selectedAsset.squawk && (
+                        <div>
+                          <span className="text-slate-400 block text-[9px]">SQUAWK</span>
+                          <span className="font-semibold text-slate-800">{selectedAsset.squawk}</span>
+                        </div>
+                      )}
+                      {selectedAsset.destination && (
+                        <div>
+                          <span className="text-slate-400 block text-[9px]">DESTINATION</span>
+                          <span className="font-semibold text-slate-800">{selectedAsset.destination}</span>
+                        </div>
+                      )}
                     </div>
                     <p className="text-[10px] font-mono text-slate-500 tabular-nums">
                       {formatCoordPair(selectedAsset.lat, selectedAsset.lng)} · {toGridLocator(selectedAsset.lat, selectedAsset.lng)}
                     </p>
+                    {selectedAsset.source && (
+                      <p className="text-[9px] font-mono text-slate-400">
+                        Source: {selectedAsset.source}
+                      </p>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
-                        focusCoords(selectedAsset.lat, selectedAsset.lng, 13);
+                        focusCoords(selectedAsset.lat, selectedAsset.lng, selectedAsset.type === 'Satellite' ? 5 : 10);
                         onNotify(`Locked camera on ${selectedAsset.callsign}`);
                       }}
                       className="w-full py-1 text-center text-[10px] font-semibold bg-[#0F4C5C] hover:bg-[#0A3642] text-white rounded transition-colors"
@@ -2379,20 +2989,48 @@ export function MapWorkspace({
             </div>
 
             {selectedAsset ? (
-              <div className="p-2 rounded bg-slate-900/90 border border-slate-800 space-y-1 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-white truncate max-w-[160px]">
-                    {selectedAsset.callsign}
-                  </span>
-                  <span className="text-[10px] text-teal-300 font-mono">
-                    {selectedAsset.speedKnots} kt
+              <div className="p-2.5 rounded-lg bg-slate-900/95 border border-slate-700 space-y-2 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="font-semibold text-white truncate block">
+                      {selectedAsset.callsign}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {selectedAsset.type} · {selectedAsset.originCountry || 'Global'}
+                    </span>
+                  </div>
+                  <span
+                    className={`text-[9px] font-mono px-1.5 py-0.5 rounded shrink-0 font-bold ${
+                      selectedAsset.verifiedLive
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                    }`}
+                  >
+                    {selectedAsset.verifiedLive ? 'VERIFIED LIVE' : 'REF CORRIDOR'}
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                  <span>HDG: {selectedAsset.heading}°</span>
-                  <span>{compassDirection(selectedAsset.heading)}</span>
-                  <span>{formatCoordPair(selectedAsset.lat, selectedAsset.lng)}</span>
+                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-slate-300 bg-slate-950/60 rounded p-1.5">
+                  <span>{selectedAsset.speedKnots} kt</span>
+                  <span>HDG {selectedAsset.heading}°</span>
+                  <span>{Math.round((selectedAsset.altitudeMeters ?? 0) / 1000 * 10) / 10} km</span>
                 </div>
+                <p className="text-[10px] text-teal-200/90 leading-snug">{selectedAsset.mission}</p>
+                {selectedAsset.source && (
+                  <p className="text-[9px] font-mono text-slate-400">Source: {selectedAsset.source}</p>
+                )}
+                {selectedAsset.waypoints && selectedAsset.waypoints.length > 0 && (
+                  <div className="space-y-1 pt-1 border-t border-slate-800 max-h-28 overflow-y-auto desk-scroll">
+                    <p className="text-[9px] font-mono uppercase text-slate-400">Path Journey &amp; Timings (UTC)</p>
+                    {selectedAsset.waypoints.slice(0, 6).map((wp, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-[9px] font-mono text-slate-300">
+                        <span className="truncate">{wp.label || `WP-${idx + 1}`}</span>
+                        <span className="text-slate-400 shrink-0">
+                          {new Date(wp.timestamp).toISOString().slice(11, 16)}Z
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : gpsPosition ? (
               <div className="p-2 rounded bg-slate-900/90 border border-slate-800 space-y-1 text-xs">
@@ -2403,21 +3041,135 @@ export function MapWorkspace({
                   </span>
                 </div>
                 <p className="text-[10px] font-mono text-slate-400">
-                  {formatCoordPair(gpsPosition.lat, gpsPosition.lng)}
+                  {formatCoordPair(gpsPosition.lat, gpsPosition.lng)} (±{Math.round(gpsPosition.accuracy ?? 0)}m)
                 </p>
               </div>
             ) : (
               <p className="text-[10px] text-slate-400 italic">
-                Select any live tracked asset or click Track GPS for real-time telemetry lock.
+                Select any live flight, satellite, or corridor below, or tap Track GPS for your device lock.
               </p>
             )}
+
+            {/* Verified Live & Reference Track Selector List with Domain Filters & Viewport Scan */}
+            <div className="space-y-2 pt-1 border-t border-slate-800">
+              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                <span>GLOBAL TRACKS ({realtimeAssets.length})</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={liveTrackLoading}
+                    onClick={() =>
+                      void fetchVerifiedLiveTracks({
+                        viewport: { lat: cameraCenter.lat, lng: cameraCenter.lng, dist: 250 },
+                      })
+                    }
+                    className="text-amber-300 hover:text-amber-200 underline disabled:opacity-50"
+                  >
+                    Scan View
+                  </button>
+                  <button
+                    type="button"
+                    disabled={liveTrackLoading}
+                    onClick={() => void fetchVerifiedLiveTracks()}
+                    className="text-teal-300 hover:text-teal-200 underline disabled:opacity-50"
+                  >
+                    {liveTrackLoading ? 'Syncing...' : 'Refresh All'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-6 gap-1 text-[9px] font-mono">
+                {(
+                  [
+                    { id: 'ALL', label: `ALL` },
+                    { id: 'FLT', label: `FLT ${liveCounts.flights - liveCounts.militaryFlights}` },
+                    { id: 'MIL', label: `MIL ${liveCounts.militaryFlights}` },
+                    { id: 'SEA', label: `SEA ${liveCounts.vessels}` },
+                    { id: 'SAT', label: `SAT ${liveCounts.satellites}` },
+                    { id: 'REF', label: `REF ${liveCounts.referenceCorridors}` },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setAssetDomainFilter(f.id)}
+                    className={`py-1 rounded border text-center transition-colors ${
+                      assetDomainFilter === f.id
+                        ? 'bg-[#0F4C5C] border-teal-400 text-white font-bold'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="max-h-40 overflow-y-auto desk-scroll space-y-1">
+                {realtimeAssets
+                  .filter((a) => {
+                    if (assetDomainFilter === 'ALL') return true;
+                    if (assetDomainFilter === 'FLT') return a.type === 'Airborne' && !a.military;
+                    if (assetDomainFilter === 'MIL') return a.type === 'Airborne' && Boolean(a.military);
+                    if (assetDomainFilter === 'SEA') return a.type === 'Vessel' && a.verifiedLive !== false;
+                    if (assetDomainFilter === 'SAT') return a.type === 'Satellite';
+                    if (assetDomainFilter === 'REF') return a.verifiedLive === false;
+                    return true;
+                  })
+                  .slice(0, 60)
+                  .map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedAssetId(a.id);
+                        focusCoords(a.lat, a.lng, a.type === 'Satellite' ? 4 : a.type === 'Submarine' ? 5 : 8);
+                      }}
+                      className={`w-full text-left px-2 py-1.5 rounded border text-[10px] transition-colors flex items-center justify-between gap-2 ${
+                        selectedAssetId === a.id
+                          ? 'bg-teal-900/50 border-teal-500/60 text-white'
+                          : 'bg-slate-900/60 border-slate-800 hover:border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        <span className="truncate font-medium block">{a.callsign}</span>
+                        {a.organization && (
+                          <span className="truncate text-[8px] text-slate-400 block">{a.organization}</span>
+                        )}
+                      </span>
+                      <span
+                        className={`text-[9px] font-mono shrink-0 font-bold ${
+                          a.military
+                            ? 'text-red-300'
+                            : a.verifiedLive
+                              ? 'text-emerald-300'
+                              : 'text-amber-300'
+                        }`}
+                      >
+                        {a.type === 'Satellite'
+                          ? 'SAT'
+                          : a.military
+                            ? 'MIL'
+                            : a.type === 'Airborne'
+                              ? 'FLT'
+                              : a.type === 'Submarine'
+                                ? 'SUB*'
+                                : 'SEA'}
+                      </span>
+                    </button>
+                  ))}
+              </div>
+              <p className="text-[9px] font-mono text-slate-500 leading-snug">
+                ADSB.lol: {liveFeedStatus.flights || 'syncing'} · AIS: {liveFeedStatus.vessels || 'syncing'} · Satellites: {liveFeedStatus.satellites || 'syncing'} · USGS EQ: {liveEarthquakes.length}
+                {liveFeedNote ? ' · *Real military submarines are classified.' : ''}
+              </p>
+            </div>
 
             <div className="flex items-center gap-1.5 pt-1">
               <button
                 type="button"
                 onClick={() => {
                   if (selectedAsset) {
-                    focusCoords(selectedAsset.lat, selectedAsset.lng, 13);
+                    focusCoords(selectedAsset.lat, selectedAsset.lng, selectedAsset.type === 'Satellite' ? 4 : 10);
                   } else if (gpsPosition) {
                     focusCoords(gpsPosition.lat, gpsPosition.lng, 14);
                   } else {
@@ -2440,6 +3192,60 @@ export function MapWorkspace({
                 {followGps ? 'Following' : 'Free Cam'}
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Smooth Floating GPS Live Dock */}
+        {isGpsTracking && (
+          <div className="absolute bottom-14 left-3 z-20 bg-[#0B1220]/95 backdrop-blur-md border border-sky-500/40 rounded-xl shadow-xl px-3 py-2 text-[10px] font-mono text-slate-200 flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-sky-300 font-bold">
+              <span className="h-2 w-2 rounded-full bg-sky-400 animate-pulse" />
+              {gpsStatusLabel === 'locked'
+                ? `GPS LOCK ±${Math.round(gpsPosition?.accuracy ?? 0)}m`
+                : gpsStatusLabel === 'network'
+                  ? 'NETWORK LOC…'
+                  : 'GPS LOCK…'}
+            </span>
+            {gpsPosition && (
+              <>
+                <span className="text-slate-500">|</span>
+                <span>{gpsPosition.speedKnots ?? 0} kt</span>
+                <span className="text-slate-500">|</span>
+                <span>Trail {gpsDistanceKm.toFixed(2)} km</span>
+                <button
+                  type="button"
+                  onClick={() => focusCoords(gpsPosition.lat, gpsPosition.lng, 15)}
+                  className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold"
+                >
+                  Recenter
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinLat(gpsPosition.lat.toFixed(5));
+                    setPinLng(gpsPosition.lng.toFixed(5));
+                    setPinTitle('GPS Field Fix');
+                    setPanelCollapsed(false);
+                    setShowPinForm(true);
+                  }}
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-teal-300"
+                >
+                  Pin Here
+                </button>
+                {gpsTrail.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGpsTrail([{ lat: gpsPosition.lat, lng: gpsPosition.lng }]);
+                      setGpsDistanceKm(0);
+                    }}
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                  >
+                    Clear Trail
+                  </button>
+                )}
+              </>
+            )}
           </div>
         )}
 

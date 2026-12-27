@@ -10,33 +10,72 @@ import type {
 } from '../types/intel';
 import { assessSourceFreshness, detectContradictions, type ContradictionFinding } from './analytics';
 
+export interface Icd203LikelihoodBand {
+  label:
+    | 'Almost Certain'
+    | 'Very Likely'
+    | 'Likely'
+    | 'Roughly Even Chance'
+    | 'Unlikely'
+    | 'Very Unlikely'
+    | 'Remote';
+  range: string;
+}
+
 export interface AchHypothesisResult {
   hypothesisId: string;
   code: string;
   label: string;
   priorPct: number;
   posteriorPct: number;
+  priorToPosteriorDeltaPct: number;
+  logLikelihoodShift: number;
+  likelihoodRatioVsNeutral: number;
+  icd203Band: Icd203LikelihoodBand;
   inconsistencyScore: number;
   weightedInconsistency: number;
   ccCount: number;
   cCount: number;
   iCount: number;
   iiCount: number;
+  naCount: number;
   rank: number;
+  strongestSupportRowId: string | null;
+  strongestRefuteRowId: string | null;
 }
 
 export interface AchRowDiagnosticity {
   rowId: string;
-  score: number;
+  score: number; // Shannon/range diagnosticity metric (bits-scaled 0..4)
+  spread: number;
+  infoGainBits: number;
   label: 'High' | 'Moderate' | 'Non-Diagnostic';
+}
+
+export interface AchSensitivityFinding {
+  rowId: string;
+  statement: string;
+  swingPct: number;
+  wouldFlipLead: boolean;
+  newLeadCode?: string;
 }
 
 export interface AchEvaluationResult {
   hypotheses: AchHypothesisResult[];
   leadingHypothesisId: string | null;
   leastInconsistentHypothesisId: string | null;
+  divergenceWarning: string | null;
+  bayesFactorVsRunnerUp: number | null;
+  bayesFactorInterpretation: string;
+  analyticConfidence: ConfidenceRating;
+  analyticConfidenceRationale: string;
   rowDiagnosticity: Record<string, AchRowDiagnosticity>;
+  topDiagnosticRowIds: string[];
+  sensitivityFinding: AchSensitivityFinding | null;
+  explanationSummary: string[];
   totalEvidenceRows: number;
+  diagnosticRowCount: number;
+  highCredibilityRowCount: number;
 }
 
 export interface ConclusionRigorReport {
@@ -77,24 +116,37 @@ export interface ForecastBacktestSummary {
   calibrationBuckets: BacktestCalibrationBucket[];
 }
 
-const CREDIBILITY_WEIGHT: Record<AchCredibility, number> = {
+// Heuer inconsistency penalty weights by evidence credibility (H/M/L)
+export const CREDIBILITY_WEIGHT: Record<AchCredibility, number> = {
   H: 1.5,
   M: 1.0,
-  L: 0.6,
+  L: 0.5,
 };
 
-const LIKELIHOOD_EXPONENT: Record<AchCredibility, number> = {
-  H: 1.25,
-  M: 1.0,
-  L: 0.55,
+// Jeffrey-tempered Bayesian update exponents by evidence credibility (admiralty-aligned)
+// High reliability (A-B) applies full evidential update; Low (E-F / assumption) is dampened.
+export const LIKELIHOOD_EXPONENT: Record<AchCredibility, number> = {
+  H: 1.0,
+  M: 0.65,
+  L: 0.35,
 };
 
-const BASE_LIKELIHOOD: Record<AchCellScore, number> = {
-  CC: 1.55,
-  C: 1.15,
+// Calibrated conditional probabilities P(E|H) relative to neutral P(E)=0.50
+// Disconfirming evidence (I / II) carries asymmetric refutation weight per Heuer's ACH tradecraft.
+export const CELL_CONDITIONAL_PROB: Record<AchCellScore, number> = {
+  CC: 0.80, // LR = 1.60 vs neutral
+  C: 0.65,  // LR = 1.30 vs neutral
+  'N/A': 0.50, // LR = 1.00 (no update)
+  I: 0.25,  // LR = 0.50 vs neutral
+  II: 0.08, // LR = 0.16 vs neutral (strong refutation)
+};
+
+export const BASE_LIKELIHOOD: Record<AchCellScore, number> = {
+  CC: CELL_CONDITIONAL_PROB.CC / 0.5,
+  C: CELL_CONDITIONAL_PROB.C / 0.5,
   'N/A': 1.0,
-  I: 0.58,
-  II: 0.25,
+  I: CELL_CONDITIONAL_PROB.I / 0.5,
+  II: CELL_CONDITIONAL_PROB.II / 0.5,
 };
 
 const DIAGNOSTIC_VALUE: Record<AchCellScore, number> = {
@@ -120,11 +172,44 @@ const CONFIDENCE_RANK: Record<ConfidenceRating, number> = {
   High: 3,
 };
 
+export function getIcd203LikelihoodBand(posteriorPct: number): Icd203LikelihoodBand {
+  if (posteriorPct >= 95) return { label: 'Almost Certain', range: '95–99%' };
+  if (posteriorPct >= 80) return { label: 'Very Likely', range: '80–94%' };
+  if (posteriorPct >= 55) return { label: 'Likely', range: '55–79%' };
+  if (posteriorPct >= 45) return { label: 'Roughly Even Chance', range: '45–54%' };
+  if (posteriorPct >= 20) return { label: 'Unlikely', range: '20–44%' };
+  if (posteriorPct >= 5) return { label: 'Very Unlikely', range: '5–19%' };
+  return { label: 'Remote', range: '1–4%' };
+}
+
+export function interpretBayesFactor(bf: number | null): string {
+  if (bf === null || !Number.isFinite(bf)) return 'Insufficient comparison data';
+  if (bf >= 100) return 'Decisive evidence (Jeffreys scale)';
+  if (bf >= 30) return 'Very strong evidence (Jeffreys scale)';
+  if (bf >= 10) return 'Strong evidence (Jeffreys scale)';
+  if (bf >= 3) return 'Moderate / substantial evidence';
+  if (bf >= 1.5) return 'Weak / anecdotal edge';
+  return 'Inconclusive / essentially tied';
+}
+
 export function cycleAchScore(current: AchCellScore | undefined): AchCellScore {
   const order: AchCellScore[] = ['CC', 'C', 'I', 'II', 'N/A'];
   if (!current) return 'C';
   const idx = order.indexOf(current);
   return order[(idx + 1) % order.length];
+}
+
+function solveLogSpacePosteriors(
+  normalizedPriorsPct: number[],
+  logLikelihoodSums: number[]
+): number[] {
+  const logPosts = normalizedPriorsPct.map(
+    (pPct, idx) => Math.log(Math.max(1e-6, pPct / 100)) + logLikelihoodSums[idx]
+  );
+  const maxLog = Math.max(...logPosts);
+  const exps = logPosts.map((lp) => Math.exp(lp - maxLog));
+  const sumExp = exps.reduce((a, b) => a + b, 0) || 1;
+  return exps.map((e) => (e / sumExp) * 100);
 }
 
 export function computeAchEvaluation(matrix: AchMatrix): AchEvaluationResult {
@@ -134,40 +219,84 @@ export function computeAchEvaluation(matrix: AchMatrix): AchEvaluationResult {
       hypotheses: [],
       leadingHypothesisId: null,
       leastInconsistentHypothesisId: null,
+      divergenceWarning: null,
+      bayesFactorVsRunnerUp: null,
+      bayesFactorInterpretation: 'No hypotheses defined',
+      analyticConfidence: 'Low',
+      analyticConfidenceRationale: 'Add at least two competing hypotheses to run ACH.',
       rowDiagnosticity: {},
+      topDiagnosticRowIds: [],
+      sensitivityFinding: null,
+      explanationSummary: ['Add competing hypotheses and evidence rows to generate an evaluation.'],
       totalEvidenceRows: matrix.evidenceRows.length,
+      diagnosticRowCount: 0,
+      highCredibilityRowCount: 0,
     };
   }
 
   const rawPriorSum = hyps.reduce((sum, h) => sum + Math.max(0.1, h.priorPct), 0);
   const normalizedPriors = hyps.map((h) => (Math.max(0.1, h.priorPct) / rawPriorSum) * 100);
 
+  // Per-row diagnosticity: range spread + credibility-weighted information variance (in bits)
   const rowDiagnosticity: Record<string, AchRowDiagnosticity> = {};
+  let diagnosticRowCount = 0;
+  let highCredibilityRowCount = 0;
+
   for (const row of matrix.evidenceRows) {
+    const cred = row.credibility ?? 'M';
+    if (cred === 'H') highCredibilityRowCount += 1;
+
     const vals = hyps.map((h) => DIAGNOSTIC_VALUE[row.scores[h.id] ?? 'N/A']);
     const spread = Math.max(...vals) - Math.min(...vals);
+
+    const logLRs = hyps.map((h) => {
+      const score = row.scores[h.id] ?? 'N/A';
+      return LIKELIHOOD_EXPONENT[cred] * Math.log2(BASE_LIKELIHOOD[score]);
+    });
+    const meanLLR = logLRs.reduce((a, b) => a + b, 0) / logLRs.length;
+    const stdLLR = Math.sqrt(
+      logLRs.reduce((s, v) => s + (v - meanLLR) * (v - meanLLR), 0) / logLRs.length
+    );
+    const infoGainBits = Math.round(stdLLR * 100) / 100;
+
+    const label: AchRowDiagnosticity['label'] =
+      spread >= 2 ? 'High' : spread === 1 ? 'Moderate' : 'Non-Diagnostic';
+    if (label !== 'Non-Diagnostic') diagnosticRowCount += 1;
+
     rowDiagnosticity[row.id] = {
       rowId: row.id,
-      score: spread,
-      label: spread >= 2 ? 'High' : spread === 1 ? 'Moderate' : 'Non-Diagnostic',
+      score: Math.round((spread + stdLLR) * 100) / 100,
+      spread,
+      infoGainBits,
+      label,
     };
   }
 
-  const unnormalizedPosteriors: number[] = [];
-  const prelim = hyps.map((h, idx) => {
+  // Exact log-space Bayesian posterior calculation (immune to IEEE-754 underflow)
+  const rowLogContributions: number[][] = hyps.map(() => []);
+  const logLikelihoodSums: number[] = [];
+
+  const prelim = hyps.map((h, hIdx) => {
     let inconsistencyScore = 0;
     let weightedInconsistency = 0;
     let ccCount = 0;
     let cCount = 0;
     let iCount = 0;
     let iiCount = 0;
-    let likelihoodProduct = 1;
+    let naCount = 0;
+    let logLikelihoodShift = 0;
+
+    let strongestSupportRowId: string | null = null;
+    let strongestSupportVal = 0;
+    let strongestRefuteRowId: string | null = null;
+    let strongestRefuteVal = 0;
 
     for (const row of matrix.evidenceRows) {
       const score = row.scores[h.id] ?? 'N/A';
       const cred = row.credibility ?? 'M';
       if (score === 'CC') ccCount += 1;
       else if (score === 'C') cCount += 1;
+      else if (score === 'N/A') naCount += 1;
       else if (score === 'I') {
         iCount += 1;
         inconsistencyScore += 1;
@@ -178,40 +307,57 @@ export function computeAchEvaluation(matrix: AchMatrix): AchEvaluationResult {
         weightedInconsistency += 2 * CREDIBILITY_WEIGHT[cred];
       }
 
-      const factor = Math.pow(BASE_LIKELIHOOD[score], LIKELIHOOD_EXPONENT[cred]);
-      likelihoodProduct *= factor;
+      const logContrib = LIKELIHOOD_EXPONENT[cred] * Math.log(BASE_LIKELIHOOD[score]);
+      logLikelihoodShift += logContrib;
+      rowLogContributions[hIdx].push(logContrib);
+
+      if (logContrib > strongestSupportVal) {
+        strongestSupportVal = logContrib;
+        strongestSupportRowId = row.id;
+      }
+      if (logContrib < strongestRefuteVal) {
+        strongestRefuteVal = logContrib;
+        strongestRefuteRowId = row.id;
+      }
     }
 
-    const prior = normalizedPriors[idx] / 100;
-    unnormalizedPosteriors.push(prior * likelihoodProduct);
+    logLikelihoodSums.push(logLikelihoodShift);
 
     return {
       hypothesisId: h.id,
       code: h.code,
       label: h.label,
-      priorPct: Math.round(normalizedPriors[idx] * 10) / 10,
+      priorPct: Math.round(normalizedPriors[hIdx] * 10) / 10,
+      logLikelihoodShift: Math.round(logLikelihoodShift * 100) / 100,
+      likelihoodRatioVsNeutral: Math.round(Math.exp(Math.min(10, Math.max(-10, logLikelihoodShift))) * 100) / 100,
       inconsistencyScore,
       weightedInconsistency: Math.round(weightedInconsistency * 10) / 10,
       ccCount,
       cCount,
       iCount,
       iiCount,
+      naCount,
+      strongestSupportRowId,
+      strongestRefuteRowId,
     };
   });
 
-  const postSum = unnormalizedPosteriors.reduce((a, b) => a + b, 0) || 1;
-  const posteriors = unnormalizedPosteriors.map((p) => (p / postSum) * 100);
+  const posteriors = solveLogSpacePosteriors(normalizedPriors, logLikelihoodSums);
 
-  const combined = prelim.map((item, idx) => ({
-    ...item,
-    posteriorPct: Math.round(posteriors[idx] * 10) / 10,
-    rank: 1,
-  }));
+  const combined = prelim.map((item, idx) => {
+    const posteriorPct = Math.round(posteriors[idx] * 10) / 10;
+    return {
+      ...item,
+      posteriorPct,
+      priorToPosteriorDeltaPct: Math.round((posteriorPct - item.priorPct) * 10) / 10,
+      icd203Band: getIcd203LikelihoodBand(posteriorPct),
+      rank: 1,
+    };
+  });
 
-  // Assign ranks by Bayesian posterior descending, tie-broken by lower inconsistencyScore
   const rankedOrder = [...combined].sort((a, b) => {
     if (b.posteriorPct !== a.posteriorPct) return b.posteriorPct - a.posteriorPct;
-    return a.inconsistencyScore - b.inconsistencyScore;
+    return a.weightedInconsistency - b.weightedInconsistency;
   });
 
   const rankById = new Map<string, number>();
@@ -226,15 +372,120 @@ export function computeAchEvaluation(matrix: AchMatrix): AchEvaluationResult {
     if (a.inconsistencyScore !== b.inconsistencyScore) {
       return a.inconsistencyScore - b.inconsistencyScore;
     }
+    if (a.weightedInconsistency !== b.weightedInconsistency) {
+      return a.weightedInconsistency - b.weightedInconsistency;
+    }
     return b.posteriorPct - a.posteriorPct;
   })[0];
 
+  const leader = rankedOrder[0];
+  const runnerUp = rankedOrder[1] ?? null;
+
+  // Bayes Factor of leader vs runner-up (independent of priors!)
+  let bayesFactorVsRunnerUp: number | null = null;
+  if (leader && runnerUp) {
+    const diffLogLik = leader.logLikelihoodShift - runnerUp.logLikelihoodShift;
+    bayesFactorVsRunnerUp = Math.round(Math.exp(Math.min(12, Math.max(-12, diffLogLik))) * 10) / 10;
+  }
+
+  // Prior Bias / Heuer Divergence Check
+  const divergenceWarning =
+    leader && leastInconsistent && leader.hypothesisId !== leastInconsistent.hypothesisId
+      ? `Prior-bias warning: ${leader.code} leads on Bayesian posterior (${leader.posteriorPct}%) driven by your prior weight (${leader.priorPct}%), while ${leastInconsistent.code} has fewer inconsistencies (${leastInconsistent.inconsistencyScore} vs ${leader.inconsistencyScore}). Re-examine priors before briefing.`
+      : null;
+
+  // Leave-one-out Sensitivity Check: which single row most alters the winning hypothesis?
+  let sensitivityFinding: AchSensitivityFinding | null = null;
+  if (leader && matrix.evidenceRows.length > 0) {
+    const leaderIdx = hyps.findIndex((h) => h.id === leader.hypothesisId);
+    let maxSwing = 0;
+    for (let rIdx = 0; rIdx < matrix.evidenceRows.length; rIdx++) {
+      const reducedLogs = logLikelihoodSums.map(
+        (sum, hIdx) => sum - rowLogContributions[hIdx][rIdx]
+      );
+      const reducedPosts = solveLogSpacePosteriors(normalizedPriors, reducedLogs);
+      const swing = Math.abs(posteriors[leaderIdx] - reducedPosts[leaderIdx]);
+      if (swing > maxSwing) {
+        maxSwing = swing;
+        let altBestIdx = 0;
+        reducedPosts.forEach((p, idx) => {
+          if (p > reducedPosts[altBestIdx]) altBestIdx = idx;
+        });
+        const wouldFlip = altBestIdx !== leaderIdx;
+        sensitivityFinding = {
+          rowId: matrix.evidenceRows[rIdx].id,
+          statement: matrix.evidenceRows[rIdx].statement,
+          swingPct: Math.round(swing * 10) / 10,
+          wouldFlipLead: wouldFlip,
+          newLeadCode: wouldFlip ? hyps[altBestIdx].code : undefined,
+        };
+      }
+    }
+  }
+
+  // ICD 203 Analytic Confidence assessment
+  let analyticConfidence: ConfidenceRating = 'Low';
+  let analyticConfidenceRationale = '';
+  const hasLowCredWarning = highCredibilityRowCount === 0 && matrix.evidenceRows.length > 0;
+  if (
+    diagnosticRowCount >= 4 &&
+    highCredibilityRowCount >= 2 &&
+    !divergenceWarning &&
+    (bayesFactorVsRunnerUp ?? 0) >= 3
+  ) {
+    analyticConfidence = 'High';
+    analyticConfidenceRationale = `${diagnosticRowCount} diagnostic rows (${highCredibilityRowCount} high-credibility), aligned Bayesian & Heuer leaders, and ${bayesFactorVsRunnerUp}× Bayes Factor over runner-up.`;
+  } else if (diagnosticRowCount >= 2 && !hasLowCredWarning) {
+    analyticConfidence = 'Moderate';
+    analyticConfidenceRationale = `${diagnosticRowCount} diagnostic rows support differentiation, though additional high-credibility corroboration or lower sensitivity would increase confidence.`;
+  } else {
+    analyticConfidence = 'Low';
+    analyticConfidenceRationale = `Only ${diagnosticRowCount} diagnostic row(s) or insufficient high-credibility sources (${highCredibilityRowCount}). Treat rankings as provisional until corroborated.`;
+  }
+
+  const topDiagnosticRowIds = Object.values(rowDiagnosticity)
+    .filter((r) => r.label !== 'Non-Diagnostic')
+    .sort((a, b) => b.infoGainBits - a.infoGainBits || b.spread - a.spread)
+    .slice(0, 3)
+    .map((r) => r.rowId);
+
+  // Plain-English Executive Explanation
+  const explanationSummary: string[] = [];
+  if (leader) {
+    explanationSummary.push(
+      `${leader.code} ("${leader.label}") ranks #1 at ${leader.posteriorPct}% — ICD 203 band: ${leader.icd203Band.label} (${leader.icd203Band.range}), shifting ${leader.priorToPosteriorDeltaPct >= 0 ? '+' : ''}${leader.priorToPosteriorDeltaPct} pp from its normalized prior of ${leader.priorPct}%.`
+    );
+    if (runnerUp && bayesFactorVsRunnerUp !== null) {
+      explanationSummary.push(
+        `Evidence alone favors ${leader.code} over runner-up ${runnerUp.code} (${runnerUp.posteriorPct}%) by a Bayes Factor of ${bayesFactorVsRunnerUp}× (${interpretBayesFactor(bayesFactorVsRunnerUp).toLowerCase()}).`
+      );
+    }
+    explanationSummary.push(
+      `Disconfirmation test (Heuer ACH): ${leader.code} records ${leader.inconsistencyScore} inconsistency point(s) (weighted ${leader.weightedInconsistency}) across ${matrix.evidenceRows.length} total row(s), ${diagnosticRowCount} of which are diagnostic.`
+    );
+    if (sensitivityFinding && sensitivityFinding.swingPct >= 2) {
+      explanationSummary.push(
+        `Keystone sensitivity: Removing "${sensitivityFinding.statement.slice(0, 80)}${sensitivityFinding.statement.length > 80 ? '…' : ''}" swings ${leader.code} by ±${sensitivityFinding.swingPct} pp${sensitivityFinding.wouldFlipLead ? ` and flips the lead to ${sensitivityFinding.newLeadCode}` : ''}.`
+      );
+    }
+  }
+
   return {
     hypotheses,
-    leadingHypothesisId: rankedOrder[0]?.hypothesisId ?? null,
+    leadingHypothesisId: leader?.hypothesisId ?? null,
     leastInconsistentHypothesisId: leastInconsistent?.hypothesisId ?? null,
+    divergenceWarning,
+    bayesFactorVsRunnerUp,
+    bayesFactorInterpretation: interpretBayesFactor(bayesFactorVsRunnerUp),
+    analyticConfidence,
+    analyticConfidenceRationale,
     rowDiagnosticity,
+    topDiagnosticRowIds,
+    sensitivityFinding,
+    explanationSummary,
     totalEvidenceRows: matrix.evidenceRows.length,
+    diagnosticRowCount,
+    highCredibilityRowCount,
   };
 }
 

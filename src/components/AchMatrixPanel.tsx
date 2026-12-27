@@ -1,7 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
+  FileDown,
+  Info,
   Loader2,
   Plus,
   Scale,
@@ -21,11 +26,15 @@ import type {
 import {
   applyAiAchCellUpdates,
   buildAiAchSeedParts,
+  CELL_CONDITIONAL_PROB,
   computeAchEvaluation,
+  CREDIBILITY_WEIGHT,
   cycleAchScore,
+  LIKELIHOOD_EXPONENT,
   mergeAiSuggestedAchRows,
 } from '../utils/stage2Engine';
 import { buildCountryContext, runAchAssistAi } from '../utils/ai';
+import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
 import { AiAutofillBar } from './AiAutofillBar';
 
 interface AchMatrixPanelProps {
@@ -94,8 +103,9 @@ export function AchMatrixPanel({
   const [evCred, setEvCred] = useState<AchCredibility>('M');
   const [evSource, setEvSource] = useState('');
 
-  // Workspace import selector
+  // Workspace import selector & methodology drawer
   const [importKey, setImportKey] = useState('');
+  const [showMathAudit, setShowMathAudit] = useState(false);
 
   const evaluation = useMemo(
     () => (activeMatrix ? computeAchEvaluation(activeMatrix) : null),
@@ -442,6 +452,68 @@ export function AchMatrixPanel({
               <Plus className="h-3.5 w-3.5" />
               New Matrix
             </button>
+            {activeMatrix && evaluation && (
+              <button
+                type="button"
+                onClick={() => {
+                  const sections: PdfReportSection[] = [
+                    {
+                      heading: 'Analytical Question & Tradecraft Standard',
+                      body: [
+                        `Matrix: ${activeMatrix.title}`,
+                        `Key Question: ${activeMatrix.question}`,
+                        `Updated: ${activeMatrix.updatedAt}`,
+                        `Analytic Confidence (ICD 203): ${evaluation.analyticConfidence} — ${evaluation.analyticConfidenceRationale}`,
+                        evaluation.bayesFactorVsRunnerUp !== null
+                          ? `Bayes Factor (Leader vs Runner-Up): ${evaluation.bayesFactorVsRunnerUp}× (${evaluation.bayesFactorInterpretation})`
+                          : '',
+                        evaluation.divergenceWarning ? `WARNING: ${evaluation.divergenceWarning}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join('\n'),
+                    },
+                    {
+                      heading: 'Executive Analytical Explanation',
+                      body: evaluation.explanationSummary.map((line) => `• ${line}`).join('\n'),
+                    },
+                    {
+                      heading: 'Competing Hypotheses — Posterior & Inconsistency Rankings',
+                      body: [...evaluation.hypotheses]
+                        .sort((a, b) => a.rank - b.rank)
+                        .map(
+                          (h) =>
+                            `#${h.rank} ${h.code}: ${h.label}\n  Prior: ${h.priorPct}% → Posterior: ${h.posteriorPct}% (${h.priorToPosteriorDeltaPct >= 0 ? '+' : ''}${h.priorToPosteriorDeltaPct} pp) | ICD 203: ${h.icd203Band.label} (${h.icd203Band.range})\n  Log-Likelihood Shift: ${h.logLikelihoodShift >= 0 ? '+' : ''}${h.logLikelihoodShift} | Heuer Inconsistency: ${h.inconsistencyScore} (Wt ${h.weightedInconsistency}) | CC:${h.ccCount} C:${h.cCount} I:${h.iCount} II:${h.iiCount}`
+                        )
+                        .join('\n\n'),
+                    },
+                    {
+                      heading: `Evidence Matrix (${activeMatrix.evidenceRows.length} rows, ${evaluation.diagnosticRowCount} diagnostic)`,
+                      body:
+                        activeMatrix.evidenceRows
+                          .map((r) => {
+                            const diag = evaluation.rowDiagnosticity[r.id];
+                            const cellSummary = activeMatrix.hypotheses
+                              .map((h) => `${h.code}=${r.scores[h.id] ?? 'N/A'}`)
+                              .join(', ');
+                            return `[${r.infoType} | Cred ${r.credibility} | Diag ${diag?.label ?? 'N/A'} ${diag?.infoGainBits ?? 0}b] ${r.statement}\n  Source: ${r.sourceRef} | Scores: ${cellSummary}`;
+                          })
+                          .join('\n\n') || 'No evidence rows recorded.',
+                    },
+                  ];
+                  downloadReportPdf(
+                    `meridian-ach-${activeMatrix.id}.pdf`,
+                    activeMatrix.title,
+                    sections,
+                    'Meridian Desk · ACH & Bayesian Analytical Memorandum (ICD 203)'
+                  );
+                  onNotify(`Downloaded ACH memorandum "${activeMatrix.title}" as PDF.`);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#0F4C5C]/35 bg-[#0F4C5C]/5 hover:bg-[#0F4C5C]/10 text-[#0F4C5C] text-xs font-semibold"
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                PDF Memo
+              </button>
+            )}
             {activeMatrix && matrices.length > 1 && (
               <button
                 type="button"
@@ -572,6 +644,92 @@ export function AchMatrixPanel({
               )}
             </div>
 
+            {/* Executive ICD 203 Assessment & Explanation Banner */}
+            <div className="rounded-lg border border-slate-300 bg-[#0B1220] text-slate-100 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-[#6FD0DF] font-bold">
+                    ICD 203 Assessment &amp; Bayesian Explanation
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                      evaluation.analyticConfidence === 'High'
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        : evaluation.analyticConfidence === 'Moderate'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                    }`}
+                  >
+                    Analytic Confidence: {evaluation.analyticConfidence}
+                  </span>
+                  {evaluation.bayesFactorVsRunnerUp !== null && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-teal-200 border border-slate-700">
+                      Bayes Factor: {evaluation.bayesFactorVsRunnerUp}× ({evaluation.bayesFactorInterpretation})
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMathAudit((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-mono text-[#6FD0DF] hover:text-white"
+                >
+                  <Info className="h-3.5 w-3.5" />
+                  <span>{showMathAudit ? 'Hide Math Audit' : 'Formula & Math Audit'}</span>
+                  {showMathAudit ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                </button>
+              </div>
+
+              {evaluation.divergenceWarning && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-md bg-amber-950/70 border border-amber-500/50 px-3 py-2 text-xs text-amber-200"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-400" />
+                  <span>{evaluation.divergenceWarning}</span>
+                </div>
+              )}
+
+              <ul className="space-y-1.5 text-xs text-slate-200 leading-relaxed">
+                {evaluation.explanationSummary.map((line, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span className="text-[#6FD0DF] font-mono mt-0.5">›</span>
+                    <span>{line}</span>
+                  </li>
+                ))}
+              </ul>
+
+              <p className="text-[11px] font-mono text-slate-400">
+                Confidence basis: {evaluation.analyticConfidenceRationale}
+              </p>
+
+              {showMathAudit && (
+                <div className="pt-3 border-t border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] font-mono text-slate-300">
+                  <div className="p-2.5 rounded bg-slate-950/70 border border-slate-800 space-y-1.5">
+                    <p className="text-[#6FD0DF] font-bold">Log-Space Bayes Update (Underflow-Safe)</p>
+                    <p className="text-slate-300">
+                      ln P(H|E) ∝ ln P(H) + Σ [w(cred) × ln(P(E|H) / 0.50)]
+                    </p>
+                    <p className="text-slate-400 text-[10px]">
+                      Normalized via log-sum-exp so posteriors always sum to 100.0% regardless of row count.
+                      Bayes Factor compares evidence likelihoods independent of your prior weights.
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded bg-slate-950/70 border border-slate-800 space-y-1">
+                    <p className="text-[#6FD0DF] font-bold">Calibrated Likelihood &amp; Credibility Weights</p>
+                    <p>
+                      CC: P={CELL_CONDITIONAL_PROB.CC} (LR 1.60×) · C: P={CELL_CONDITIONAL_PROB.C} (LR 1.30×) · N/A: 1.00×
+                    </p>
+                    <p>
+                      I: P={CELL_CONDITIONAL_PROB.I} (LR 0.50×, +1 pt) · II: P={CELL_CONDITIONAL_PROB.II} (LR 0.16×, +2 pts)
+                    </p>
+                    <p className="text-slate-400">
+                      Bayes exponents — H: {LIKELIHOOD_EXPONENT.H}, M: {LIKELIHOOD_EXPONENT.M}, L: {LIKELIHOOD_EXPONENT.L} · Heuer penalty — H: {CREDIBILITY_WEIGHT.H}×, M: {CREDIBILITY_WEIGHT.M}×, L: {CREDIBILITY_WEIGHT.L}×
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Bayesian Posterior & Hypothesis Summary Strip */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {evaluation.hypotheses.map((hyp) => {
@@ -590,18 +748,21 @@ export function AchMatrixPanel({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono text-xs font-bold text-[#0F4C5C]">
                             {hyp.code}
+                          </span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                            {hyp.icd203Band.label}
                           </span>
                           {isWinner && (
                             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
                               <CheckCircle2 className="h-3.5 w-3.5" />
-                              Bayesian Lead
+                              Lead
                             </span>
                           )}
                           {isLeastInconsistent && (
-                            <span className="text-[11px] font-mono text-slate-600">
+                            <span className="text-[10px] font-mono text-teal-700 font-semibold">
                               Least Refuted
                             </span>
                           )}
@@ -624,7 +785,7 @@ export function AchMatrixPanel({
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[11px] text-slate-600">
-                        <span>Bayesian Posterior Probability</span>
+                        <span>Posterior (Δ {hyp.priorToPosteriorDeltaPct >= 0 ? '+' : ''}{hyp.priorToPosteriorDeltaPct} pp)</span>
                         <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
                           {hyp.posteriorPct}%
                         </span>
@@ -636,6 +797,10 @@ export function AchMatrixPanel({
                           }`}
                           style={{ width: `${Math.min(100, Math.max(4, hyp.posteriorPct))}%` }}
                         />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono text-slate-500">
+                        <span>Log-Lik: {hyp.logLikelihoodShift >= 0 ? '+' : ''}{hyp.logLikelihoodShift}</span>
+                        <span>CC:{hyp.ccCount} C:{hyp.cCount} I:{hyp.iCount} II:{hyp.iiCount}</span>
                       </div>
                     </div>
 
@@ -663,7 +828,7 @@ export function AchMatrixPanel({
                             : 'text-rose-700'
                         }`}
                       >
-                        Inconsistency: {hyp.inconsistencyScore} (Wt {hyp.weightedInconsistency})
+                        Incons: {hyp.inconsistencyScore} (Wt {hyp.weightedInconsistency})
                       </span>
                     </div>
                   </div>
@@ -786,7 +951,7 @@ export function AchMatrixPanel({
                         })}
                         <td className="py-2.5 px-3 border-l border-[#E2E6EA] text-center align-middle">
                           <span
-                            className={`font-mono text-[11px] font-semibold ${
+                            className={`block font-mono text-[11px] font-semibold ${
                               diag?.label === 'High'
                                 ? 'text-emerald-700'
                                 : diag?.label === 'Moderate'
@@ -796,6 +961,11 @@ export function AchMatrixPanel({
                           >
                             {diag?.label ?? 'N/A'}
                           </span>
+                          {diag && diag.label !== 'Non-Diagnostic' && (
+                            <span className="block font-mono text-[9px] text-slate-400">
+                              {diag.infoGainBits} bits
+                            </span>
+                          )}
                         </td>
                         <td className="py-2.5 px-2 border-l border-[#E2E6EA] text-center align-middle">
                           <button

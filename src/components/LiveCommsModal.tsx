@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileDown,
   FlipHorizontal2,
   Languages,
   Loader2,
@@ -35,6 +36,7 @@ import {
   TRANSLATION_LANGUAGES,
   translateTextAi,
 } from '../utils/ai';
+import { downloadReportPdf } from '../utils/pdf';
 import {
   buildAudioConstraints,
   buildFallbackVideoConstraints,
@@ -1163,6 +1165,32 @@ export function LiveCommsModal({
     onNotify('Downloaded live translation transcript (.txt).');
   };
 
+  const handleExportTranscriptPdf = () => {
+    if (transcript.length === 0) return;
+    const ordered = transcript.slice().reverse();
+    downloadReportPdf(
+      `${roomId.toLowerCase()}-transcript.pdf`,
+      `Call & Translation Transcript — Room ${roomId}`,
+      [
+        {
+          heading: 'Session Metadata',
+          body: `Room ID: ${roomId}\nEntries: ${ordered.length}\nExported: ${new Date().toISOString()}`,
+        },
+        {
+          heading: 'Chronological Transcript',
+          body: ordered
+            .map(
+              (t) =>
+                `[${t.timestamp}] ${t.sourceLang}: ${t.sourceText}\n[${t.timestamp}] ${t.targetLang}: ${t.translatedText}`
+            )
+            .join('\n\n'),
+        },
+      ],
+      'Meridian Desk · Encrypted Comms Transcript'
+    );
+    onNotify('Downloaded live translation transcript (.pdf).');
+  };
+
   const handleRecordedTranscript = (text: string) => {
     const clean = text.trim();
     if (!clean) return;
@@ -1942,6 +1970,14 @@ export function LiveCommsModal({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      onClick={handleExportTranscriptPdf}
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded border border-[#0F4C5C]/35 bg-[#0F4C5C]/5 text-[11px] font-semibold text-[#0F4C5C] hover:bg-[#0F4C5C]/10"
+                    >
+                      <FileDown className="h-3 w-3" />
+                      PDF
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleExportTranscript}
                       className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-[#E2E6EA] text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                     >
@@ -2307,6 +2343,14 @@ export function LiveCommsModal({
                       Session Translation Log ({transcript.length})
                     </h3>
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleExportTranscriptPdf}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#0F4C5C]/35 bg-[#0F4C5C]/5 text-xs font-semibold text-[#0F4C5C] hover:bg-[#0F4C5C]/10"
+                      >
+                        <FileDown className="h-3.5 w-3.5" />
+                        Export PDF
+                      </button>
                       <button
                         type="button"
                         onClick={handleExportTranscript}

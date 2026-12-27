@@ -126,10 +126,11 @@ export function buildReportPdf(
 export function downloadReportPdf(
   filename: string,
   title: string,
-  sections: PdfReportSection[]
+  sections: PdfReportSection[],
+  subtitle?: string
 ): void {
   const safeName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
-  const doc = buildReportPdf(title, sections);
+  const doc = buildReportPdf(title, sections, subtitle);
   const blob = doc.output('blob');
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

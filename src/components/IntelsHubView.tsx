@@ -4,6 +4,7 @@ import {
   Calendar,
   Compass,
   Download,
+  FileDown,
   Loader2,
   Newspaper,
   Printer,
@@ -23,6 +24,7 @@ import {
   type IntelStreamType,
 } from '../utils/ai';
 import { downloadTextFile } from '../utils/storage';
+import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
 
 const STORAGE_KEY = 'meridian_intels_dispatches_v1';
 
@@ -283,6 +285,79 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
     onNotify(`Exported Intels dispatch ${activeDispatch.date} as JSON.`);
   };
 
+  const handleExportPdf = () => {
+    if (!activeDispatch) return;
+    const sections: PdfReportSection[] = [
+      {
+        heading: 'Dispatch Metadata',
+        body: [
+          `Date: ${activeDispatch.date}`,
+          `Threat Level: ${activeDispatch.threatLevel}`,
+          `Generated: ${new Date(activeDispatch.generatedAt).toISOString()}`,
+          activeDispatch.liveFeedsUsed?.length
+            ? `Live Databases Pulled: ${activeDispatch.liveFeedsUsed.join(', ')}`
+            : '',
+          `Confidence Note: ${activeDispatch.confidenceNote}`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      },
+      {
+        heading: 'Executive Summary',
+        body: activeDispatch.executiveSummary,
+      },
+    ];
+
+    if (activeDispatch.categorizedItems?.length) {
+      sections.push({
+        heading: 'Categorized Global Intelligence Items',
+        body: activeDispatch.categorizedItems
+          .map(
+            (item) =>
+              `[${item.category} | ${item.severity} | ${item.basis}] ${item.title}\n${item.summary}\nSource: ${item.source}`
+          )
+          .join('\n\n'),
+      });
+    }
+
+    if (activeDispatch.streamDigests.length > 0) {
+      sections.push({
+        heading: 'Multi-Source Stream Digests',
+        body: activeDispatch.streamDigests
+          .map((s) =>
+            [
+              `${s.stream} — ${s.status}`,
+              s.summary,
+              ...s.keyItems.map((k) => `- ${k}`),
+            ].join('\n')
+          )
+          .join('\n\n'),
+      });
+    }
+
+    if (activeDispatch.priorityWatchpoints.length > 0) {
+      sections.push({
+        heading: 'Priority Watchpoints',
+        body: activeDispatch.priorityWatchpoints.map((w) => `- ${w}`).join('\n'),
+      });
+    }
+
+    if (activeDispatch.recommendedActions.length > 0) {
+      sections.push({
+        heading: 'Recommended Collection Tasks',
+        body: activeDispatch.recommendedActions.map((a) => `- ${a}`).join('\n'),
+      });
+    }
+
+    downloadReportPdf(
+      `meridian-intels-${activeDispatch.date}.pdf`,
+      activeDispatch.headline,
+      sections,
+      `Meridian Desk · Daily Intels Dispatch (${activeDispatch.date})`
+    );
+    onNotify(`Downloaded Intels dispatch ${activeDispatch.date} as PDF.`);
+  };
+
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5">
       {/* Header */}
@@ -500,6 +575,14 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleExportPdf}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#0F4C5C]/35 bg-[#0F4C5C]/5 hover:bg-[#0F4C5C]/10 text-xs font-semibold text-[#0F4C5C]"
+                    >
+                      <FileDown className="h-3.5 w-3.5" />
+                      PDF
+                    </button>
                     <button
                       type="button"
                       onClick={handleExportMarkdown}

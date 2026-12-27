@@ -3,6 +3,7 @@ import {
   Check,
   Compass,
   Copy,
+  FileDown,
   Globe,
   Loader2,
   PhoneCall,
@@ -38,6 +39,7 @@ import {
 } from '../utils/ai';
 import { InlineTranslateButton } from './InlineTranslateButton';
 import { AiAutofillBar } from './AiAutofillBar';
+import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
 import type { CommsHubContext } from './LiveCommsModal';
 
 interface CountryProfilesViewProps {
@@ -367,6 +369,64 @@ export function CountryProfilesView({
     }
   };
 
+  const handleExportCountryPdf = () => {
+    if (!selected) return;
+    const sections: PdfReportSection[] = [
+      {
+        heading: 'Country Overview',
+        body: [
+          `ISO Code: ${selected.isoCode} | Region: ${selected.region} | Capital: ${selected.capital}`,
+          `Coordinates: ${selected.lat.toFixed(4)}, ${selected.lng.toFixed(4)} | Status: ${selected.researchStatus}`,
+          '',
+          selected.overview || 'No overview recorded yet.',
+        ].join('\n'),
+      },
+      {
+        heading: '15-Parameter Intelligence Assessment',
+        body: COUNTRY_PARAMETERS.map((p) => {
+          const entry = selected.parameters[p.key];
+          return `${p.label} [${entry.evidenceClass}]\n${entry.notes || 'Pending baseline collection.'}${
+            entry.sources ? `\nSources: ${entry.sources}` : ''
+          }`;
+        }).join('\n\n'),
+      },
+      {
+        heading: `Statistical Indicators (${selected.indicators.length})`,
+        body:
+          selected.indicators.length > 0
+            ? selected.indicators
+                .map(
+                  (ind) =>
+                    `[${ind.category}] ${ind.label}: ${ind.value}${ind.unit ? ` ${ind.unit}` : ''} (${ind.year}) — ${ind.source}`
+                )
+                .join('\n')
+            : 'No statistical indicators recorded.',
+      },
+      {
+        heading: 'Analyst Assessment',
+        body: selected.analystAssessment || 'No consolidated analyst assessment recorded yet.',
+      },
+    ];
+
+    if (countryEvents.length > 0) {
+      sections.push({
+        heading: `Timeline Events (${countryEvents.length})`,
+        body: countryEvents
+          .slice(0, 20)
+          .map((ev) => `${ev.date} [${ev.category}] ${ev.title}\n${ev.description}`)
+          .join('\n\n'),
+      });
+    }
+
+    downloadReportPdf(
+      `meridian-country-${selected.isoCode.toLowerCase()}.pdf`,
+      `${selected.name} (${selected.isoCode}) — Country Intelligence Dossier`,
+      sections,
+      `Meridian Desk · 15-Parameter Country Profile (${selected.region})`
+    );
+    onNotify(`Downloaded ${selected.name} PDF dossier.`);
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E2E6EA]">
@@ -589,6 +649,15 @@ export function CountryProfilesView({
                   >
                     <Compass className="h-3.5 w-3.5 text-[#0F4C5C]" />
                     Open in Atlas
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleExportCountryPdf}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#0F4C5C]/35 bg-[#0F4C5C]/5 hover:bg-[#0F4C5C]/10 text-xs font-semibold text-[#0F4C5C] whitespace-nowrap"
+                  >
+                    <FileDown className="h-3.5 w-3.5" />
+                    PDF Dossier
                   </button>
 
                   <button

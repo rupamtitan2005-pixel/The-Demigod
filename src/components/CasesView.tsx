@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, Phone, Plus, Trash2, Video } from 'lucide-react';
+import { Download, FileDown, Phone, Plus, Trash2, Video } from 'lucide-react';
 import type {
   CaseNote,
   CaseStatus,
@@ -11,6 +11,7 @@ import type {
 import { getAgentById } from '../data/seedData';
 import { formatCaseMarkdown, getAdmiraltyCode } from '../utils/admiralty';
 import { downloadTextFile } from '../utils/storage';
+import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
 import { formatCoordPair } from '../utils/geo';
 import type { CommsHubContext } from './LiveCommsModal';
 import { InlineTranslateButton } from './InlineTranslateButton';
@@ -96,6 +97,77 @@ export function CasesView({
       'application/json'
     );
     onNotify(`Downloaded ${selectedCase.code} JSON package.`);
+  };
+
+  const handleExportPdf = () => {
+    if (!selectedCase) return;
+    const sections: PdfReportSection[] = [
+      {
+        heading: 'Case Overview',
+        body: [
+          `Code: ${selectedCase.code} | Status: ${selectedCase.status} | Priority: ${selectedCase.priority}`,
+          `Region: ${selectedCase.region} | Last Updated: ${selectedCase.updatedAt}`,
+          '',
+          selectedCase.summary,
+        ].join('\n'),
+      },
+      {
+        heading: `Case Log Notes (${selectedCase.notes.length})`,
+        body:
+          selectedCase.notes.length > 0
+            ? selectedCase.notes
+                .map((n) => {
+                  const author = getAgentById(n.authorId)?.name ?? n.authorId;
+                  return `[${n.timestamp} | ${n.category} | ${author}]\n${n.text}`;
+                })
+                .join('\n\n')
+            : 'No log notes recorded for this case.',
+      },
+      {
+        heading: `Linked GEOINT Pins (${casePins.length})`,
+        body:
+          casePins.length > 0
+            ? casePins
+                .map(
+                  (p) =>
+                    `${p.title} (${p.category}) — ${formatCoordPair(p.lat, p.lng)}\nConfidence: ${p.confidence}\n${p.notes || 'No notes.'}`
+                )
+                .join('\n\n')
+            : 'No GEOINT pins linked to this case.',
+      },
+      {
+        heading: `HUMINT Sources (${caseSources.length})`,
+        body:
+          caseSources.length > 0
+            ? caseSources
+                .map(
+                  (s) =>
+                    `${s.codename} — Admiralty ${getAdmiraltyCode(s.reliability, s.credibility)} (${s.reliability}/${s.credibility})\n${s.debriefSummary}`
+                )
+                .join('\n\n')
+            : 'No HUMINT sources linked to this case.',
+      },
+      {
+        heading: `Linked News Dispatches (${caseDispatches.length})`,
+        body:
+          caseDispatches.length > 0
+            ? caseDispatches
+                .map(
+                  (d) =>
+                    `${d.query} (${d.region || 'Global'} · ${d.generatedAt.slice(0, 16).replace('T', ' ')} UTC)\n${d.summary}`
+                )
+                .join('\n\n')
+            : 'No news dispatches saved to this case.',
+      },
+    ];
+
+    downloadReportPdf(
+      `${selectedCase.code.toLowerCase()}-dossier.pdf`,
+      selectedCase.title,
+      sections,
+      `Meridian Desk · Case Dossier (${selectedCase.code})`
+    );
+    onNotify(`Downloaded ${selectedCase.code} PDF dossier.`);
   };
 
   return (
@@ -216,6 +288,14 @@ export function CasesView({
                       <option value="Review">Review</option>
                       <option value="Archived">Archived</option>
                     </select>
+                    <button
+                      type="button"
+                      onClick={handleExportPdf}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#0F4C5C]/35 bg-[#0F4C5C]/5 hover:bg-[#0F4C5C]/10 text-xs font-semibold text-[#0F4C5C]"
+                    >
+                      <FileDown className="h-3.5 w-3.5" />
+                      PDF
+                    </button>
                     <button
                       type="button"
                       onClick={handleExportMd}
