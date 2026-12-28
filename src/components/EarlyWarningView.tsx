@@ -20,6 +20,12 @@ import {
 import { inferWarningCategory } from '../utils/intelEngines';
 import { nowIstDate } from '../utils/time';
 import { AiAutofillBar } from './AiAutofillBar';
+import {
+  SectionMasthead,
+  SegmentedDistributionGraphic,
+  TimelineCadenceGraphic,
+  buildAlertSegments,
+} from './ExecutiveGraphics';
 
 interface EarlyWarningViewProps {
   alerts: IndicatorAlert[];
@@ -162,50 +168,61 @@ export function EarlyWarningView({
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E2E6EA]">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-red-50 text-red-800 border border-red-200">
-              High Priority Watch
-            </span>
-          </div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
-            Strategic Warning &amp; Early Warning System
-          </h1>
-          <p className="text-sm text-slate-600 max-w-3xl">
-            Monitor publicly available indicators and flag significant shifts across economic,
-            trade, energy, maritime, political, policy, diplomatic, and natural disaster domains.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowAdd((v) => !v)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium whitespace-nowrap shrink-0 self-start sm:self-auto"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Log Warning Alert
-        </button>
-      </div>
+      <SectionMasthead
+        kicker="Module 11 · Horizon Monitoring · 8 Domains"
+        title="Strategic Warning & Early Warning System"
+        description="Monitor public indicators and log significant shifts across economic, trade, energy, maritime, political, policy, diplomatic, and natural hazard domains."
+        actions={
+          <button
+            type="button"
+            onClick={() => setShowAdd((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146175] text-white text-xs font-medium whitespace-nowrap transition-colors"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Log Warning Alert
+          </button>
+        }
+        graphic={
+          <SegmentedDistributionGraphic
+            title="Severity Distribution"
+            segments={buildAlertSegments(alerts)}
+            dark
+          />
+        }
+        metrics={[
+          {
+            label: 'High Severity',
+            value: counts.high,
+            detail: 'Active critical watch',
+            tone: counts.high > 0 ? 'crimson' : 'default',
+          },
+          {
+            label: 'Open Alerts',
+            value: counts.open,
+            detail: 'Awaiting resolution',
+            tone: counts.open > 0 ? 'amber' : 'default',
+          },
+          {
+            label: 'Escalated Watch',
+            value: counts.escalated,
+            detail: 'Priority desk tracking',
+            tone: 'teal',
+          },
+          {
+            label: 'Resolved',
+            value: counts.resolved,
+            detail: 'Closed historical alerts',
+            tone: 'emerald',
+          },
+        ]}
+      />
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-[#E2E6EA] rounded-lg p-4">
-          <p className="text-xs text-slate-500">Active High Severity</p>
-          <p className="mt-1 font-mono text-2xl font-bold text-red-700 tabular-nums">{counts.high}</p>
-        </div>
-        <div className="bg-white border border-[#E2E6EA] rounded-lg p-4">
-          <p className="text-xs text-slate-500">Open Alerts</p>
-          <p className="mt-1 font-mono text-2xl font-bold text-amber-700 tabular-nums">{counts.open}</p>
-        </div>
-        <div className="bg-white border border-[#E2E6EA] rounded-lg p-4">
-          <p className="text-xs text-slate-500">Escalated Watch</p>
-          <p className="mt-1 font-mono text-2xl font-bold text-[#0F172A] tabular-nums">{counts.escalated}</p>
-        </div>
-        <div className="bg-white border border-[#E2E6EA] rounded-lg p-4">
-          <p className="text-xs text-slate-500">Resolved</p>
-          <p className="mt-1 font-mono text-2xl font-bold text-emerald-700 tabular-nums">{counts.resolved}</p>
-        </div>
-      </div>
+      {/* Alert Cadence & Chronological Distribution */}
+      <TimelineCadenceGraphic
+        dates={alerts.map((a) => a.date)}
+        caption="Warning Alert Cadence (Monthly)"
+        barColor="#D97706"
+      />
 
       {/* 8-Domain Monitoring Matrix */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">

@@ -42,6 +42,7 @@ import {
 import { AchMatrixPanel } from './AchMatrixPanel';
 import { EvidenceConclusionPanel } from './EvidenceConclusionPanel';
 import { ForecastBacktestPanel } from './ForecastBacktestPanel';
+import { RiskQuadrantMatrix, SectionMasthead } from './ExecutiveGraphics';
 
 interface AnalysisLabViewProps {
   activeTab: LabTab;
@@ -418,17 +419,43 @@ export function AnalysisLabView({
     }
   };
 
+  const highExposureCount = riskDependencies.filter(
+    (r) => r.exposure === 'High'
+  ).length;
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
-      <div className="pb-5 border-b border-[#E2E6EA] space-y-1">
-        <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
-          Strategic Analysis Laboratory
-        </h1>
-        <p className="text-sm text-slate-600">
-          Structured comparative dossiers, risk and dependency tracking, SWOT / PESTLE boards,
-          assumption-explicit scenario modeling, and transparent weighted scoring frameworks.
-        </p>
-      </div>
+      <SectionMasthead
+        kicker="Modules 05–07 · Structured Analytic Techniques & Forecasting"
+        title="Strategic Analysis Laboratory"
+        description="Comparative country matrices, ACH and Bayesian hypothesis testing, evidence-to-conclusion chains, risk dependency mapping, SWOT/PESTLE boards, and weighted scenario models."
+        graphic={<RiskQuadrantMatrix risks={riskDependencies} dark />}
+        metrics={[
+          {
+            label: 'Countries Compared',
+            value: comparedCountries.length,
+            detail: `of ${countries.length} tracked dossiers`,
+          },
+          {
+            label: 'Risk Dependencies',
+            value: riskDependencies.length,
+            detail: `${highExposureCount} high exposure`,
+            tone: highExposureCount > 0 ? 'amber' : 'teal',
+          },
+          {
+            label: 'ACH & Conclusions',
+            value: `${achMatrices.length} / ${conclusions.length}`,
+            detail: 'Matrices & analytic lines',
+            tone: 'teal',
+          },
+          {
+            label: 'Active Scenarios',
+            value: scenarios.length,
+            detail: `${forecastBacktests.length} backtest logs`,
+            tone: 'emerald',
+          },
+        ]}
+      />
 
       <div
         role="tablist"

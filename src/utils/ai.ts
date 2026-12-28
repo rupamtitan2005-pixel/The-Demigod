@@ -582,3 +582,145 @@ export async function enrichLiveRoutesBatch(
   );
 }
 
+export interface ObservatoryBriefPayload {
+  istDateLabel: string;
+  istLabel: string;
+  solarLngLabel: string;
+  antipodalLngLabel: string;
+  solarDeclinationDeg: number;
+  solarHemisphere: string;
+  istSiderealLabel: string;
+  julianDate: number;
+  dayOfYear: number;
+  inspectLng: number;
+  inspectLngLabel: string;
+  localSolarLabel: string;
+  solarNoonIstLabel: string;
+  istOffsetLabel: string;
+  deltaSolarDeg: string;
+  daylightHint: string;
+  activeFace: string;
+  azimuthDeg: number;
+  elevationDeg: number;
+  sectorLabel: string;
+  question?: string;
+}
+
+export interface ObservatoryBriefResponse {
+  headline: string;
+  solarZoneAssessment: string;
+  geodeticSummary: string;
+  strategicCorridors: Array<{
+    name: string;
+    role: string;
+    alignmentNote: string;
+  }>;
+  daylightWindowNote: string;
+  watchAreas: string[];
+  answer: string;
+  generatedAt: string;
+}
+
+export async function generateObservatoryBriefAi(
+  payload: ObservatoryBriefPayload
+): Promise<ObservatoryBriefResponse> {
+  return postJson<ObservatoryBriefResponse>('/api/ai/observatory-brief', payload);
+}
+
+export interface TopicImagePayload {
+  kind: 'country' | 'news' | 'intel';
+  title: string;
+  region?: string;
+  summary?: string;
+  subjectKey?: string;
+  forceRegenerate?: boolean;
+}
+
+export interface TopicImageResponse {
+  imageDataUrl: string;
+  secondaryImageDataUrl?: string;
+  compiledCaption?: string;
+  attribution?: string;
+  promptUsed: string;
+  cacheKey: string;
+  cached: boolean;
+  generatedAt: string;
+}
+
+const TOPIC_IMG_STORE_PREFIX = 'meridian_ai_img_v1::';
+const TOPIC_IMG_MEM_MAX = 36;
+const topicImgMemoryCache = new Map<string, TopicImageResponse>();
+const topicImgInFlight = new Map<string, Promise<TopicImageResponse>>();
+
+export function buildTopicImageStorageKey(payload: TopicImagePayload): string {
+  const base = payload.subjectKey?.trim()
+    ? payload.subjectKey.trim()
+    : `${payload.kind}::${payload.title.trim().toLowerCase()}::${(payload.region || '').trim().toLowerCase()}`;
+  return base.slice(0, 140);
+}
+
+export function getCachedTopicImage(payload: TopicImagePayload): TopicImageResponse | null {
+  const key = buildTopicImageStorageKey(payload);
+  const mem = topicImgMemoryCache.get(key);
+  if (mem) return mem;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.sessionStorage.getItem(`${TOPIC_IMG_STORE_PREFIX}${key}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as TopicImageResponse;
+        if (parsed?.imageDataUrl) {
+          topicImgMemoryCache.set(key, parsed);
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return null;
+}
+
+function storeTopicImage(key: string, data: TopicImageResponse): void {
+  if (topicImgMemoryCache.size >= TOPIC_IMG_MEM_MAX) {
+    const oldest = topicImgMemoryCache.keys().next().value;
+    if (oldest) topicImgMemoryCache.delete(oldest);
+  }
+  topicImgMemoryCache.set(key, data);
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem(`${TOPIC_IMG_STORE_PREFIX}${key}`, JSON.stringify(data));
+    } catch {
+      // sessionStorage full; keep in-memory cache
+    }
+  }
+}
+
+export async function generateTopicImageAi(payload: TopicImagePayload): Promise<TopicImageResponse> {
+  const key = buildTopicImageStorageKey(payload);
+  if (!payload.forceRegenerate) {
+    const cached = getCachedTopicImage(payload);
+    if (cached) return cached;
+    const inflight = topicImgInFlight.get(key);
+    if (inflight) return inflight;
+  }
+
+  const reqPromise = postJson<TopicImageResponse>('/api/ai/topic-image', {
+    kind: payload.kind,
+    title: payload.title,
+    region: payload.region,
+    summary: payload.summary,
+    forceRegenerate: payload.forceRegenerate,
+  })
+    .then((res) => {
+      storeTopicImage(key, res);
+      return res;
+    })
+    .finally(() => {
+      topicImgInFlight.delete(key);
+    });
+
+  topicImgInFlight.set(key, reqPromise);
+  return reqPromise;
+}
+
+

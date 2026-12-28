@@ -2,7 +2,7 @@ import { haversineDistanceKm, formatCoordPair, toGridLocator, compassDirection }
 import { formatIstDateTime } from './time';
 
 export type LiveRouteDisplayMode = 'off' | 'selected' | 'all';
-export type LiveDomainKey = 'FLT' | 'MIL' | 'SEA' | 'SAT' | 'TRN' | 'REF';
+export type LiveDomainKey = 'FLT' | 'MIL' | 'SEA' | 'SUB' | 'SAT' | 'TRN' | 'REF';
 export type TravelScope = 'domestic' | 'international';
 export type ScopeFilter = 'ALL' | 'DOMESTIC' | 'INTERNATIONAL';
 export type TelemetrySortMode = 'speed' | 'altitude' | 'distance' | 'callsign' | 'military';
@@ -11,6 +11,7 @@ export interface LiveAssetVisibility {
   FLT: boolean;
   MIL: boolean;
   SEA: boolean;
+  SUB: boolean;
   SAT: boolean;
   TRN: boolean;
   REF: boolean;
@@ -211,6 +212,7 @@ export const DEFAULT_ASSET_VISIBILITY: LiveAssetVisibility = {
   FLT: true,
   MIL: true,
   SEA: true,
+  SUB: true,
   SAT: true,
   TRN: true,
   REF: false,
@@ -242,6 +244,7 @@ export interface FilterableAsset {
 
 export function getAssetDomainKey(asset: FilterableAsset): LiveDomainKey {
   if (asset.type === 'Train') return 'TRN';
+  if (asset.type === 'Submarine') return 'SUB';
   if (asset.verifiedLive === false) return 'REF';
   if (asset.type === 'Satellite') return 'SAT';
   if (asset.type === 'Airborne' && asset.military) return 'MIL';

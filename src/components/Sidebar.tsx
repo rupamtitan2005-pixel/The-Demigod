@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -13,6 +14,7 @@ import {
   Languages,
   LayoutDashboard,
   Lock,
+  Maximize2,
   Network,
   Newspaper,
   Radar,
@@ -26,7 +28,7 @@ import {
 import type { LabTab, NavSection, OsintTab } from '../types/intel';
 import { getAgentById, CURRENT_AGENT_ID } from '../data/seedData';
 import { Avatar } from './Avatar';
-import { MeridianLogo } from './MeridianLogo';
+import { MeridianLogo, MeridianObservatoryModal } from './MeridianLogo';
 
 interface SidebarProps {
   activeSection: NavSection;
@@ -143,31 +145,60 @@ export function Sidebar({
   onCloseMobile,
 }: SidebarProps) {
   const currentAgent = getAgentById(CURRENT_AGENT_ID);
+  const [observatoryOpen, setObservatoryOpen] = useState(false);
 
   const navContent = (
     <div className="flex h-full flex-col bg-[#0B1220] text-slate-200 border-r border-[#1E293B] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-      <div className="flex items-center justify-between px-4 h-16 border-b border-[#1E293B] shrink-0">
-        <button
-          type="button"
-          onClick={() => {
-            onSelect('overview');
-            onCloseMobile();
-          }}
-          className="group flex items-center gap-3 text-left whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 rounded-md pr-1"
-        >
-          <MeridianLogo className="h-11 w-11" label="Meridian Desk mark" />
-          <span className="font-display text-base font-bold tracking-tight text-white group-hover:text-teal-300 transition-colors">
-            Meridian Desk
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          aria-label="Close navigation menu"
-          className="lg:hidden p-1.5 text-slate-400 hover:text-white rounded-md"
-        >
-          <X className="h-5 w-5" />
-        </button>
+      <div className="relative px-4 py-4 border-b border-[#1E293B] shrink-0">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <MeridianLogo
+              className="h-16 w-16"
+              depthScale={1.15}
+              label="Meridian Desk 3D mark"
+              showTooltip
+              onOpenObservatory={() => setObservatoryOpen(true)}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                onSelect('overview');
+                onCloseMobile();
+              }}
+              className="group flex flex-col items-start leading-none text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 rounded-md py-1"
+            >
+              <span className="font-display text-[17px] font-bold tracking-tight text-white group-hover:text-teal-300 transition-colors">
+                Meridian
+              </span>
+              <span className="mt-1 font-display text-[13px] font-medium text-slate-300">
+                Desk
+              </span>
+              <span className="mt-1.5 font-mono text-[9.5px] tracking-wider text-teal-300/80">
+                Strategic Research
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-col items-end gap-1">
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Close navigation menu"
+              className="lg:hidden p-1.5 text-slate-400 hover:text-white rounded-md"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setObservatoryOpen(true)}
+              title="Open Interactive 3D Meridian Observatory"
+              aria-label="Open Interactive 3D Meridian Observatory"
+              className="p-1.5 rounded-md border border-[#1E293B] bg-[#101A2C] hover:bg-[#192842] text-slate-400 hover:text-teal-300 transition-colors"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
       </div>
 
       <nav
@@ -272,6 +303,15 @@ export function Sidebar({
           <div className="relative z-10 w-64 max-w-[82vw] h-full shadow-2xl">{navContent}</div>
         </div>
       )}
+
+      <MeridianObservatoryModal
+        open={observatoryOpen}
+        onClose={() => setObservatoryOpen(false)}
+        onNavigate={(section) => {
+          onSelect(section);
+          onCloseMobile();
+        }}
+      />
     </>
   );
 }

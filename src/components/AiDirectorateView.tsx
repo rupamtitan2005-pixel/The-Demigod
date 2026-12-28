@@ -21,6 +21,11 @@ import type {
   WorkspaceState,
 } from '../types/intel';
 import { nowIstLabel } from '../utils/time';
+import {
+  DirectorateTopologyGraphic,
+  SectionMasthead,
+  SegmentedDistributionGraphic,
+} from './ExecutiveGraphics';
 
 interface AiDirectorateViewProps {
   state: WorkspaceState;
@@ -272,46 +277,104 @@ export function AiDirectorateView({
     }
   };
 
+  const totalCitations = savedRuns.reduce((s, r) => s + r.citations.length, 0);
+  const highConfRuns = savedRuns.filter((r) => r.confidenceRating === 'High').length;
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-      <div className="pb-5 border-b border-[#E2E6EA] space-y-1">
-        <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
-          Meridian Intelligence Directorate
-        </h1>
-        <p className="text-sm text-slate-600 max-w-3xl">
-          Eight specialized, structured analyst workflows sharing your common workspace evidence
-          repository ({evidenceBundle.recordCount} indexed records in scope). Every output returns
-          traceable citations, confidence ratings, and explicit gaps.
-        </p>
-      </div>
+      <SectionMasthead
+        kicker="Module 12 · Eight-Discipline Synthesis · Evidence-Linked Briefs"
+        title="Meridian Intelligence Directorate"
+        description="Structured analyst workflows operating against your shared workspace repository. Every assessment returns traceable citations, explicit uncertainty gaps, and calibrated confidence ratings."
+        graphic={
+          <DirectorateTopologyGraphic
+            activeRoleId={roleId}
+            recordCount={evidenceBundle.recordCount}
+          />
+        }
+        metrics={[
+          {
+            label: 'Indexed Evidence',
+            value: evidenceBundle.recordCount,
+            detail: 'Records in active scope',
+            tone: 'teal',
+          },
+          {
+            label: 'Active Discipline',
+            value: selectedRole.shortTitle,
+            detail: selectedRole.label,
+          },
+          {
+            label: 'Saved Briefs',
+            value: savedRuns.length,
+            detail: `${highConfRuns} high confidence`,
+          },
+          {
+            label: 'Linked Citations',
+            value: totalCitations,
+            detail: 'Traceable source refs',
+            tone: 'emerald',
+          },
+        ]}
+      />
 
       {/* 8 Specialized Workflow Selector Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {DIRECTORATE_ROLES.map((r) => {
+        {DIRECTORATE_ROLES.map((r, idx) => {
           const Icon = r.icon;
           const active = r.id === roleId;
           const runCount = savedRuns.filter((run) => run.roleId === r.id).length;
+          const indexLabel = String(idx + 1).padStart(2, '0');
           return (
             <button
               key={r.id}
               type="button"
               onClick={() => handleSelectRole(r.id)}
-              className={`p-4 rounded-lg border text-left transition-colors space-y-1.5 ${
+              className={`group p-4 rounded-xl border text-left transition-colors space-y-2 ${
                 active
-                  ? 'border-[#0F4C5C] bg-[#0F4C5C]/8'
-                  : 'border-[#E2E6EA] bg-white hover:bg-slate-50'
+                  ? 'border-[#0F4C5C] bg-[#0B1220] text-white'
+                  : 'border-[#DFE4EA] bg-white hover:bg-slate-50 text-slate-900'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#0F4C5C]' : 'text-slate-500'}`} />
+                <span className="inline-flex items-center gap-2">
+                  <span
+                    className={`font-mono text-[10px] tabular-nums ${
+                      active ? 'text-teal-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {indexLabel}
+                  </span>
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      active ? 'text-teal-300' : 'text-slate-500 group-hover:text-[#0F4C5C]'
+                    }`}
+                  />
+                </span>
                 {runCount > 0 && (
-                  <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                  <span
+                    className={`font-mono text-[10px] tabular-nums ${
+                      active ? 'text-slate-300' : 'text-slate-500'
+                    }`}
+                  >
                     {runCount} saved
                   </span>
                 )}
               </div>
-              <p className="font-display text-sm font-semibold text-slate-900">{r.label}</p>
-              <p className="text-[11px] text-slate-600 leading-snug">{r.purpose}</p>
+              <p
+                className={`font-display text-sm font-semibold ${
+                  active ? 'text-white' : 'text-slate-900'
+                }`}
+              >
+                {r.label}
+              </p>
+              <p
+                className={`text-[11px] leading-snug ${
+                  active ? 'text-slate-300' : 'text-slate-600'
+                }`}
+              >
+                {r.purpose}
+              </p>
             </button>
           );
         })}
@@ -461,6 +524,36 @@ export function AiDirectorateView({
                 <p className="text-sm text-slate-800 leading-relaxed font-medium">
                   {activeRun.summary}
                 </p>
+                {activeRun.findings.length > 0 && (
+                  <div className="pt-2">
+                    <SegmentedDistributionGraphic
+                      title="Finding Confidence Distribution"
+                      dark={false}
+                      segments={[
+                        {
+                          label: 'High Confidence',
+                          value: activeRun.findings.filter((f) => f.confidence === 'High').length,
+                          color: '#047857',
+                        },
+                        {
+                          label: 'Moderate',
+                          value: activeRun.findings.filter((f) => f.confidence === 'Moderate').length,
+                          color: '#D97706',
+                        },
+                        {
+                          label: 'Low / Tentative',
+                          value: activeRun.findings.filter((f) => f.confidence === 'Low').length,
+                          color: '#B91C1C',
+                        },
+                        {
+                          label: 'Citations Linked',
+                          value: activeRun.citations.length,
+                          color: '#0F4C5C',
+                        },
+                      ]}
+                    />
+                  </div>
+                )}
               </div>
 
               {activeRun.findings.length > 0 && (

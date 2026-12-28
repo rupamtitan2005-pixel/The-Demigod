@@ -39,6 +39,7 @@ import {
 } from '../utils/geo';
 import { LinkGraphPanel } from './LinkGraphPanel';
 import type { CommsHubContext } from './LiveCommsModal';
+import { AdmiraltyGridGraphic, SectionMasthead } from './ExecutiveGraphics';
 
 interface OsintHumintViewProps {
   activeTab: OsintTab;
@@ -221,51 +222,79 @@ export function OsintHumintView({
     dmsHem
   );
 
+  const corroboratedCount = sources.filter((s) => s.corroborationStatus === 'Corroborated').length;
+  const reliableCount = sources.filter((s) => s.reliability === 'A' || s.reliability === 'B').length;
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-      <div className="pb-4 border-b border-[#E2E6EA] space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-          <div>
-            <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
-              OSINT &amp; HUMINT Analytical Tools
-            </h1>
-            <p className="mt-1 text-sm text-slate-600 max-w-2xl">
-              Structured source evaluation, technical header forensics, coordinate math, pivot
-              builders, entity link analysis, and note synthesis.
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            <button
-              type="button"
-              onClick={() => {
-                const activeCase = cases.find((c) => c.id === activeCaseId);
-                onOpenComms({
-                  roomLabel: activeCase ? `${activeCase.code}-osint` : 'osint-debrief',
-                  initialTab: 'video',
-                  initialText: `OSINT/HUMINT debrief session for ${activeCase?.title ?? 'active investigation'}.`,
-                });
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B1220] hover:bg-slate-800 text-white text-xs font-medium whitespace-nowrap"
-            >
-              <PhoneCall className="h-3.5 w-3.5 text-[#6FD0DF]" />
-              Call / Video
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const activeCase = cases.find((c) => c.id === activeCaseId);
-                onOpenComms({
-                  roomLabel: activeCase ? `${activeCase.code}-translate` : 'osint-translate',
-                  initialTab: 'translate',
-                });
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#0F4C5C]/30 bg-white hover:bg-[#0F4C5C]/5 text-[#0F4C5C] text-xs font-medium whitespace-nowrap"
-            >
-              <Languages className="h-3.5 w-3.5" />
-              Live Translate
-            </button>
-          </div>
-        </div>
+      <div className="space-y-4">
+        <SectionMasthead
+          kicker={
+            activeTab === 'graph'
+              ? 'Module 08 · Entity Relationships · Link Graph'
+              : 'Module 02 · Open-Source & Human Source Verification'
+          }
+          title="OSINT & HUMINT Analytical Centre"
+          description="Structured Admiralty source evaluation, email header forensics, geodesic coordinate calculations, OSINT pivot builders, entity link analysis, and note synthesis."
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const activeCase = cases.find((c) => c.id === activeCaseId);
+                  onOpenComms({
+                    roomLabel: activeCase ? `${activeCase.code}-osint` : 'osint-debrief',
+                    initialTab: 'video',
+                    initialText: `OSINT/HUMINT debrief session for ${activeCase?.title ?? 'active investigation'}.`,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146175] text-white text-xs font-medium whitespace-nowrap transition-colors"
+              >
+                <PhoneCall className="h-3.5 w-3.5 text-teal-200" />
+                Call / Video
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const activeCase = cases.find((c) => c.id === activeCaseId);
+                  onOpenComms({
+                    roomLabel: activeCase ? `${activeCase.code}-translate` : 'osint-translate',
+                    initialTab: 'translate',
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-medium whitespace-nowrap transition-colors"
+              >
+                <Languages className="h-3.5 w-3.5 text-teal-300" />
+                Live Translate
+              </button>
+            </>
+          }
+          graphic={<AdmiraltyGridGraphic sources={sources} />}
+          metrics={[
+            {
+              label: 'HUMINT Sources',
+              value: sources.length,
+              detail: `${reliableCount} rated A–B`,
+            },
+            {
+              label: 'Corroborated',
+              value: corroboratedCount,
+              detail: 'Multi-source verified',
+              tone: 'emerald',
+            },
+            {
+              label: 'Entity Graph',
+              value: `${entities.length} / ${links.length}`,
+              detail: 'Nodes / relationship edges',
+              tone: 'teal',
+            },
+            {
+              label: 'Linked Atlas Pins',
+              value: pins.length,
+              detail: 'Spatial coordinates available',
+            },
+          ]}
+        />
 
         <div
           role="tablist"

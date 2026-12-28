@@ -35,6 +35,8 @@ import {
 import { InlineTranslateButton } from './InlineTranslateButton';
 import { VoiceRecorderButton } from './VoiceRecorderButton';
 import type { CommsHubContext } from './LiveCommsModal';
+import { EditorialPhotoBanner } from './EditorialPhotoBanner';
+import { LIVE_NEWS_TOPIC_DECK, getNewsTopicImage } from '../utils/editorialMedia';
 
 interface LiveNewsViewProps {
   cases: IntelCase[];
@@ -479,14 +481,13 @@ export function LiveNewsView({
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
       {/* Executive Newsroom Header */}
-      <header className="bg-[#0B1220] text-white rounded-xl overflow-hidden border border-slate-800">
-        <div className="px-5 py-5 sm:px-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <header className="bg-[#0B1220] text-white rounded-xl overflow-hidden border border-[#1E293B] desk-graticule">
+        <div className="px-5 py-5 sm:px-7 sm:py-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#6FD0DF] uppercase tracking-wider">
-              <Newspaper className="h-3.5 w-3.5" />
-              <span>OSINT Newsroom &amp; Wire Desk</span>
-            </div>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+            <p className="font-mono text-[11px] tracking-wide text-teal-300/90">
+              OSINT Newsroom · Wire Desk · Grounded Citations
+            </p>
+            <h1 className="font-display text-2xl sm:text-[26px] font-bold tracking-tight text-white">
               Live Open-Source Intelligence News
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl">
@@ -547,6 +548,46 @@ export function LiveNewsView({
           </div>
         </div>
       </header>
+
+      {/* Editorial Topic Visual Desk — Click any desk beat to pre-fill query */}
+      <section aria-label="Featured Intelligence Beats" className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {LIVE_NEWS_TOPIC_DECK.map((beat) => (
+          <div
+            key={beat.category}
+            role="button"
+            tabIndex={0}
+            onClick={() => {
+              if (beat.queryHint) setQuery(beat.queryHint);
+              if (beat.regionHint) setRegion(beat.regionHint);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                if (beat.queryHint) setQuery(beat.queryHint);
+                if (beat.regionHint) setRegion(beat.regionHint);
+              }
+            }}
+            className="group cursor-pointer text-left rounded-xl overflow-hidden border border-[#E2E6EA] hover:border-[#0F4C5C]/50 transition-colors focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+          >
+            <EditorialPhotoBanner
+              photo={beat}
+              eyebrow={beat.category}
+              title={beat.regionHint || 'Global Desk'}
+              subtitle={beat.caption}
+              heightClass="h-28 sm:h-32"
+              compact
+              showCredit={false}
+              aiContext={{
+                kind: 'news',
+                title: beat.category,
+                region: beat.regionHint || 'Global',
+                summary: beat.caption,
+                subjectKey: `news-beat:${beat.category}`,
+              }}
+            />
+          </div>
+        ))}
+      </section>
 
       {/* Search / Live Sweep Panel */}
       <form
@@ -804,7 +845,22 @@ export function LiveNewsView({
       {/* Featured Latest Briefing Hero Card */}
       {latestResult && !isLoading && (
         <article className="bg-white border border-slate-300 rounded-xl overflow-hidden shadow-xs">
-          <div className="px-5 py-4 bg-[#0B1220] text-white flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <EditorialPhotoBanner
+            photo={getNewsTopicImage(latestResult.query, latestResult.region)}
+            eyebrow={`Latest Dispatch · ${latestResult.region || 'Global'} · ${latestResult.focus}`}
+            title={showLatestTranslated ? latestTranslation.translatedTitle : latestResult.query}
+            metaRight={formatIst(latestResult.generatedAt)}
+            heightClass="h-44 sm:h-52"
+            aiContext={{
+              kind: 'news',
+              title: latestResult.query,
+              region: latestResult.region || 'Global',
+              summary: latestResult.summary.slice(0, 320),
+              subjectKey: `news-live:${latestResult.query}:${latestResult.region || 'global'}`,
+            }}
+            autoGenerateAi
+          />
+          <div className="px-5 py-3.5 bg-[#0B1220] text-white flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-[#6FD0DF]">
                 <span>Latest Dispatch</span>
@@ -1076,8 +1132,23 @@ export function LiveNewsView({
               return (
                 <article
                   key={d.id}
-                  className="bg-white border border-[#E2E6EA] rounded-xl flex flex-col overflow-hidden hover:border-slate-300 transition-colors"
+                  className="group bg-white border border-[#E2E6EA] rounded-xl flex flex-col overflow-hidden hover:border-slate-300 transition-colors"
                 >
+                  <EditorialPhotoBanner
+                    photo={getNewsTopicImage(`${d.query} ${d.focus}`, d.region)}
+                    eyebrow={`${d.focus} · ${d.region || 'Global'}`}
+                    metaRight={formatIst(d.generatedAt)}
+                    heightClass="h-24"
+                    compact
+                    showCredit={false}
+                    aiContext={{
+                      kind: 'news',
+                      title: d.query,
+                      region: d.region || 'Global',
+                      summary: d.summary.slice(0, 260),
+                      subjectKey: `news-archive:${d.id}`,
+                    }}
+                  />
                   <div className="px-4 py-3 bg-[#F8FAFC] border-b border-[#E2E6EA] flex items-center justify-between gap-2 text-[10px] font-mono text-slate-500">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       <span className="font-semibold uppercase text-[#0F4C5C] truncate">

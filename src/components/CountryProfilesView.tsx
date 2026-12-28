@@ -41,6 +41,15 @@ import { InlineTranslateButton } from './InlineTranslateButton';
 import { AiAutofillBar } from './AiAutofillBar';
 import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
 import type { CommsHubContext } from './LiveCommsModal';
+import {
+  DonutArcGauge,
+  RadarHexChart,
+  SectionMasthead,
+  WorldCoordinatePlot,
+  buildCountryRadarAxes,
+} from './ExecutiveGraphics';
+import { EditorialPhotoBanner } from './EditorialPhotoBanner';
+import { getCountryEditorialImage } from '../utils/editorialMedia';
 
 interface CountryProfilesViewProps {
   countries: CountryProfile[];
@@ -427,27 +436,71 @@ export function CountryProfilesView({
     onNotify(`Downloaded ${selected.name} PDF dossier.`);
   };
 
+  const totalFilledAvg =
+    countries.length > 0
+      ? (
+          countries.reduce(
+            (sum, c) =>
+              sum + Object.values(c.parameters).filter((p) => Boolean(p?.notes?.trim())).length,
+            0
+          ) / countries.length
+        ).toFixed(1)
+      : '0.0';
+  const watchedCount = countries.filter((c) => c.watched).length;
+  const totalIndicatorsCount = countries.reduce((s, c) => s + c.indicators.length, 0);
+  const selectedFilledCount = selected
+    ? COUNTRY_PARAMETERS.filter((p) => Boolean(selected.parameters[p.key]?.notes?.trim())).length
+    : 0;
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E2E6EA]">
-        <div className="space-y-1">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
-            Country Intelligence Profiles
-          </h1>
-          <p className="text-sm text-slate-600">
-            Structured 15-parameter digital dossiers with evidence classifications, statistical
-            indicators, timelines, and analyst assessments.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowNewForm((v) => !v)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium whitespace-nowrap shrink-0 self-start sm:self-auto"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          New Country Profile
-        </button>
-      </div>
+      <SectionMasthead
+        kicker="Module 04 · Sovereign Dossiers · 15-Parameter Framework"
+        title="Country Intelligence Profiles"
+        description="Structured digital dossiers with global coordinate targeting, evidence-classified parameters, statistical indicators, timelines, and analyst assessments."
+        actions={
+          <button
+            type="button"
+            onClick={() => setShowNewForm((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146175] text-white text-xs font-medium whitespace-nowrap transition-colors"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Country Profile
+          </button>
+        }
+        graphic={
+          <WorldCoordinatePlot
+            countries={countries}
+            pins={pins}
+            activeCountryId={selected?.id}
+            caption="Global tracked dossier projection"
+          />
+        }
+        metrics={[
+          {
+            label: 'Tracked Dossiers',
+            value: countries.length,
+            detail: `${watchedCount} on priority watchlist`,
+          },
+          {
+            label: 'Mean Coverage',
+            value: `${totalFilledAvg}/15`,
+            detail: 'Parameters populated',
+            tone: 'teal',
+          },
+          {
+            label: 'Statistical Indicators',
+            value: totalIndicatorsCount,
+            detail: 'Macro, energy & trade series',
+          },
+          {
+            label: 'Active Focus',
+            value: selected ? selected.isoCode : '—',
+            detail: selected ? `${selected.capital} · ${selected.confidenceRating} conf.` : 'Select dossier',
+            tone: 'emerald',
+          },
+        ]}
+      />
 
       {showNewForm && (
         <form
@@ -606,6 +659,22 @@ export function CountryProfilesView({
         {/* Active Dossier */}
         {selected && (
           <section className="lg:col-span-9 bg-white border border-[#E2E6EA] rounded-lg overflow-hidden">
+            <EditorialPhotoBanner
+              photo={getCountryEditorialImage(selected)}
+              eyebrow={`${selected.isoCode} · ${selected.region}`}
+              title={selected.name}
+              subtitle={`Capital: ${selected.capital} · Research Status: ${selected.researchStatus}`}
+              metaRight={`${selected.lat.toFixed(2)}°, ${selected.lng.toFixed(2)}°`}
+              heightClass="h-44 sm:h-52"
+              aiContext={{
+                kind: 'country',
+                title: `${selected.name} (${selected.capital})`,
+                region: selected.region,
+                summary: selected.overview.slice(0, 320),
+                subjectKey: `country:${selected.id}:${selected.isoCode}`,
+              }}
+              autoGenerateAi
+            />
             <div className="p-5 border-b border-[#E2E6EA] space-y-4">
               <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
                 <div className="space-y-1">
@@ -716,6 +785,52 @@ export function CountryProfilesView({
                   label="Translate Dossier Brief"
                   onNotify={onNotify}
                 />
+              </div>
+
+              {/* Institutional Dossier Telemetry Strip: Coverage Gauge, 6-Domain Radar & Evidence Split */}
+              <div className="rounded-lg bg-[#0B1220] border border-[#1E293B] desk-graticule-fine p-4 grid grid-cols-1 md:grid-cols-12 gap-4 items-center text-white">
+                <div className="md:col-span-4 flex items-center justify-start">
+                  <DonutArcGauge
+                    value={selectedFilledCount}
+                    max={COUNTRY_PARAMETERS.length}
+                    label="Dossier Completeness"
+                    sublabel={`${selected.researchStatus} · ${selected.confidenceRating} confidence`}
+                    strokeColor="#5EEAD4"
+                    dark
+                  />
+                </div>
+                <div className="md:col-span-4 flex items-center justify-center md:border-x md:border-[#1E293B] md:px-3">
+                  <RadarHexChart axes={buildCountryRadarAxes(selected)} dark size={146} />
+                </div>
+                <div className="md:col-span-4 space-y-2">
+                  <p className="font-mono text-[10px] text-slate-400">
+                    Evidence Distribution ({COUNTRY_PARAMETERS.length} params)
+                  </p>
+                  <div className="space-y-1.5 text-[11px]">
+                    {[
+                      { label: 'Verified Fact', count: paramEvidenceCounts?.['Verified fact'] ?? 0, color: '#0F6C7A' },
+                      { label: 'Corroborated', count: paramEvidenceCounts?.['Multiple-source corroboration'] ?? 0, color: '#5EEAD4' },
+                      { label: 'Single Source', count: paramEvidenceCounts?.['Single-source reporting'] ?? 0, color: '#D97706' },
+                      { label: 'Inference', count: paramEvidenceCounts?.['Analytical inference'] ?? 0, color: '#64748B' },
+                    ].map((row) => (
+                      <div key={row.label} className="space-y-0.5">
+                        <div className="flex items-center justify-between text-[10.5px]">
+                          <span className="text-slate-300">{row.label}</span>
+                          <span className="font-mono tabular-nums text-slate-100">{row.count}</span>
+                        </div>
+                        <div className="h-1 w-full bg-[#162235] rounded-sm overflow-hidden">
+                          <div
+                            className="h-full"
+                            style={{
+                              width: `${(row.count / COUNTRY_PARAMETERS.length) * 100}%`,
+                              backgroundColor: row.color,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E2E6EA] text-xs">

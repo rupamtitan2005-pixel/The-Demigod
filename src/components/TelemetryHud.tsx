@@ -131,6 +131,12 @@ const DOMAIN_META: Record<
     activeCls: 'bg-sky-500/20 border-sky-400/60 text-sky-200',
     dotCls: 'bg-sky-400',
   },
+  SUB: {
+    label: 'Submarines',
+    short: 'SUB',
+    activeCls: 'bg-teal-500/20 border-teal-400/60 text-teal-200',
+    dotCls: 'bg-teal-400',
+  },
   SAT: {
     label: 'Satellites',
     short: 'SAT',
@@ -434,7 +440,7 @@ export function TelemetryHud({
     onChangeFilters({ query: '', country: '', departure: '', landing: '' });
     onChangeDomainFocus('ALL');
     onChangeScopeFilter('ALL');
-    onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, TRN: true, REF: visibility.REF });
+    onChangeVisibility({ FLT: true, MIL: true, SEA: true, SUB: true, SAT: true, TRN: true, REF: visibility.REF });
     setAiNote(null);
     setTrackQuickFilter('');
   };
@@ -445,7 +451,7 @@ export function TelemetryHud({
     onChangeFilters(preset.filters);
     onChangeDomainFocus(preset.domain);
     if (preset.domain === 'ALL') {
-      onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, TRN: true, REF: false });
+      onChangeVisibility({ FLT: true, MIL: true, SEA: true, SUB: true, SAT: true, TRN: true, REF: false });
     } else {
       onChangeVisibility({ ...visibility, [preset.domain]: true });
     }
@@ -480,7 +486,7 @@ export function TelemetryHud({
         onChangeVisibility({ ...visibility, [parsed.domain]: true });
       } else {
         onChangeDomainFocus('ALL');
-        onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, TRN: true, REF: visibility.REF });
+        onChangeVisibility({ FLT: true, MIL: true, SEA: true, SUB: true, SAT: true, TRN: true, REF: visibility.REF });
       }
       setAiNote(parsed.rationale);
       if (
@@ -502,7 +508,7 @@ export function TelemetryHud({
       if (hub) {
         onChangeFilters({ query: '', country: hub.country, departure: '', landing: '' });
         onChangeDomainFocus('ALL');
-        onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, TRN: true, REF: visibility.REF });
+        onChangeVisibility({ FLT: true, MIL: true, SEA: true, SUB: true, SAT: true, TRN: true, REF: visibility.REF });
         onScanViewport({ lat: hub.lat, lng: hub.lng, dist: 300, label: hub.label });
         setAiNote(`Matched hub directory: ${hub.label} (AI parser offline).`);
         setTab('tracks');
@@ -725,6 +731,7 @@ export function TelemetryHud({
     FLT: Math.max(0, liveCounts.flights - liveCounts.militaryFlights),
     MIL: liveCounts.militaryFlights,
     SEA: liveCounts.vessels,
+    SUB: assets.filter((a) => a.type === 'Submarine').length,
     SAT: liveCounts.satellites,
     TRN: liveCounts.trains ?? 0,
     REF: liveCounts.referenceCorridors,
@@ -734,6 +741,7 @@ export function TelemetryHud({
   const fallbackFlightCount = assets.filter((a) => a.type === 'Airborne' && !a.military).length;
   const fallbackMilCount = assets.filter((a) => a.type === 'Airborne' && a.military).length;
   const fallbackSeaCount = assets.filter((a) => a.type === 'Vessel').length;
+  const fallbackSubCount = assets.filter((a) => a.type === 'Submarine').length;
   const fallbackSatCount = assets.filter((a) => a.type === 'Satellite').length;
   const fallbackTrainCount = assets.filter((a) => a.type === 'Train').length;
 
@@ -741,9 +749,10 @@ export function TelemetryHud({
     FLT: domainCounts.FLT || fallbackFlightCount,
     MIL: domainCounts.MIL || fallbackMilCount,
     SEA: domainCounts.SEA || fallbackSeaCount,
+    SUB: domainCounts.SUB || fallbackSubCount,
     SAT: domainCounts.SAT || fallbackSatCount,
     TRN: domainCounts.TRN || fallbackTrainCount,
-    REF: domainCounts.REF || assets.filter((a) => a.verifiedLive === false && a.type !== 'Train').length,
+    REF: domainCounts.REF || assets.filter((a) => a.verifiedLive === false && a.type !== 'Train' && a.type !== 'Submarine').length,
   };
 
   const domesticTotalCount = assets.filter((a) => (a.type === 'Airborne' || a.type === 'Train') && a.scope === 'domestic').length;
@@ -788,7 +797,7 @@ export function TelemetryHud({
       <div className="px-4 py-2 bg-[#060C18] border-b border-slate-800/80 grid grid-cols-3 gap-2 text-[10px] font-mono tabular-nums shrink-0">
         <div>
           <span className="text-slate-500 block text-[9px]">VISIBLE LAYERS</span>
-          <span className="text-cyan-300 font-semibold">{enabledDomainsCount}/6 domains</span>
+          <span className="text-cyan-300 font-semibold">{enabledDomainsCount}/7 domains</span>
         </div>
         <div>
           <span className="text-slate-500 block text-[9px]">ROUTES / ARCS</span>
@@ -1089,7 +1098,7 @@ export function TelemetryHud({
                   <button
                     type="button"
                     onClick={() =>
-                      onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, TRN: true, REF: true })
+                      onChangeVisibility({ FLT: true, MIL: true, SEA: true, SUB: true, SAT: true, TRN: true, REF: true })
                     }
                     className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-teal-300"
                   >
@@ -1098,7 +1107,7 @@ export function TelemetryHud({
                   <button
                     type="button"
                     onClick={() => {
-                      onChangeVisibility({ FLT: false, MIL: false, SEA: false, SAT: false, TRN: false, REF: false });
+                      onChangeVisibility({ FLT: false, MIL: false, SEA: false, SUB: false, SAT: false, TRN: false, REF: false });
                       onChangeRouteMode('off');
                     }}
                     className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-rose-300 inline-flex items-center gap-1"
@@ -1110,7 +1119,7 @@ export function TelemetryHud({
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
-                {(['FLT', 'MIL', 'SEA', 'SAT', 'TRN', 'REF'] as LiveDomainKey[]).map((key) => {
+                {(['FLT', 'MIL', 'SEA', 'SUB', 'SAT', 'TRN', 'REF'] as LiveDomainKey[]).map((key) => {
                   const meta = DOMAIN_META[key];
                   const on = visibility[key];
                   return (
@@ -1207,13 +1216,13 @@ export function TelemetryHud({
 
         {tab === 'tracks' && (
           <div className="space-y-2.5">
-            <div className="grid grid-cols-7 gap-1 text-[9px] font-mono">
-              {(['ALL', 'FLT', 'MIL', 'SEA', 'SAT', 'TRN', 'REF'] as const).map((id) => (
+            <div className="flex flex-wrap gap-1 text-[9px] font-mono">
+              {(['ALL', 'FLT', 'MIL', 'SEA', 'SUB', 'SAT', 'TRN', 'REF'] as const).map((id) => (
                 <button
                   key={id}
                   type="button"
                   onClick={() => onChangeDomainFocus(id)}
-                  className={`py-1.5 rounded-md border text-center transition-colors ${
+                  className={`flex-1 min-w-[38px] py-1.5 rounded-md border text-center transition-colors ${
                     domainFocus === id
                       ? 'bg-[#0F4C5C] border-teal-400/60 text-white font-bold'
                       : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'

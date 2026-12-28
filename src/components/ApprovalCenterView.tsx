@@ -88,18 +88,19 @@ export function ApprovalCenterView({
 
   return (
     <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-      <div className="rounded-xl bg-[#0B1220] border border-[#1E293B] p-6 text-white flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="rounded-xl bg-[#0B1220] border border-[#1E293B] desk-graticule p-6 text-white flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
+          <p className="font-mono text-[11px] tracking-wide text-teal-300/90 flex items-center gap-1.5">
             {owner ? (
-              <ShieldCheck className="h-5 w-5 text-emerald-400 shrink-0" />
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
             ) : (
-              <ShieldAlert className="h-5 w-5 text-amber-400 shrink-0" />
+              <ShieldAlert className="h-3.5 w-3.5 text-amber-400 shrink-0" />
             )}
-            <h1 className="font-display text-xl font-bold tracking-tight">
-              Owner Verification &amp; Approvals
-            </h1>
-          </div>
+            Governance · Change Control &amp; Verification
+          </p>
+          <h1 className="font-display text-2xl font-bold tracking-tight">
+            Owner Verification &amp; Approvals
+          </h1>
           <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
             Protected by <span className="font-semibold text-white">{OWNER_DISPLAY_NAME}</span>{' '}
             (<span className="font-mono text-teal-300">{OWNER_EMAIL}</span>). All additions,

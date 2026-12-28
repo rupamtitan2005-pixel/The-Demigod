@@ -199,18 +199,24 @@ export function injectQuery(url, queryToInject) {
     app.use(
       express.static(publicDir, {
         setHeaders(res, filePath) {
+          const base = path.basename(filePath);
           if (
-            filePath.endsWith('sw.js') ||
-            filePath.endsWith('manifest.webmanifest') ||
-            filePath.endsWith('index.html')
+            base === 'sw.js' ||
+            base.startsWith('workbox-') ||
+            base === 'manifest.webmanifest' ||
+            base === 'index.html'
           ) {
-            res.setHeader('Cache-Control', 'no-cache');
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+            res.setHeader('Pragma', 'no-cache');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       })
     );
     app.get('*', (_req: Request, res: Response) => {
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
       res.sendFile(path.join(publicDir, 'index.html'));
     });
   }

@@ -3,7 +3,8 @@ services:
     name: meridian-desk
     runtime: node
     plan: free
-    buildCommand: npm install --no-audit --no-fund && npm run build
+    autoDeploy: true
+    buildCommand: npm install --include=dev --no-audit --no-fund && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:

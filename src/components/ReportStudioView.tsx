@@ -39,6 +39,7 @@ import {
 import { downloadReportPdf } from '../utils/pdf';
 import { downloadTextFile } from '../utils/storage';
 import type { CommsHubContext } from './LiveCommsModal';
+import { EditorialBlueprintGraphic, SectionMasthead } from './ExecutiveGraphics';
 
 interface ReportStudioViewProps {
   state: WorkspaceState;
@@ -527,17 +528,35 @@ export function ReportStudioView({
     }
   };
 
+  const savedVersionsCount = state.reportVersions?.length ?? 0;
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
-      <div className="no-print pb-5 border-b border-[#E2E6EA] space-y-1">
-        <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
-          Intelligence Report Studio
-        </h1>
-        <p className="text-sm text-slate-600">
-          Generate institutional reports from live dossiers, map collections, risk matrices, and
-          research archives. Export to PDF/Print, Word (.doc), Markdown, CSV, JSON/GeoJSON, or
-          Zotero BibTeX.
-        </p>
+      <div className="no-print">
+        <SectionMasthead
+          kicker="Module 10 · Institutional Briefing & Multi-Format Export"
+          title="Intelligence Report Studio"
+          description="Compile publication-grade dossiers from live country profiles, geospatial collections, risk matrices, and verified research archives."
+          graphic={
+            <EditorialBlueprintGraphic
+              label="Publication Pipeline"
+              blocks={[
+                { code: 'PDF', title: 'Print Layout', active: true },
+                { code: 'DOC', title: 'Word Briefing', active: true },
+                { code: 'MD', title: 'Markdown Desk' },
+                { code: 'CSV', title: 'Data Tables' },
+                { code: 'JSON', title: 'GeoJSON Pack' },
+                { code: 'BIB', title: 'Zotero BibTeX' },
+              ]}
+            />
+          }
+          metrics={[
+            { label: 'Active Report', value: reportType.split(' ')[0], detail: reportType },
+            { label: 'Country Dossiers', value: state.countries.length, detail: 'Available sources' },
+            { label: 'Saved Versions', value: savedVersionsCount, detail: 'Revision archive', tone: 'teal' },
+            { label: 'Evidence Records', value: state.researchItems.length, detail: `${state.pins.length} map pins linked` },
+          ]}
+        />
       </div>
 
       <div className="no-print bg-white border border-[#E2E6EA] rounded-lg p-5 space-y-4">

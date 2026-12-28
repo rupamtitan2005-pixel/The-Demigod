@@ -16,6 +16,7 @@ import { formatCoordPair } from '../utils/geo';
 import { formatIstDateTime } from '../utils/time';
 import type { CommsHubContext } from './LiveCommsModal';
 import { InlineTranslateButton } from './InlineTranslateButton';
+import { SectionMasthead, SegmentedDistributionGraphic } from './ExecutiveGraphics';
 
 interface CasesViewProps {
   cases: IntelCase[];
@@ -171,35 +172,62 @@ export function CasesView({
     onNotify(`Downloaded ${selectedCase.code} PDF dossier.`);
   };
 
+  const highPriorityCount = cases.filter((c) => c.priority === 'High' && c.status !== 'Archived').length;
+  const activeCount = cases.filter((c) => c.status === 'Active').length;
+  const reviewCount = cases.filter((c) => c.status === 'Review').length;
+  const archivedCount = cases.filter((c) => c.status === 'Archived').length;
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E2E6EA]">
-        <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
-            Case Dossiers
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Organize notes, linked satellite pins, source evaluations, and export clean briefing
-            packages.
-          </p>
-        </div>
+      <SectionMasthead
+        kicker="Operations · Active Investigation Dossiers"
+        title="Case Dossiers"
+        description="Organize analytical notes, linked geospatial pins, source evaluations, and export structured briefing packages for each investigation."
+        actions={
+          <button
+            type="button"
+            onClick={onOpenNewCase}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146175] text-white text-xs font-medium whitespace-nowrap transition-colors"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Case Dossier
+          </button>
+        }
+        graphic={
+          <SegmentedDistributionGraphic
+            title="Case Status Mix"
+            dark
+            segments={[
+              { label: 'Active', value: activeCount, color: '#0F6C7A' },
+              { label: 'Review', value: reviewCount, color: '#D97706' },
+              { label: 'High Priority', value: highPriorityCount, color: '#B91C1C' },
+              { label: 'Archived', value: archivedCount, color: '#64748B' },
+            ]}
+          />
+        }
+        metrics={[
+          { label: 'Total Cases', value: cases.length, detail: `${activeCount} active investigations` },
+          { label: 'High Priority', value: highPriorityCount, detail: 'Open priority desks', tone: highPriorityCount > 0 ? 'crimson' : 'default' },
+          { label: 'Linked Pins', value: pins.length, detail: 'Geospatial references', tone: 'teal' },
+          { label: 'HUMINT & News', value: `${humintSources.length} / ${dispatches.length}`, detail: 'Sources / saved dispatches' },
+        ]}
+      />
 
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start sm:self-auto">
-          {(['all', 'Active', 'Review', 'Archived'] as const).map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize transition-colors whitespace-nowrap ${
-                statusFilter === st
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {st}
-            </button>
-          ))}
-        </div>
+      <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start w-fit">
+        {(['all', 'Active', 'Review', 'Archived'] as const).map((st) => (
+          <button
+            key={st}
+            type="button"
+            onClick={() => setStatusFilter(st)}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize transition-colors whitespace-nowrap ${
+              statusFilter === st
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {st}
+          </button>
+        ))}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

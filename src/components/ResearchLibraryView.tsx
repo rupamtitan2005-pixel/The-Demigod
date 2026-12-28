@@ -40,6 +40,7 @@ import {
 } from '../utils/intelEngines';
 import { InlineTranslateButton } from './InlineTranslateButton';
 import { AiAutofillBar } from './AiAutofillBar';
+import { SectionMasthead, SegmentedDistributionGraphic } from './ExecutiveGraphics';
 
 interface ResearchLibraryViewProps {
   items: ResearchItem[];
@@ -453,29 +454,46 @@ export function ResearchLibraryView({
     }
   };
 
+  const evidenceDist = countByEvidenceClass(items);
+  const verifiedTotal = evidenceDist['Verified fact'] ?? 0;
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E2E6EA]">
-        <div className="space-y-1">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
-            Research Library &amp; Notebook
-          </h1>
-          <p className="text-sm text-slate-600">
-            Separate verified facts from assumptions, track competing explanations, classify
-            evidence, query collected records, and maintain a full change audit trail.
-          </p>
-        </div>
-        {tab === 'archive' && (
-          <button
-            type="button"
-            onClick={() => setShowAdd((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium whitespace-nowrap shrink-0 self-start sm:self-auto"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            New Record
-          </button>
-        )}
-      </div>
+      <SectionMasthead
+        kicker="Module 09 · Evidence Archive · Provenance & Audit"
+        title="Research Library & Notebook"
+        description="Separate verified facts from assumptions, track competing explanations, ingest OCR documents, run semantic searches, and maintain a complete change audit trail."
+        actions={
+          tab === 'archive' ? (
+            <button
+              type="button"
+              onClick={() => setShowAdd((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146175] text-white text-xs font-medium whitespace-nowrap transition-colors"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              New Record
+            </button>
+          ) : undefined
+        }
+        graphic={
+          <SegmentedDistributionGraphic
+            title="Evidence Classification"
+            dark
+            segments={[
+              { label: 'Verified', value: evidenceDist['Verified fact'] ?? 0, color: '#0F6C7A' },
+              { label: 'Corroborated', value: evidenceDist['Multiple-source corroboration'] ?? 0, color: '#5EEAD4' },
+              { label: 'Single Source', value: evidenceDist['Single-source reporting'] ?? 0, color: '#D97706' },
+              { label: 'Inference', value: evidenceDist['Analytical inference'] ?? 0, color: '#64748B' },
+            ]}
+          />
+        }
+        metrics={[
+          { label: 'Archive Records', value: items.length, detail: 'Total cataloged notes' },
+          { label: 'Verified Facts', value: verifiedTotal, detail: 'Primary-source backed', tone: 'emerald' },
+          { label: 'Audit Entries', value: auditLog.length, detail: 'Provenance log entries', tone: 'teal' },
+          { label: 'Open Repositories', value: OPEN_DATA_RESOURCES.length, detail: 'Connected public sources' },
+        ]}
+      />
 
       <div
         role="tablist"

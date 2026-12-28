@@ -8,6 +8,7 @@ import {
 } from '../utils/crypto';
 import { downloadTextFile } from '../utils/storage';
 import { nowIstDate } from '../utils/time';
+import { DonutArcGauge, SectionMasthead } from './ExecutiveGraphics';
 
 export type WorkspaceAccessRole = 'Lead Analyst' | 'Analyst' | 'Viewer';
 
@@ -161,19 +162,23 @@ export function AgentGuideView({
   };
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-8">
-      <div className="pb-5 border-b border-[#E2E6EA] flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
-            New Agent Orientation &amp; Field Guide
-          </h1>
-          <p className="text-sm text-slate-600">
-            Standard workflow for new researchers, analysts, and field agents using Meridian Desk.
-          </p>
-        </div>
-        <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
-          {completedSteps.length} / {GUIDE_STEPS.length} completed
-        </span>
-      </div>
+      <SectionMasthead
+        kicker="Operations · Analyst Onboarding & Cryptographic Integrity"
+        title="New Agent Orientation & Field Guide"
+        description="Standard operating workflow, evidence verification discipline, and encrypted backup/integrity verification tools for Meridian Desk analysts."
+        graphic={
+          <div className="w-full rounded-lg bg-[#08101C] border border-[#1E2E44] p-3.5 flex items-center justify-center">
+            <DonutArcGauge
+              value={completedSteps.length}
+              max={GUIDE_STEPS.length}
+              label="Orientation Progress"
+              sublabel={`${GUIDE_STEPS.length - completedSteps.length} steps remaining`}
+              strokeColor="#5EEAD4"
+              dark
+            />
+          </div>
+        }
+      />
 
       <div className="divide-y divide-[#E2E6EA] bg-white border border-[#E2E6EA] rounded-lg overflow-hidden">
         {GUIDE_STEPS.map((step) => {

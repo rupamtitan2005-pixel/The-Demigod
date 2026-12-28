@@ -18,8 +18,37 @@ console.error = (...args: unknown[]) => {
   }
 };
 
-// Register service worker for installable offline-capable PWA shell
-registerSW({ immediate: true });
+// Register service worker for installable offline-capable PWA shell and keep it synced with new deploys
+let hadController = typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller);
+let reloadingForUpdate = false;
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    if (reloadingForUpdate) return;
+    reloadingForUpdate = true;
+    window.location.reload();
+  });
+}
+
+registerSW({
+  immediate: true,
+  onRegisteredSW(_swUrl, registration) {
+    if (!registration) return;
+    const checkForUpdate = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        registration.update().catch(() => {});
+      }
+    };
+    checkForUpdate();
+    window.setInterval(checkForUpdate, 5 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') checkForUpdate();
+    });
+  },
+});
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>

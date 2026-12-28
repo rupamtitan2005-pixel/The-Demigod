@@ -230,7 +230,7 @@ export function UsersOwnerClubView({
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
       {/* Owner Charter Banner */}
-      <section className="rounded-xl bg-[#0B1220] border border-[#1E293B] p-6 text-white">
+      <section className="rounded-xl bg-[#0B1220] border border-[#1E293B] desk-graticule p-6 text-white">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="flex items-start gap-4 min-w-0">
             <div className="relative shrink-0">
@@ -238,30 +238,28 @@ export function UsersOwnerClubView({
                 <img
                   src={ownerMember.avatarUrl}
                   alt={OWNER_DISPLAY_NAME}
-                  className="h-14 w-14 rounded-xl object-cover border-2 border-amber-400/70"
+                  className="h-14 w-14 rounded-xl object-cover border border-amber-400/50"
                 />
               ) : (
-                <div className="h-14 w-14 rounded-xl bg-amber-500/20 border-2 border-amber-400/70 flex items-center justify-center font-display text-lg font-bold text-amber-300">
+                <div className="h-14 w-14 rounded-xl bg-amber-500/15 border border-amber-400/50 flex items-center justify-center font-display text-lg font-bold text-amber-300">
                   TD
                 </div>
               )}
               <span
-                className="absolute -top-1.5 -right-1.5 h-6 w-6 rounded-full bg-amber-400 text-[#0B1220] flex items-center justify-center shadow"
+                className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-amber-400 text-[#0B1220] flex items-center justify-center shadow"
                 title="Verified Owner"
               >
-                <Crown className="h-3.5 w-3.5" />
+                <Crown className="h-3 w-3" />
               </span>
             </div>
 
-            <div className="space-y-1.5 min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="px-2 py-0.5 rounded bg-amber-400/15 border border-amber-400/40 text-amber-300 font-mono text-[10px] font-semibold uppercase tracking-wider">
-                  Owner Charter
-                </span>
-                <h1 className="font-display text-xl font-bold tracking-tight text-white">
-                  Users &amp; Owner Club
-                </h1>
-              </div>
+            <div className="space-y-1 min-w-0">
+              <p className="font-mono text-[11px] tracking-wide text-amber-300/90">
+                Governance · Owner Charter
+              </p>
+              <h1 className="font-display text-2xl font-bold tracking-tight text-white">
+                Users &amp; Owner Club
+              </h1>
               <p className="text-sm text-slate-300 leading-relaxed max-w-2xl">
                 Stewarded by <span className="font-semibold text-white">{ownerMember?.displayName || OWNER_DISPLAY_NAME}</span>{' '}
                 — <span className="text-teal-300">{ownerMember?.designation}</span>. View every member&apos;s

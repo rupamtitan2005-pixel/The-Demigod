@@ -8,6 +8,7 @@ import {
   type TimelineEvent,
 } from '../types/intel';
 import { AiAutofillBar } from './AiAutofillBar';
+import { SectionMasthead, TimelineCadenceGraphic } from './ExecutiveGraphics';
 
 interface TimelineViewProps {
   events: TimelineEvent[];
@@ -75,27 +76,39 @@ export function TimelineView({
     onNotify(`Logged timeline event: ${title.trim()}.`);
   };
 
+  const verifiedEvents = events.filter((e) => e.evidenceClass === 'Verified fact').length;
+  const distinctCountries = new Set(events.map((e) => e.countryId)).size;
+
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#E2E6EA]">
-        <div className="space-y-1">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#0F172A]">
-            Historical Timeline Engine
-          </h1>
-          <p className="text-sm text-slate-600">
-            Track political, economic, diplomatic, infrastructure, security, and environmental
-            developments chronologically with evidence classifications.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowAdd((v) => !v)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium whitespace-nowrap shrink-0 self-start sm:self-auto"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Add Event
-        </button>
-      </div>
+      <SectionMasthead
+        kicker="Operations · Chronological Event Log"
+        title="Historical Timeline Engine"
+        description="Track political, economic, diplomatic, infrastructure, security, and environmental developments chronologically with explicit evidence classifications."
+        actions={
+          <button
+            type="button"
+            onClick={() => setShowAdd((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146175] text-white text-xs font-medium whitespace-nowrap transition-colors"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Event
+          </button>
+        }
+        graphic={
+          <TimelineCadenceGraphic
+            dates={events.map((e) => e.date)}
+            caption="Logged Event Cadence"
+            barColor="#5EEAD4"
+          />
+        }
+        metrics={[
+          { label: 'Total Events', value: events.length, detail: 'Chronological entries' },
+          { label: 'Verified Facts', value: verifiedEvents, detail: 'Primary-source backed', tone: 'emerald' },
+          { label: 'Countries Covered', value: distinctCountries, detail: `of ${countries.length} dossiers`, tone: 'teal' },
+          { label: 'Active Domains', value: new Set(events.map((e) => e.category)).size, detail: 'of 6 categories' },
+        ]}
+      />
 
       {showAdd && (
         <form

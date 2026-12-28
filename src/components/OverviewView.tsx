@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import type { LabTab, NavSection, OsintTab, WorkspaceState } from '../types/intel';
 import { nowIstDate } from '../utils/time';
+import { DonutArcGauge, WorldCoordinatePlot } from './ExecutiveGraphics';
+import { MeridianLogo, MeridianObservatoryModal } from './MeridianLogo';
 
 interface OverviewViewProps {
   state: WorkspaceState;
@@ -78,6 +80,7 @@ export function OverviewView({
 }: OverviewViewProps) {
   const [taskTitle, setTaskTitle] = useState('');
   const [taskDue, setTaskDue] = useState('2026-12-31');
+  const [observatoryOpen, setObservatoryOpen] = useState(false);
 
   const activeCases = state.cases.filter((c) => c.status !== 'Archived');
   const watchedCountries = state.countries.filter((c) => c.watched);
@@ -161,47 +164,82 @@ export function OverviewView({
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
       {/* Authoritative Situation Room Masthead */}
       <section className="rounded-xl bg-[#0B1220] text-white border border-[#1E293B] desk-graticule overflow-hidden">
-        <div className="px-6 py-6 sm:px-7 sm:py-7 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-          <div className="space-y-2 max-w-2xl">
-            <p className="font-mono text-[11px] tracking-wide text-teal-300 tabular-nums">
-              Daily Desk Brief · {deskDateLabel} IST · Open-Source &amp; Field Research
-            </p>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              Intelligence Command Center
-            </h1>
-            <p className="text-sm text-slate-300 leading-relaxed">
-              Consolidated watchlist monitoring, 15-parameter country coverage, active case
-              posture, indicator alerts, and live satellite tasking across your dossiers.
-            </p>
+        <div className="px-6 py-6 sm:px-7 sm:py-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="space-y-3 max-w-2xl">
+            <div className="space-y-1.5">
+              <p className="font-mono text-[11px] tracking-wide text-teal-300 tabular-nums">
+                Daily Desk Brief · {deskDateLabel} IST · Open-Source &amp; Field Research
+              </p>
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                Intelligence Command Center
+              </h1>
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Consolidated watchlist monitoring, 15-parameter country coverage, active case
+                posture, indicator alerts, and live satellite tasking across your dossiers.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0 pt-0.5">
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-medium transition-colors whitespace-nowrap"
+              >
+                <Search className="h-3.5 w-3.5 text-teal-300" />
+                Quick Search
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('news')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-medium transition-colors whitespace-nowrap"
+              >
+                <Newspaper className="h-3.5 w-3.5 text-teal-300" />
+                Daily Briefing
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('maps')}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146175] text-white text-xs font-medium transition-colors whitespace-nowrap"
+              >
+                Open Satellite Atlas
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onOpenSearch}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-medium transition-colors whitespace-nowrap"
-            >
-              <Search className="h-3.5 w-3.5 text-teal-300" />
-              Quick Search
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('news')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-medium transition-colors whitespace-nowrap"
-            >
-              <Newspaper className="h-3.5 w-3.5 text-teal-300" />
-              Daily Briefing
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('maps')}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146175] text-white text-xs font-medium transition-colors whitespace-nowrap"
-            >
-              Open Satellite Atlas
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
+          <div className="shrink-0 flex flex-col sm:flex-row items-center gap-4 lg:gap-5">
+            <div className="flex flex-col items-center gap-2">
+              <MeridianLogo
+                className="h-36 w-36 sm:h-40 sm:w-40"
+                depthScale={1.8}
+                interactive
+                showTooltip
+                onOpenObservatory={() => setObservatoryOpen(true)}
+              />
+              <button
+                type="button"
+                onClick={() => setObservatoryOpen(true)}
+                className="font-mono text-[10px] tracking-wide text-teal-300/90 hover:text-teal-200 underline-offset-2 hover:underline transition-colors"
+              >
+                Open 3D Observatory
+              </button>
+            </div>
+            <div className="w-full sm:w-[240px] xl:w-[270px]">
+              <WorldCoordinatePlot
+                countries={state.countries}
+                pins={state.pins}
+                activeCountryId={watchedCountries[0]?.id ?? state.countries[0]?.id}
+                caption="Tracked dossiers & GEOINT pins"
+              />
+            </div>
           </div>
         </div>
+
+        <MeridianObservatoryModal
+          open={observatoryOpen}
+          onClose={() => setObservatoryOpen(false)}
+          onNavigate={(section) => onNavigate(section)}
+        />
 
         {/* Hairline masthead metric rail — live derived workspace totals */}
         <div className="grid grid-cols-2 lg:grid-cols-4 border-t border-[#1E293B] bg-[#0D1628]/85">
@@ -381,25 +419,15 @@ export function OverviewView({
                 Admiralty A–F
               </span>
             </div>
-            <div className="grid grid-cols-3 gap-3 pt-1">
-              <div className="space-y-0.5">
-                <p className="font-mono text-xl font-semibold text-slate-900 tabular-nums">
-                  {humintSummary.reliable}
-                </p>
-                <p className="text-[11px] text-slate-500">Grades A–B</p>
-              </div>
-              <div className="space-y-0.5">
-                <p className="font-mono text-xl font-semibold text-slate-900 tabular-nums">
-                  {humintSummary.fairlyReliable}
-                </p>
-                <p className="text-[11px] text-slate-500">Grade C</p>
-              </div>
-              <div className="space-y-0.5">
-                <p className="font-mono text-xl font-semibold text-slate-900 tabular-nums">
-                  {humintSummary.corroborated}
-                </p>
-                <p className="text-[11px] text-slate-500">Corroborated</p>
-              </div>
+            <div className="pt-1">
+              <DonutArcGauge
+                value={humintSummary.reliable}
+                max={Math.max(1, humintSummary.total)}
+                label="Grades A–B Share"
+                sublabel={`${humintSummary.corroborated} corroborated · ${humintSummary.fairlyReliable} Grade C`}
+                size={68}
+                strokeColor="#0F4C5C"
+              />
             </div>
           </div>
           <button

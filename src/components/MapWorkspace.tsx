@@ -33,6 +33,7 @@ import {
   PanelLeftOpen,
   Pause,
   PhoneCall,
+  Plane,
   Play,
   Plus,
   Radar,
@@ -42,9 +43,12 @@ import {
   Route,
   Satellite,
   Search,
+  ShieldAlert,
+  Ship,
   TrainFront,
   Trash2,
   Upload,
+  Waves,
   X,
 } from 'lucide-react';
 import type {
@@ -2263,9 +2267,9 @@ export function MapWorkspace({
       {/* Main Satellite Map Canvas */}
       <div className="flex-1 relative min-h-[380px] bg-slate-900 overflow-hidden">
         {/* Top Control Bar with Clean Dropdowns & Full Map View Toggle */}
-        <div className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none" ref={dropdownRef}>
-          {/* Left Group: Broad View Toggle + Search Location Badge */}
-          <div className="pointer-events-auto flex items-center gap-1.5">
+        <div className="absolute top-2 left-2 right-2 z-20 flex flex-wrap items-center justify-between gap-1 pointer-events-none" ref={dropdownRef}>
+          {/* Left Group: Compact Responsive Control Bar */}
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1 max-w-full">
             <button
               type="button"
               onClick={() => {
@@ -2273,23 +2277,24 @@ export function MapWorkspace({
                 onNotify(!panelCollapsed ? 'Broad full-width map active.' : 'Side collection panel restored.');
               }}
               title={panelCollapsed ? 'Show collection sidebar' : 'Expand full-width map'}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B1220]/95 hover:bg-[#162238] text-white border border-[#1E293B] text-xs font-semibold shadow-md transition-all whitespace-nowrap"
+              aria-label={panelCollapsed ? 'Show collection sidebar' : 'Expand full-width map'}
+              className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md bg-[#0B1220]/95 hover:bg-[#162238] text-white border border-[#1E293B] text-[10px] leading-none font-semibold shadow-sm transition-all whitespace-nowrap"
             >
               {panelCollapsed ? (
                 <>
-                  <PanelLeftOpen className="h-3.5 w-3.5 text-teal-300" />
-                  <span>Show Panel</span>
+                  <PanelLeftOpen className="h-3 w-3 text-teal-300 shrink-0" />
+                  <span>Panel</span>
                 </>
               ) : (
                 <>
-                  <Maximize2 className="h-3.5 w-3.5 text-teal-300" />
-                  <span className="hidden sm:inline">Broad View</span>
+                  <Maximize2 className="h-3 w-3 text-teal-300 shrink-0" />
+                  <span className="hidden sm:inline">Expand</span>
                 </>
               )}
             </button>
 
             {/* Quick Map Mode Badge */}
-            <div className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0B1220]/80 backdrop-blur-sm border border-[#1E293B] text-slate-300 text-[11px] font-mono">
+            <div className="hidden xl:inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-[#0B1220]/80 backdrop-blur-sm border border-[#1E293B] text-slate-300 text-[10px] leading-none font-mono">
               <span className="text-teal-400 capitalize">{mapType}</span>
               <span className="text-slate-500">·</span>
               <span>{cameraTilt >= 15 ? `3D ${cameraTilt}°` : '2D'}</span>
@@ -2306,42 +2311,181 @@ export function MapWorkspace({
               type="button"
               onClick={handleToggleTilt}
               title="Toggle tilted 3D perspective (automatically clears flat 2D overlays)"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border shadow-sm transition-colors whitespace-nowrap ${
+              aria-label="Toggle 3D perspective"
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold border shadow-sm transition-colors whitespace-nowrap ${
                 cameraTilt >= 15
                   ? 'bg-teal-600 text-white border-teal-500 hover:bg-teal-500'
                   : 'bg-[#0B1220]/90 text-slate-200 border-slate-700 hover:bg-[#162238]'
               }`}
             >
-              <Globe2 className="h-3.5 w-3.5 text-teal-300" />
+              <Globe2 className="h-3 w-3 text-teal-300 shrink-0" />
               <span>{cameraTilt >= 15 ? `3D ${cameraTilt}°` : '3D'}</span>
             </button>
 
-            {/* One-Click Decongestion Controls: Show/Hide Live Targets, Rail Lines & Local/Intl Scope */}
+            {/* One-Click Show/Hide All Live Targets */}
             <button
               type="button"
               onClick={() => {
                 if (anyLiveVisible) {
-                  setAssetVisibility({ FLT: false, MIL: false, SEA: false, SAT: false, TRN: false, REF: false });
+                  setAssetVisibility({ FLT: false, MIL: false, SEA: false, SUB: false, SAT: false, TRN: false, REF: false });
                   setRouteMode('off');
-                  onNotify('Hid all live planes, vessels, satellites, trains, and routes.');
+                  onNotify('Hid all live flights, satellites, trains, vessels, submarines, and routes.');
                 } else {
                   setAssetVisibility(DEFAULT_ASSET_VISIBILITY);
                   setRouteMode('selected');
-                  onNotify('Restored live planes, vessels, satellites, and trains.');
+                  onNotify('Restored all live flights, satellites, trains, vessels, and submarines.');
                 }
               }}
               title="Toggle all live targets & routes on/off to decongest map"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+              aria-label="Toggle all live targets visibility"
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-medium border shadow-sm transition-colors whitespace-nowrap ${
                 anyLiveVisible
                   ? 'bg-[#0B1220]/90 text-slate-200 border-slate-700 hover:bg-[#162238]'
                   : 'bg-amber-600 text-white border-amber-500 hover:bg-amber-500'
               }`}
             >
-              {anyLiveVisible ? <Eye className="h-3.5 w-3.5 text-teal-400" /> : <EyeOff className="h-3.5 w-3.5" />}
-              <span className="hidden sm:inline">{anyLiveVisible ? `Live: ${filteredRealtimeAssets.length}` : 'Live Hidden'}</span>
+              {anyLiveVisible ? <Eye className="h-3 w-3 text-teal-400 shrink-0" /> : <EyeOff className="h-3 w-3 shrink-0" />}
+              <span className="hidden sm:inline">{anyLiveVisible ? `${filteredRealtimeAssets.length}` : 'Off'}</span>
             </button>
 
-            {/* One-Click Railway Lines & Corridors Toggle */}
+            {/* Separate Domain Toggle Buttons: Civil, Mil, Sats, Trains, Ships, Subs */}
+            <div
+              className="flex flex-wrap items-center gap-1 max-w-full"
+              role="group"
+              aria-label="Toggle live target domains"
+            >
+              {/* Civil Flights */}
+              <button
+                type="button"
+                aria-pressed={assetVisibility.FLT}
+                aria-label="Toggle live civil flights"
+                onClick={() => {
+                  const next = !assetVisibility.FLT;
+                  setAssetVisibility((prev) => ({ ...prev, FLT: next }));
+                  onNotify(next ? 'Showing live civil flights.' : 'Civil flights hidden.');
+                }}
+                title="Toggle live civil flights"
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold border shadow-sm transition-colors whitespace-nowrap ${
+                  assetVisibility.FLT
+                    ? 'bg-amber-600/95 text-white border-amber-400/70 hover:bg-amber-500'
+                    : 'bg-[#0B1220]/85 text-slate-400 border-slate-700 hover:text-white hover:bg-[#162238]'
+                }`}
+              >
+                <Plane className="h-3 w-3 shrink-0" />
+                <span>Civil</span>
+              </button>
+
+              {/* Military / State Aircraft */}
+              <button
+                type="button"
+                aria-pressed={assetVisibility.MIL}
+                aria-label="Toggle live military and state aircraft"
+                onClick={() => {
+                  const next = !assetVisibility.MIL;
+                  setAssetVisibility((prev) => ({ ...prev, MIL: next }));
+                  onNotify(
+                    next
+                      ? 'Showing live military, state, tanker, ISR & LADD aircraft (open-source ADS-B).'
+                      : 'Military & state aircraft hidden.'
+                  );
+                }}
+                title="Toggle live military, state, ISR, tanker & sensitive ADS-B flights"
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold border shadow-sm transition-colors whitespace-nowrap ${
+                  assetVisibility.MIL
+                    ? 'bg-red-600/95 text-white border-red-400/70 hover:bg-red-500'
+                    : 'bg-[#0B1220]/85 text-slate-400 border-slate-700 hover:text-white hover:bg-[#162238]'
+                }`}
+              >
+                <ShieldAlert className="h-3 w-3 shrink-0" />
+                <span>Mil</span>
+              </button>
+
+              {/* Satellites */}
+              <button
+                type="button"
+                aria-pressed={assetVisibility.SAT}
+                aria-label="Toggle live satellites"
+                onClick={() => {
+                  const next = !assetVisibility.SAT;
+                  setAssetVisibility((prev) => ({ ...prev, SAT: next }));
+                  onNotify(next ? 'Showing live orbital satellites.' : 'Satellites hidden.');
+                }}
+                title="Toggle live satellites"
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold border shadow-sm transition-colors whitespace-nowrap ${
+                  assetVisibility.SAT
+                    ? 'bg-violet-600/95 text-white border-violet-400/70 hover:bg-violet-500'
+                    : 'bg-[#0B1220]/85 text-slate-400 border-slate-700 hover:text-white hover:bg-[#162238]'
+                }`}
+              >
+                <Satellite className="h-3 w-3 shrink-0" />
+                <span>Sats</span>
+              </button>
+
+              {/* Trains */}
+              <button
+                type="button"
+                aria-pressed={assetVisibility.TRN}
+                aria-label="Toggle trains"
+                onClick={() => {
+                  const next = !assetVisibility.TRN;
+                  setAssetVisibility((prev) => ({ ...prev, TRN: next }));
+                  onNotify(next ? 'Showing live & corridor trains.' : 'Trains hidden.');
+                }}
+                title="Toggle trains"
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold border shadow-sm transition-colors whitespace-nowrap ${
+                  assetVisibility.TRN
+                    ? 'bg-emerald-600/95 text-white border-emerald-400/70 hover:bg-emerald-500'
+                    : 'bg-[#0B1220]/85 text-slate-400 border-slate-700 hover:text-white hover:bg-[#162238]'
+                }`}
+              >
+                <TrainFront className="h-3 w-3 shrink-0" />
+                <span>Trains</span>
+              </button>
+
+              {/* Vessels */}
+              <button
+                type="button"
+                aria-pressed={assetVisibility.SEA}
+                aria-label="Toggle live vessels"
+                onClick={() => {
+                  const next = !assetVisibility.SEA;
+                  setAssetVisibility((prev) => ({ ...prev, SEA: next }));
+                  onNotify(next ? 'Showing live AIS vessels.' : 'Vessels hidden.');
+                }}
+                title="Toggle live vessels"
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold border shadow-sm transition-colors whitespace-nowrap ${
+                  assetVisibility.SEA
+                    ? 'bg-sky-600/95 text-white border-sky-400/70 hover:bg-sky-500'
+                    : 'bg-[#0B1220]/85 text-slate-400 border-slate-700 hover:text-white hover:bg-[#162238]'
+                }`}
+              >
+                <Ship className="h-3 w-3 shrink-0" />
+                <span>Ships</span>
+              </button>
+
+              {/* Submarines */}
+              <button
+                type="button"
+                aria-pressed={assetVisibility.SUB}
+                aria-label="Toggle submarine reference corridors"
+                onClick={() => {
+                  const next = !assetVisibility.SUB;
+                  setAssetVisibility((prev) => ({ ...prev, SUB: next }));
+                  onNotify(next ? 'Showing submarine reference corridors.' : 'Submarines hidden.');
+                }}
+                title="Toggle submarine reference corridors"
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold border shadow-sm transition-colors whitespace-nowrap ${
+                  assetVisibility.SUB
+                    ? 'bg-teal-600/95 text-white border-teal-400/70 hover:bg-teal-500'
+                    : 'bg-[#0B1220]/85 text-slate-400 border-slate-700 hover:text-white hover:bg-[#162238]'
+                }`}
+              >
+                <Waves className="h-3 w-3 shrink-0" />
+                <span>Subs</span>
+              </button>
+            </div>
+
+            {/* One-Click Railway Lines Overlay Toggle */}
             <button
               type="button"
               onClick={() => {
@@ -2353,19 +2497,20 @@ export function MapWorkspace({
                 );
               }}
               title="Toggle detailed railway lines (OpenRailwayMap + global corridors)"
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+              aria-label="Toggle railway lines"
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold border shadow-sm transition-colors whitespace-nowrap ${
                 showRailLines
-                  ? 'bg-emerald-900/90 text-emerald-200 border-emerald-400/60 hover:bg-emerald-800'
+                  ? 'bg-emerald-950/90 text-emerald-200 border-emerald-400/60 hover:bg-emerald-900'
                   : 'bg-[#0B1220]/90 text-slate-300 border-slate-700 hover:bg-[#162238]'
               }`}
             >
-              <TrainFront className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Rail</span>
+              <Route className="h-3 w-3 shrink-0" />
+              <span>Rail</span>
             </button>
 
             {/* Local / Domestic vs International Flights & Trains Toggle */}
             <div
-              className="inline-flex items-center rounded-lg bg-[#0B1220]/90 border border-slate-700 p-0.5 shadow-sm"
+              className="inline-flex items-center rounded-md bg-[#0B1220]/90 border border-slate-700 p-[2px] shadow-sm shrink-0"
               role="group"
               aria-label="Filter domestic or international flights and trains"
             >
@@ -2391,7 +2536,7 @@ export function MapWorkspace({
                             : 'Filtered to international flights and trains.'
                       );
                     }}
-                    className={`px-2 py-1 rounded-md text-[10px] font-mono font-semibold transition-colors whitespace-nowrap ${
+                    className={`px-1.5 py-0.5 rounded text-[9.5px] leading-none font-mono font-semibold transition-colors whitespace-nowrap ${
                       active
                         ? opt.id === 'DOMESTIC'
                           ? 'bg-emerald-600 text-white'
@@ -2417,9 +2562,9 @@ export function MapWorkspace({
                   setTelemetryFilters({ query: '', country: '', departure: '', landing: '' });
                   onNotify(`Restored all ${realtimeAssets.length} live targets.`);
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm whitespace-nowrap"
               >
-                <span>0/{realtimeAssets.length} Shown · Restore</span>
+                <span>0/{realtimeAssets.length} · Reset</span>
               </button>
             )}
 
@@ -2428,14 +2573,15 @@ export function MapWorkspace({
                 type="button"
                 onClick={() => setRadarModeOverride((v) => !v)}
                 title="Switch between Google Map and Tactical Radar view"
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                aria-label="Switch map and radar view"
+                className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-medium border shadow-sm transition-colors whitespace-nowrap ${
                   radarModeOverride
                     ? 'bg-cyan-600 text-white border-cyan-400'
                     : 'bg-[#0B1220]/90 text-slate-200 border-slate-700 hover:bg-[#162238]'
                 }`}
               >
-                <Radar className="h-3.5 w-3.5 text-cyan-300" />
-                <span className="hidden lg:inline">{radarModeOverride ? 'Google Map' : 'Radar'}</span>
+                <Radar className="h-3 w-3 text-cyan-300 shrink-0" />
+                <span className="hidden lg:inline">{radarModeOverride ? 'Map' : 'Radar'}</span>
               </button>
             )}
 
@@ -2454,7 +2600,8 @@ export function MapWorkspace({
                 );
               }}
               title="Cycle route lines: Hidden → Selected Only → All Routes"
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+              aria-label="Cycle route line visibility"
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-medium border shadow-sm transition-colors whitespace-nowrap ${
                 routeMode === 'all'
                   ? 'bg-teal-700 text-white border-teal-500'
                   : routeMode === 'selected'
@@ -2462,29 +2609,31 @@ export function MapWorkspace({
                     : 'bg-white/95 text-slate-600 border-[#DFE4EA] hover:bg-white'
               }`}
             >
-              <Route className="h-3.5 w-3.5" />
+              <Route className="h-3 w-3 shrink-0" />
               <span className="hidden md:inline">
-                {routeMode === 'off' ? 'Routes Off' : routeMode === 'selected' ? 'Route: Sel' : 'Routes All'}
+                {routeMode === 'off' ? 'Routes Off' : routeMode === 'selected' ? 'Sel' : 'All'}
               </span>
             </button>
           </div>
 
-          {/* Right Group: 4 Elegant Dropdowns + HUD quick button */}
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+          {/* Right Group: Compact Dropdowns + HUD quick button */}
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1">
             {/* 1. Imagery & Feeds Dropdown */}
             <div className="relative">
               <button
                 type="button"
+                title="Imagery & Feeds"
+                aria-label="Imagery and feeds menu"
                 onClick={() => setActiveDropdown(activeDropdown === 'imagery' ? 'none' : 'imagery')}
-                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md text-[10px] leading-none font-medium border shadow-sm transition-colors whitespace-nowrap ${
                   activeDropdown === 'imagery' || satelliteFeed !== 'none'
                     ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
                     : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
                 }`}
               >
-                <Satellite className="h-3.5 w-3.5 text-teal-400" />
-                <span>Imagery &amp; Feeds</span>
-                <ChevronDown className="h-3 w-3 opacity-70" />
+                <Satellite className="h-3 w-3 text-teal-400 shrink-0" />
+                <span>Imagery</span>
+                <ChevronDown className="h-2.5 w-2.5 opacity-70 shrink-0" />
               </button>
 
               {activeDropdown === 'imagery' && (
@@ -2729,16 +2878,18 @@ export function MapWorkspace({
             <div className="relative">
               <button
                 type="button"
+                title="Live Tracking"
+                aria-label="Live tracking controls menu"
                 onClick={() => setActiveDropdown(activeDropdown === 'tracking' ? 'none' : 'tracking')}
-                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md text-[10px] leading-none font-medium border shadow-sm transition-colors whitespace-nowrap ${
                   activeDropdown === 'tracking' || isGpsTracking || isAssetStreaming
                     ? 'bg-[#0B1220]/95 text-emerald-300 border-emerald-500/40'
                     : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
                 }`}
               >
-                <Radar className={`h-3.5 w-3.5 ${isAssetStreaming ? 'text-emerald-400 animate-spin' : 'text-slate-400'}`} />
-                <span>Live Tracking</span>
-                <ChevronDown className="h-3 w-3 opacity-70" />
+                <Radar className={`h-3 w-3 shrink-0 ${isAssetStreaming ? 'text-emerald-400 animate-spin' : 'text-slate-400'}`} />
+                <span>Track</span>
+                <ChevronDown className="h-2.5 w-2.5 opacity-70 shrink-0" />
               </button>
 
               {activeDropdown === 'tracking' && (
@@ -2836,10 +2987,12 @@ export function MapWorkspace({
                     <div className="grid grid-cols-2 gap-1.5 text-[10px]">
                       {(
                         [
-                          { k: 'FLT', label: 'Civil Planes' },
+                          { k: 'FLT', label: 'Civil Flights' },
                           { k: 'MIL', label: 'Mil / State' },
-                          { k: 'SEA', label: 'Vessels' },
                           { k: 'SAT', label: 'Satellites' },
+                          { k: 'TRN', label: 'Trains' },
+                          { k: 'SEA', label: 'Vessels' },
+                          { k: 'SUB', label: 'Submarines' },
                         ] as const
                       ).map((item) => (
                         <label
@@ -2900,16 +3053,18 @@ export function MapWorkspace({
             <div className="relative">
               <button
                 type="button"
+                title="GIS & Analysis"
+                aria-label="GIS and analysis menu"
                 onClick={() => setActiveDropdown(activeDropdown === 'layers' ? 'none' : 'layers')}
-                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md text-[10px] leading-none font-medium border shadow-sm transition-colors whitespace-nowrap ${
                   activeDropdown === 'layers' || showLayerMatrix || showChangeDrawer
                     ? 'bg-[#0F4C5C] text-white border-[#0F4C5C]'
                     : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
                 }`}
               >
-                <Layers className="h-3.5 w-3.5 text-teal-400" />
-                <span>GIS &amp; Analysis</span>
-                <ChevronDown className="h-3 w-3 opacity-70" />
+                <Layers className="h-3 w-3 text-teal-400 shrink-0" />
+                <span>GIS</span>
+                <ChevronDown className="h-2.5 w-2.5 opacity-70 shrink-0" />
               </button>
 
               {activeDropdown === 'layers' && (
@@ -2981,16 +3136,18 @@ export function MapWorkspace({
             <div className="relative">
               <button
                 type="button"
+                title="Tools & Export"
+                aria-label="Tools and export menu"
                 onClick={() => setActiveDropdown(activeDropdown === 'tools' ? 'none' : 'tools')}
-                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md text-[10px] leading-none font-medium border shadow-sm transition-colors whitespace-nowrap ${
                   activeDropdown === 'tools' || dropMode
                     ? 'bg-amber-600 text-white border-amber-700'
                     : 'bg-white/95 text-slate-800 border-[#DFE4EA] hover:bg-white'
                 }`}
               >
-                <Crosshair className="h-3.5 w-3.5" />
-                <span>Tools &amp; Export</span>
-                <ChevronDown className="h-3 w-3 opacity-70" />
+                <Crosshair className="h-3 w-3 shrink-0" />
+                <span>Tools</span>
+                <ChevronDown className="h-2.5 w-2.5 opacity-70 shrink-0" />
               </button>
 
               {activeDropdown === 'tools' && (
@@ -3100,13 +3257,14 @@ export function MapWorkspace({
                 setShowChangeDrawer(false);
               }}
               title="Toggle Live Telemetry HUD Drawer"
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+              aria-label="Toggle live telemetry HUD drawer"
+              className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md text-[10px] leading-none font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 ${
                 showTrackingHud
                   ? 'bg-teal-700 text-white'
                   : 'bg-[#0B1220]/95 text-teal-300 border border-[#1E293B] hover:bg-[#162238]'
               }`}
             >
-              <Activity className="h-3.5 w-3.5" />
+              <Activity className="h-3 w-3 shrink-0" />
               <span>HUD</span>
             </button>
           </div>

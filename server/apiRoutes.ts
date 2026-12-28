@@ -50,6 +50,21 @@ let cachedAudioClient: GoogleGenAI | null = null;
 const AI_CACHE_MAX_ENTRIES = 120;
 const aiResponseCache = new Map<string, { expiresAt: number; data: Record<string, unknown> }>();
 
+const TOPIC_IMAGE_CACHE_MAX = 48;
+const topicImageCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    imageDataUrl: string;
+    secondaryImageDataUrl?: string;
+    compiledCaption?: string;
+    attribution?: string;
+    sourceUrl?: string;
+    promptUsed: string;
+    generatedAt: string;
+  }
+>();
+
 function getCachedAiJson(cacheKey: string): Record<string, unknown> | null {
   const entry = aiResponseCache.get(cacheKey);
   if (!entry) return null;
@@ -526,8 +541,8 @@ export async function handleApiRequest({
     }
 
     // 35-second full sweep cache + per-domain 20-minute last-known-good resilient cache
-    const globalCacheKey = '__meridian_global_tracks_cache_v4__';
-    const domainCacheKey = '__meridian_domain_tracks_cache_v4__';
+    const globalCacheKey = '__meridian_global_tracks_cache_v5__';
+    const domainCacheKey = '__meridian_domain_tracks_cache_v5__';
     const g = globalThis as unknown as Record<string, unknown>;
     const cachedGlobal = g[globalCacheKey] as { ts: number; data: unknown } | undefined;
     if (!isViewportScan && cachedGlobal && Date.now() - cachedGlobal.ts < 35_000) {
@@ -754,7 +769,8 @@ export async function handleApiRequest({
           },
         ]
       : [
-          { label: 'Global Mil', url: 'https://api.adsb.lol/v2/mil', fallbackUrl: 'https://opendata.adsb.fi/api/v2/mil', cap: 35 },
+          { label: 'Global Mil', url: 'https://api.adsb.lol/v2/mil', fallbackUrl: 'https://opendata.adsb.fi/api/v2/mil', cap: 65 },
+          { label: 'LADD / Masked', url: 'https://api.adsb.lol/v2/ladd', fallbackUrl: 'https://opendata.adsb.fi/api/v2/mil', cap: 20 },
           { label: 'Europe', url: 'https://api.adsb.lol/v2/point/50.0/10.0/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/50.0/lon/10.0/dist/250', cap: 24 },
           { label: 'US East', url: 'https://api.adsb.lol/v2/point/40.7/-74.0/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/40.7/lon/-74.0/dist/250', cap: 22 },
           { label: 'US West', url: 'https://api.adsb.lol/v2/point/34.0/-118.2/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/34.0/lon/-118.2/dist/250', cap: 18 },
@@ -885,8 +901,10 @@ export async function handleApiRequest({
         const hex = String(ac.hex || '').trim().toUpperCase();
         if (!hex || seenAircraft.has(hex)) continue;
 
+        const hubLabel = adsbHubs[hubIdx].label;
+        const isLadd = hubLabel === 'LADD / Masked';
         const callsign = String(ac.flight || ac.r || hex).trim() || hex;
-        const isMil = Boolean((ac.dbFlags ?? 0) & 1) || adsbHubs[hubIdx].label === 'Global Mil';
+        const isMil = Boolean((ac.dbFlags ?? 0) & 1) || hubLabel === 'Global Mil';
         const altFt =
           typeof ac.alt_baro === 'number'
             ? ac.alt_baro
@@ -894,17 +912,48 @@ export async function handleApiRequest({
               ? ac.alt_geom
               : 30000;
         const speedKt = typeof ac.gs === 'number' ? Math.round(ac.gs) : 0;
-        if (speedKt < 45 && !isMil) continue; // skip parked / taxiing
+        if (speedKt < 45 && !isMil && !isLadd) continue; // skip parked / taxiing
+
+        const typeUpper = String(ac.t || '').toUpperCase();
+        const sq = ac.squawk ? String(ac.squawk).trim() : '';
+        const squawkTag =
+          sq === '7700'
+            ? 'EMERGENCY 7700'
+            : sq === '7600'
+              ? 'COMMS LOST 7600'
+              : sq === '7500'
+                ? 'HIJACK 7500'
+                : '';
+
+        const milRole = !isMil
+          ? isLadd
+            ? 'LADD Privacy-Masked'
+            : ''
+          : /^(E3|E2|E7|A50|KJ)/.test(typeUpper)
+            ? 'AEW&C / AWACS'
+            : /^(R135|RC135|RQ4|MQ9|MQ1|P8|P3|U2|EP3|E8|Q4|B350)/.test(typeUpper)
+              ? 'ISR / Recon / Maritime Patrol'
+              : /^(K35|KC10|KC46|KC30|A332|A330|MRTT|IL78)/.test(typeUpper)
+                ? 'Aerial Tanker / Refuel'
+                : /^(C17|C5|C130|C30J|A400|IL76|AN12|Y20|C2|C27)/.test(typeUpper)
+                  ? 'Strategic / Tactical Airlift'
+                  : /^(F16|F15|F18|F22|F35|EUFI|RFAL|TORN|SU27|SU30|SU35|MIG29|B52|B1|B2|T38|HAWK)/.test(typeUpper)
+                    ? 'Combat / Strike / Trainer'
+                    : /^(VC25|C32|C40|GLF|G650|G550|E4|A319|A340|B737)/.test(typeUpper)
+                      ? 'State / Command / VIP'
+                      : /^(H60|UH60|CH47|CH53|AH64|NH90|S92|EC72|H47|V22)/.test(typeUpper)
+                        ? 'Military Rotorcraft'
+                        : 'Mil / State Mission';
 
         const heading = typeof ac.track === 'number' ? Math.round(((ac.track % 360) + 360) % 360) : 0;
         const seenUnix = Math.round(nowUnix - (typeof ac.seen_pos === 'number' ? ac.seen_pos : 0));
-        const org = decodeOrgFromCallsign(callsign, isMil);
+        const org = decodeOrgFromCallsign(callsign, isMil) || (isLadd ? 'LADD Privacy-Masked Operator' : undefined);
         const reg = ac.r ? String(ac.r) : undefined;
-        const countryLabel = inferCountryFromHexOrCallsign(hex, callsign, reg, adsbHubs[hubIdx].label);
+        const countryLabel = inferCountryFromHexOrCallsign(hex, callsign, reg, hubLabel);
 
         seenAircraft.add(hex);
         added += 1;
-        if (isMil) freshMilCount += 1;
+        if (isMil || isLadd) freshMilCount += 1;
 
         const flightScope = classifyFlightScope({
           originCountry: countryLabel,
@@ -914,6 +963,10 @@ export async function handleApiRequest({
           lat: ac.lat,
           lng: ac.lon,
         });
+
+        const tagPrefix = [squawkTag, milRole || (flightScope === 'domestic' ? 'DOMESTIC' : 'INTL')]
+          .filter(Boolean)
+          .join(' · ');
 
         freshFlightTracks.push({
           id: `flt-${hex}`,
@@ -928,15 +981,23 @@ export async function handleApiRequest({
           organization: org,
           registration: reg,
           aircraftOrVesselType: ac.t ? String(ac.t) : ac.desc ? String(ac.desc) : undefined,
-          squawk: ac.squawk ? String(ac.squawk) : undefined,
-          military: isMil,
+          squawk: sq || undefined,
+          military: isMil || isLadd,
           scope: flightScope,
-          routeLabel: `${isMil ? 'MIL/STATE' : flightScope === 'domestic' ? 'DOMESTIC' : 'INTL'} ADS-B · ${ac.t || 'Aircraft'} · FL${Math.round(altFt / 100)} (${countryLabel})`,
+          routeLabel: `${tagPrefix} · ${ac.t || 'Aircraft'} · FL${Math.round(altFt / 100)} (${countryLabel})`,
           etaUtc: new Date((seenUnix + 3600) * 1000).toISOString(),
           lastContactUtc: new Date(seenUnix * 1000).toISOString(),
-          source: feedSource,
+          source: isLadd ? 'ADSB.lol LADD Public Feed (Privacy-Masked)' : feedSource,
           verifiedLive: true,
-          status: isMil ? 'Mil/Gov Live' : flightScope === 'domestic' ? 'Domestic Live' : 'International Live',
+          status: squawkTag
+            ? squawkTag
+            : isLadd
+              ? 'LADD Masked Live'
+              : isMil
+                ? milRole || 'Mil/Gov Live'
+                : flightScope === 'domestic'
+                  ? 'Domestic Live'
+                  : 'International Live',
           path: projectForward(ac.lat, ac.lon, heading, speedKt, seenUnix, [15, 30, 45, 60]),
         });
       }
@@ -1356,25 +1417,140 @@ export async function handleApiRequest({
       },
       {
         id: 'sub-north-atlantic',
-        callsign: 'UNCLASSIFIED SSN (NORTH ATLANTIC PATROL)',
+        callsign: 'GIUK GAP PATROL ZONE (UNCLASSIFIED REF)',
         type: 'submarine',
         lat: 52.5,
         lng: -25.2,
         heading: 190,
         speedKnots: 22,
         altitudeMeters: -250,
-        originCountry: 'Allied Naval Command',
-        organization: 'Strategic Subsurface Patrol',
-        routeLabel: 'GIUK Gap Subsurface Transit (Reference Track)',
+        originCountry: 'North Atlantic (Allied)',
+        organization: 'Unclassified Strategic Subsurface Reference',
+        routeLabel: 'GIUK Gap Subsurface Transit (Public OSINT Reference — Not Live)',
         etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
         lastContactUtc: refTime,
-        source: 'Meridian Strategic Reference',
+        source: 'Unclassified Public OSINT Reference',
         verifiedLive: false,
-        status: 'Reference Subsurface Track',
+        status: 'Unclassified OSINT Ref',
         path: [
           { lat: 55.0, lng: -24.0, timestamp: refTime },
           { lat: 52.5, lng: -25.2, timestamp: refTime },
           { lat: 50.0, lng: -27.0, timestamp: refTime },
+        ],
+      },
+      {
+        id: 'sub-faslane-uk',
+        callsign: 'HMNB CLYDE / FASLANE APPROACH (REF)',
+        type: 'submarine',
+        lat: 55.82,
+        lng: -5.18,
+        heading: 225,
+        speedKnots: 12,
+        altitudeMeters: -120,
+        originCountry: 'United Kingdom',
+        organization: 'Publicly Documented Naval Base Approach',
+        routeLabel: 'Firth of Clyde -> North Atlantic (Unclassified Ref)',
+        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
+        lastContactUtc: refTime,
+        source: 'Unclassified Public OSINT Reference',
+        verifiedLive: false,
+        status: 'Public Base Approach Ref',
+        path: [
+          { lat: 56.07, lng: -4.82, timestamp: refTime },
+          { lat: 55.82, lng: -5.18, timestamp: refTime },
+          { lat: 55.45, lng: -6.1, timestamp: refTime },
+        ],
+      },
+      {
+        id: 'sub-norfolk-us',
+        callsign: 'NORFOLK / KINGS BAY TRANSIT (REF)',
+        type: 'submarine',
+        lat: 34.4,
+        lng: -74.6,
+        heading: 95,
+        speedKnots: 18,
+        altitudeMeters: -220,
+        originCountry: 'United States',
+        organization: 'Publicly Documented Western Atlantic Corridor',
+        routeLabel: 'US East Coast -> Open Atlantic (Unclassified Ref)',
+        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
+        lastContactUtc: refTime,
+        source: 'Unclassified Public OSINT Reference',
+        verifiedLive: false,
+        status: 'Public Base Approach Ref',
+        path: [
+          { lat: 36.95, lng: -76.33, timestamp: refTime },
+          { lat: 34.4, lng: -74.6, timestamp: refTime },
+          { lat: 33.8, lng: -71.5, timestamp: refTime },
+        ],
+      },
+      {
+        id: 'sub-guam-indopac',
+        callsign: 'PHILIPPINE SEA / GUAM APPROACH (REF)',
+        type: 'submarine',
+        lat: 13.45,
+        lng: 142.8,
+        heading: 265,
+        speedKnots: 20,
+        altitudeMeters: -280,
+        originCountry: 'Indo-Pacific (Public Ref)',
+        organization: 'Publicly Documented Western Pacific Naval Hub',
+        routeLabel: 'Apra Harbor / Guam -> Philippine Sea (Unclassified Ref)',
+        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
+        lastContactUtc: refTime,
+        source: 'Unclassified Public OSINT Reference',
+        verifiedLive: false,
+        status: 'Public Base Approach Ref',
+        path: [
+          { lat: 13.44, lng: 144.65, timestamp: refTime },
+          { lat: 13.45, lng: 142.8, timestamp: refTime },
+          { lat: 13.2, lng: 140.4, timestamp: refTime },
+        ],
+      },
+      {
+        id: 'sub-karwar-in',
+        callsign: 'INS KADAMBA / ARABIAN SEA APPROACH (REF)',
+        type: 'submarine',
+        lat: 14.55,
+        lng: 72.9,
+        heading: 255,
+        speedKnots: 15,
+        altitudeMeters: -180,
+        originCountry: 'India',
+        organization: 'Publicly Documented Western Naval Command Base',
+        routeLabel: 'Karwar Base -> Arabian Sea (Unclassified Ref)',
+        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
+        lastContactUtc: refTime,
+        source: 'Unclassified Public OSINT Reference',
+        verifiedLive: false,
+        status: 'Public Base Approach Ref',
+        path: [
+          { lat: 14.79, lng: 74.12, timestamp: refTime },
+          { lat: 14.55, lng: 72.9, timestamp: refTime },
+          { lat: 14.1, lng: 71.2, timestamp: refTime },
+        ],
+      },
+      {
+        id: 'sub-med-ionian',
+        callsign: 'IONIAN / EAST MED STRATEGIC TRANSIT (REF)',
+        type: 'submarine',
+        lat: 36.2,
+        lng: 19.4,
+        heading: 105,
+        speedKnots: 16,
+        altitudeMeters: -240,
+        originCountry: 'Mediterranean Sea',
+        organization: 'Unclassified Deep-Water Transit Reference',
+        routeLabel: 'Sicily Strait -> Eastern Mediterranean (Unclassified Ref)',
+        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
+        lastContactUtc: refTime,
+        source: 'Unclassified Public OSINT Reference',
+        verifiedLive: false,
+        status: 'Unclassified OSINT Ref',
+        path: [
+          { lat: 36.8, lng: 16.5, timestamp: refTime },
+          { lat: 36.2, lng: 19.4, timestamp: refTime },
+          { lat: 35.6, lng: 22.8, timestamp: refTime },
         ],
       },
     ];
@@ -1732,7 +1908,7 @@ Extract:
 - departure (departure airport ICAO/IATA, city, or port if mentioned, e.g. "DEL", "JFK", "LHR", "Rotterdam")
 - landing (landing/destination airport ICAO/IATA, city, or port if mentioned, e.g. "DXB", "CDG", "Helsinki")
 - keyword (airline/callsign/train/vessel/satellite keyword if mentioned, e.g. "QTR", "Eurostar", "tanker")
-- domain (strictly one of: "ALL", "FLT", "MIL", "SEA", "SAT", "TRN", "REF")
+- domain (strictly one of: "ALL", "FLT", "MIL", "SEA", "SUB", "SAT", "TRN", "REF")
 - scanLat and scanLng (real decimal coordinates of the primary country/airport/port/station; use 0 and 0 only if truly global/orbital)
 - scanLabel (short label, e.g. "London Heathrow (EGLL)" or "India")
 - rationale (1 short sentence)`,
@@ -1743,7 +1919,7 @@ Extract:
           departure: { type: 'string' },
           landing: { type: 'string' },
           keyword: { type: 'string' },
-          domain: { type: 'string', enum: ['ALL', 'FLT', 'MIL', 'SEA', 'SAT', 'TRN', 'REF'] },
+          domain: { type: 'string', enum: ['ALL', 'FLT', 'MIL', 'SEA', 'SUB', 'SAT', 'TRN', 'REF'] },
           scanLat: { type: 'number' },
           scanLng: { type: 'number' },
           scanLabel: { type: 'string' },
@@ -2122,6 +2298,292 @@ Generate a structured executive intelligence dispatch:
     };
   }
 
+  // AI 3D Observatory Geodetic & Solar Analyst (Gemini Helium, IST reference)
+  if (method === 'POST' && pathname === '/api/ai/observatory-brief') {
+    const istDateLabel = String(body.istDateLabel || nowIstDate());
+    const istLabel = String(body.istLabel || '');
+    const solarLngLabel = String(body.solarLngLabel || '');
+    const antipodalLngLabel = String(body.antipodalLngLabel || '');
+    const solarDeclinationDeg = Number(body.solarDeclinationDeg ?? 0);
+    const solarHemisphere = String(body.solarHemisphere || 'Equatorial');
+    const istSiderealLabel = String(body.istSiderealLabel || '');
+    const julianDate = Number(body.julianDate ?? 0);
+    const dayOfYear = Number(body.dayOfYear ?? 1);
+    const inspectLngLabel = String(body.inspectLngLabel || '082°30′E');
+    const inspectLng = Number(body.inspectLng ?? 82.5);
+    const localSolarLabel = String(body.localSolarLabel || '');
+    const solarNoonIstLabel = String(body.solarNoonIstLabel || '');
+    const istOffsetLabel = String(body.istOffsetLabel || 'IST ±00:00');
+    const deltaSolarDeg = String(body.deltaSolarDeg || '0.0');
+    const daylightHint = String(body.daylightHint || '');
+    const activeFace = String(body.activeFace || 'FRONT');
+    const azimuthDeg = Number(body.azimuthDeg ?? 0);
+    const elevationDeg = Number(body.elevationDeg ?? 0);
+    const sectorLabel = String(body.sectorLabel || 'N');
+    const question = typeof body.question === 'string' ? body.question.trim().slice(0, 400) : '';
+
+    const systemInstruction =
+      'You are a senior geodetic, astronomical, and strategic geography analyst for Meridian Desk. All timings MUST be expressed exclusively in IST (Indian Standard Time, 82.5°E). Never reference UTC or GMT in output copy. Provide crisp, factual, institutional analysis with zero filler or fictional claims.';
+
+    const prompt = [
+      `Current IST: ${istDateLabel} ${istLabel}`,
+      `Sub-Solar Meridian: ${solarLngLabel} | Antipodal: ${antipodalLngLabel}`,
+      `Solar Declination: ${solarDeclinationDeg}° (${solarHemisphere}) | Day of Year: ${dayOfYear} | JD: ${julianDate.toFixed(4)} | IST Sidereal (82.5°E): ${istSiderealLabel}`,
+      `Inspected Meridian: ${inspectLngLabel} (${inspectLng}°) | Local Solar: ${localSolarLabel} | Solar Noon: ${solarNoonIstLabel} | Offset: ${istOffsetLabel} | Angular Distance to Sun: ${deltaSolarDeg}° (${daylightHint})`,
+      `3D Instrument Orientation: ${activeFace} Dial, Azimuth ${azimuthDeg}° (${sectorLabel}), Elevation ${elevationDeg}°`,
+      question ? `Analyst Question: ${question}` : 'Provide a comprehensive strategic-geodetic meridian briefing for the inspected longitude and live solar terminator.',
+    ].join('\n');
+
+    const schema = {
+      type: 'object',
+      properties: {
+        headline: { type: 'string', description: 'Short authoritative headline referencing the meridian.' },
+        solarZoneAssessment: { type: 'string', description: '2 concise sentences on daylight/terminator position and seasonal declination impact.' },
+        geodeticSummary: { type: 'string', description: '2 concise sentences covering IST alignment, antipodal geography, and longitude band.' },
+        strategicCorridors: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              role: { type: 'string' },
+              alignmentNote: { type: 'string' },
+            },
+            required: ['name', 'role', 'alignmentNote'],
+          },
+          description: 'Up to 4 real maritime straits, aviation hubs, land corridors, or energy zones near the inspected longitude.',
+        },
+        daylightWindowNote: { type: 'string', description: 'Practical IST operational window note for observation and imagery.' },
+        watchAreas: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '3 concise geographic or operational watch areas along this meridian belt.',
+        },
+        answer: { type: 'string', description: 'Direct concise answer to the analyst question if provided, otherwise key takeaway.' },
+      },
+      required: [
+        'headline',
+        'solarZoneAssessment',
+        'geodeticSummary',
+        'strategicCorridors',
+        'daylightWindowNote',
+        'watchAreas',
+        'answer',
+      ],
+    };
+
+    const result = await runStructuredAi(
+      apiKey,
+      systemInstruction,
+      prompt,
+      schema,
+      'low',
+      question ? 0 : 120_000
+    );
+
+    if (!result.ok) {
+      return { status: result.status, data: { error: result.error } };
+    }
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // AI Topic-Specific Documentary Photo Compiler & Merger (100% Free-Tier Gemini Helium + Wikimedia/NASA Archives)
+  if (method === 'POST' && pathname === '/api/ai/topic-image') {
+    const kind = String(body.kind || 'news').toLowerCase();
+    const title = String(body.title || '').trim().slice(0, 220);
+    const region = String(body.region || '').trim().slice(0, 100);
+    const summary = String(body.summary || '').trim().slice(0, 480);
+    const forceRegenerate = Boolean(body.forceRegenerate);
+
+    if (!title) {
+      return { status: 400, data: { error: 'Topic title is required to compile an editorial photograph.' } };
+    }
+
+    const cacheKey = `${kind}::${title.toLowerCase()}::${region.toLowerCase()}::${summary.slice(0, 100).toLowerCase()}`;
+    if (!forceRegenerate) {
+      const existing = topicImageCache.get(cacheKey);
+      if (existing && Date.now() < existing.expiresAt) {
+        return {
+          status: 200,
+          data: {
+            imageDataUrl: existing.imageDataUrl,
+            secondaryImageDataUrl: existing.secondaryImageDataUrl,
+            compiledCaption: existing.compiledCaption,
+            attribution: existing.attribution,
+            promptUsed: existing.promptUsed,
+            cacheKey,
+            cached: true,
+            generatedAt: existing.generatedAt,
+          },
+        };
+      }
+    }
+
+    // Step 1: Use free-tier Gemini Helium to blend the topic, region, and factual matter
+    // into distinct photographic archive search queries & a tailored documentary caption.
+    const cleanRegion = region && region !== 'Global' && region !== 'Global Fusion' ? region : '';
+    const cleanMatterKeywords = summary
+      .replace(/[^a-zA-Z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 3 && !/^(with|from|that|this|into|across|about|over|near|their|have|been)$/i.test(w))
+      .slice(0, 4)
+      .join(' ');
+    let primaryQueries: string[] = [
+      cleanRegion ? `${title} ${cleanRegion}` : title,
+      title,
+      cleanRegion || `${title} infrastructure`,
+    ];
+    let secondaryQueries: string[] = [
+      cleanMatterKeywords ? `${cleanRegion ? `${cleanRegion} ` : ''}${cleanMatterKeywords}` : title,
+      kind === 'country' ? `${title.split('(')[0].trim()} port infrastructure` : `${title} port skyline`,
+    ];
+    let nasaQuery = cleanRegion || title.split('(')[0].trim();
+    let compiledCaption = summary
+      ? `${title}${cleanRegion ? ` (${cleanRegion})` : ''} — ${summary.slice(0, 110)}`
+      : `${title}${cleanRegion ? ` · ${cleanRegion}` : ''}`;
+
+    const aiDirResult = await runStructuredAi(
+      apiKey,
+      'You are an editorial photo researcher and documentary director for an international intelligence brief. Given a section, topic title, region, and matter, devise distinct real-world encyclopedic & NASA photography search queries (such as landmark cities, maritime straits, ports, power plants, rail corridors, summits, data centers, or orbital Earth regions) that uniquely visualize THIS exact topic and matter. Keep every query 2-4 simple noun words ideal for Wikipedia photo search — NEVER use vague adjectives or demographic names. Also write one concise factual 10-16 word documentary photo caption merging the place and matter.',
+      `Section: ${kind}\nTitle: ${title}\nRegion: ${region || 'Global'}\nMatter: ${summary || 'Strategic profile'}`,
+      {
+        type: 'object',
+        properties: {
+          primaryQueries: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '3 distinct English Wikipedia/landmark search phrases specific to the primary place or event.',
+          },
+          secondaryQueries: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '2 distinct English Wikipedia search phrases visualizing the physical infrastructure, ships, pipelines, rail, or summit.',
+          },
+          nasaQuery: {
+            type: 'string',
+            description: 'Short 2-3 word geographic/Earth feature name for NASA orbital photography.',
+          },
+          compiledCaption: {
+            type: 'string',
+            description: '10-16 word institutional documentary photo caption blending topic, region, and matter.',
+          },
+        },
+        required: ['primaryQueries', 'secondaryQueries', 'nasaQuery', 'compiledCaption'],
+      },
+      'minimal',
+      forceRegenerate ? 0 : 300_000
+    );
+
+    if (aiDirResult.ok) {
+      const data = aiDirResult.data;
+      if (Array.isArray(data.primaryQueries) && data.primaryQueries.length > 0) {
+        const cleaned = data.primaryQueries.map((q) => String(q).trim()).filter(Boolean);
+        if (cleaned.length > 0) primaryQueries = cleaned.slice(0, 3);
+      }
+      if (Array.isArray(data.secondaryQueries) && data.secondaryQueries.length > 0) {
+        const cleaned = data.secondaryQueries.map((q) => String(q).trim()).filter(Boolean);
+        if (cleaned.length > 0) secondaryQueries = cleaned.slice(0, 2);
+      }
+      if (typeof data.nasaQuery === 'string' && data.nasaQuery.trim()) {
+        nasaQuery = data.nasaQuery.trim();
+      }
+      if (typeof data.compiledCaption === 'string' && data.compiledCaption.trim()) {
+        compiledCaption = data.compiledCaption.trim();
+      }
+    }
+
+    // Track already-used photo URLs across other cached topics so different topics receive unique photographs
+    const alreadyUsedUrls = new Set<string>();
+    for (const [k, v] of topicImageCache.entries()) {
+      if (k !== cacheKey && v.sourceUrl) {
+        alreadyUsedUrls.add(v.sourceUrl);
+      } else if (k === cacheKey && forceRegenerate && v.sourceUrl) {
+        alreadyUsedUrls.add(v.sourceUrl);
+      }
+    }
+
+    // Step 2: Fetch real documentary photo candidates in parallel from Wikipedia & NASA archives
+    const [primaryHitsList, secondaryHitsList, nasaHits] = await Promise.all([
+      Promise.all(primaryQueries.map((q) => searchWikipediaPhotos(q, headers))),
+      Promise.all(secondaryQueries.map((q) => searchWikipediaPhotos(q, headers))),
+      searchNasaPhotos(nasaQuery, headers),
+    ]);
+
+    const primaryPool = primaryHitsList.flat();
+    const secondaryPool = [...secondaryHitsList.flat(), ...nasaHits];
+
+    const pickUnused = (pool: ArchivePhotoCandidate[], extraExcluded?: Set<string>) => {
+      const fresh = pool.find(
+        (c) => !alreadyUsedUrls.has(c.url) && !(extraExcluded && extraExcluded.has(c.url))
+      );
+      return fresh || pool.find((c) => !(extraExcluded && extraExcluded.has(c.url))) || null;
+    };
+
+    const primaryCandidate = pickUnused(primaryPool) || pickUnused(secondaryPool);
+    if (!primaryCandidate) {
+      return {
+        status: 502,
+        data: { error: 'No matching documentary photographs found for this topic. Try regenerating.' },
+      };
+    }
+
+    const usedInPair = new Set<string>([primaryCandidate.url]);
+    const secondaryCandidate = pickUnused(secondaryPool, usedInPair) || pickUnused(primaryPool, usedInPair);
+
+    const [primaryDataUrl, secondaryDataUrl] = await Promise.all([
+      fetchArchivePhotoAsDataUrl(primaryCandidate.url, headers),
+      secondaryCandidate ? fetchArchivePhotoAsDataUrl(secondaryCandidate.url, headers) : Promise.resolve(null),
+    ]);
+
+    if (!primaryDataUrl) {
+      return {
+        status: 502,
+        data: { error: 'Unable to retrieve photographic bytes from documentary archive.' },
+      };
+    }
+
+    const attribution = secondaryCandidate && secondaryDataUrl
+      ? `${primaryCandidate.source} + ${secondaryCandidate.source}`
+      : primaryCandidate.source;
+    const promptUsed = `Merged Queries: ${primaryQueries[0]}${secondaryQueries[0] ? ` + ${secondaryQueries[0]}` : ''}`;
+    const generatedAt = formatIstDateTime(new Date());
+
+    if (topicImageCache.size >= TOPIC_IMAGE_CACHE_MAX) {
+      const oldest = topicImageCache.keys().next().value;
+      if (oldest) topicImageCache.delete(oldest);
+    }
+    topicImageCache.set(cacheKey, {
+      expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+      imageDataUrl: primaryDataUrl,
+      secondaryImageDataUrl: secondaryDataUrl || undefined,
+      compiledCaption,
+      attribution,
+      sourceUrl: primaryCandidate.url,
+      promptUsed,
+      generatedAt,
+    });
+
+    return {
+      status: 200,
+      data: {
+        imageDataUrl: primaryDataUrl,
+        secondaryImageDataUrl: secondaryDataUrl || undefined,
+        compiledCaption,
+        attribution,
+        promptUsed,
+        cacheKey,
+        cached: false,
+        generatedAt,
+      },
+    };
+  }
+
   return {
     status: 404,
     data: { error: `API endpoint not found: ${method} ${pathname}` },
@@ -2133,6 +2595,168 @@ function inputHeaders(input: ApiRequestInput, key = 'authorization'): string | u
   const val = input.headers[key] || input.headers[key.toLowerCase()] || input.headers[key.toUpperCase()];
   if (Array.isArray(val)) return val[0];
   return val;
+}
+
+interface ArchivePhotoCandidate {
+  url: string;
+  title: string;
+  source: string;
+}
+
+function isCleanPhotoUrl(url: string, title: string): boolean {
+  const lower = `${url} ${title}`.toLowerCase();
+  if (!/^https:\/\//i.test(url)) return false;
+  if (/\.(svg|gif|pdf|ogv|webm)(\?|$)/i.test(url)) return false;
+  const rejectTerms = [
+    'flag_of_',
+    'coat_of_arms',
+    'emblem_of_',
+    'seal_of_',
+    'location_map',
+    'locator_map',
+    'orthographic_projection',
+    '_in_the_world',
+    '_in_its_region',
+    'commons-logo',
+    'wikinews',
+    'crystal_clear',
+    'ambox',
+    'icon',
+  ];
+  return !rejectTerms.some((term) => lower.includes(term));
+}
+
+async function searchWikipediaPhotos(
+  queryTerm: string,
+  headers: Record<string, string>
+): Promise<ArchivePhotoCandidate[]> {
+  const cleanQ = queryTerm.trim();
+  if (!cleanQ) return [];
+  const results: ArchivePhotoCandidate[] = [];
+  const qTokens = cleanQ
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+  try {
+    const url = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+      cleanQ
+    )}&gsrlimit=6&prop=pageimages|info&piprop=thumbnail&pithumbsize=960&format=json`;
+    const resp = await withTimeout(fetch(url, { headers }), 5500, 'Wikipedia image search timeout');
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          { index?: number; title?: string; thumbnail?: { source?: string; width?: number; height?: number } }
+        >;
+      };
+    };
+    const pages = Object.values(data.query?.pages ?? {}).sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
+    for (const p of pages) {
+      const src = p.thumbnail?.source;
+      const w = p.thumbnail?.width ?? 0;
+      const h = p.thumbnail?.height ?? 0;
+      const pTitle = p.title || cleanQ;
+      const titleLower = pTitle.toLowerCase();
+      const tokenMatch =
+        qTokens.length === 0 || qTokens.some((tok) => titleLower.includes(tok)) || (p.index ?? 99) === 1;
+      if (src && w >= 480 && w >= h && tokenMatch && isCleanPhotoUrl(src, pTitle)) {
+        results.push({ url: src, title: pTitle, source: `Wikimedia (${pTitle})` });
+      }
+    }
+
+    // If the top Wikipedia hit was rejected as a map/flag, inspect the article's embedded photographs
+    if (results.length === 0 && pages[0]?.title) {
+      const topTitle = pages[0].title;
+      const imgUrl = `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(
+        topTitle
+      )}&generator=images&gimlimit=16&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=960&format=json`;
+      const imgResp = await withTimeout(fetch(imgUrl, { headers }), 5500, 'Wikipedia gallery search timeout');
+      if (imgResp.ok) {
+        const imgData = (await imgResp.json()) as {
+          query?: {
+            pages?: Record<
+              string,
+              {
+                title?: string;
+                imageinfo?: Array<{ mime?: string; width?: number; height?: number; thumburl?: string }>;
+              }
+            >;
+          };
+        };
+        for (const f of Object.values(imgData.query?.pages ?? {})) {
+          const info = f.imageinfo?.[0];
+          const src = info?.thumburl;
+          const w = info?.width ?? 0;
+          const h = info?.height ?? 0;
+          const fTitle = f.title || topTitle;
+          if (
+            src &&
+            (info?.mime === 'image/jpeg' || info?.mime === 'image/webp') &&
+            w >= 700 &&
+            w > h * 1.05 &&
+            isCleanPhotoUrl(src, fTitle)
+          ) {
+            results.push({ url: src, title: fTitle, source: `Wikimedia (${topTitle})` });
+          }
+        }
+      }
+    }
+  } catch {
+    // Non-fatal archive lookup miss
+  }
+  return results;
+}
+
+async function searchNasaPhotos(
+  queryTerm: string,
+  headers: Record<string, string>
+): Promise<ArchivePhotoCandidate[]> {
+  const cleanQ = queryTerm.trim();
+  if (!cleanQ) return [];
+  try {
+    const url = `https://images-api.nasa.gov/search?q=${encodeURIComponent(
+      cleanQ
+    )}&media_type=image&page_size=5`;
+    const resp = await withTimeout(fetch(url, { headers }), 5500, 'NASA image archive timeout');
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as {
+      collection?: {
+        items?: Array<{
+          data?: Array<{ title?: string }>;
+          links?: Array<{ href?: string; rel?: string }>;
+        }>;
+      };
+    };
+    const out: ArchivePhotoCandidate[] = [];
+    for (const item of data.collection?.items ?? []) {
+      const href = item.links?.find((l) => l.href && /^https:\/\//i.test(l.href))?.href;
+      const title = item.data?.[0]?.title || cleanQ;
+      if (href && isCleanPhotoUrl(href, title)) {
+        out.push({ url: href, title, source: 'NASA Earth Imagery' });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchArchivePhotoAsDataUrl(
+  url: string,
+  headers: Record<string, string>
+): Promise<string | null> {
+  try {
+    const resp = await withTimeout(fetch(url, { headers }), 7500, 'Photo fetch timeout');
+    if (!resp.ok) return null;
+    const contentType = resp.headers.get('content-type') || 'image/jpeg';
+    if (!contentType.startsWith('image/')) return null;
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > 2_400_000) return null;
+    return `data:${contentType.split(';')[0]};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
 }
 
 function getGeminiClient(rawKey?: string): GoogleGenAI | null {

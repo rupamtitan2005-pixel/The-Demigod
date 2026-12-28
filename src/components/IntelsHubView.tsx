@@ -30,6 +30,9 @@ import {
 } from '../utils/ai';
 import { downloadTextFile } from '../utils/storage';
 import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
+import { EditorialBlueprintGraphic, SectionMasthead } from './ExecutiveGraphics';
+import { EditorialPhotoBanner } from './EditorialPhotoBanner';
+import { INTEL_DOMAIN_DECK, getNewsTopicImage } from '../utils/editorialMedia';
 
 const STORAGE_KEY = 'meridian_intels_dispatches_v1';
 
@@ -457,49 +460,82 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
 
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5">
-      {/* Header */}
-      <div className="bg-white border border-[#E2E6EA] rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="font-display text-xl font-bold text-slate-900">Intels</h1>
-            <span className="text-xs font-mono px-2 py-0.5 rounded border border-[#0F4C5C]/25 bg-[#0F4C5C]/5 text-[#0F4C5C]">
-              All-Source Daily Fusion
-            </span>
-          </div>
-          <p className="text-xs text-slate-600 max-w-2xl">
-            Automated daily reports pulling real global public databases (World News RSS, Economy &amp; Trade RSS,
-            CISA Known Exploited Vulnerabilities, public Breach &amp; Dark-Web Exposure advisories, and USGS Seismic
-            Hazards) alongside desk OSINT, GEOINT, Alerts, and HUMINT. Private Tor/.onion marketplaces are not directly
-            accessed; every item is labeled as <strong className="text-emerald-700">Verified Live Data</strong>,{' '}
-            <strong className="text-sky-700">Desk Record</strong>, or{' '}
-            <strong className="text-amber-700">Analytical Assumption</strong>.
-          </p>
-        </div>
+      {/* Executive Fusion Masthead */}
+      <SectionMasthead
+        kicker="Operations · All-Source Daily Fusion · Public Feed Synthesis"
+        title="Intels Fusion Hub"
+        description="Automated daily dispatches fusing public World News RSS, Economy & Trade wires, CISA KEV advisories, breach bulletins, and USGS seismic data alongside desk OSINT, GEOINT, Alerts, and HUMINT. Private dark-web marketplaces are not directly accessed."
+        actions={
+          <>
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-200 border border-white/15 rounded-lg px-3 py-2 bg-white/[0.06] cursor-pointer whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={autoEnabled}
+                onChange={(e) => handleToggleAuto(e.target.checked)}
+              />
+              Daily auto-report
+            </label>
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => void runFusion({ automated: false })}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#146175] disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+            >
+              {running ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              {running ? 'Fusing All Sources...' : 'Run Daily Intel Auto-Fusion'}
+            </button>
+          </>
+        }
+        graphic={
+          <EditorialBlueprintGraphic
+            label="Connected Public Feeds"
+            blocks={[
+              { code: 'RSS', title: 'World & Trade', active: true },
+              { code: 'CISA', title: 'KEV Advisories', active: true },
+              { code: 'USGS', title: 'Seismic Feed', active: true },
+              { code: 'GEO', title: 'Atlas Pins', active: true },
+              { code: 'HUM', title: 'HUMINT Matrix' },
+              { code: 'ALT', title: 'Desk Warnings' },
+            ]}
+          />
+        }
+        metrics={[
+          { label: 'Saved Dispatches', value: dispatches.length, detail: 'Daily fusion archive' },
+          { label: 'Desk Warnings', value: state.alerts.length, detail: 'Linked indicator alerts', tone: 'amber' },
+          { label: 'Countries Tracked', value: state.countries.length, detail: 'Active profiles', tone: 'teal' },
+          { label: 'HUMINT Logged', value: state.humintSources.length, detail: 'Admiralty-graded sources' },
+        ]}
+      />
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 border border-[#E2E6EA] rounded-md px-2.5 py-1.5 bg-[#F8F9FA] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoEnabled}
-              onChange={(e) => handleToggleAuto(e.target.checked)}
-            />
-            Daily auto-report
-          </label>
-          <button
-            type="button"
-            disabled={running}
-            onClick={() => void runFusion({ automated: false })}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0F4C5C] hover:bg-[#0A3642] disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap"
+      {/* Visual Source Domain Strip */}
+      <section aria-label="Intelligence Source Domains" className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {INTEL_DOMAIN_DECK.map((domain) => (
+          <div
+            key={domain.category}
+            className="group rounded-xl overflow-hidden border border-[#E2E6EA] bg-white"
           >
-            {running ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5" />
-            )}
-            {running ? 'Fusing All Sources...' : 'Run Daily Intel Auto-Fusion'}
-          </button>
-        </div>
-      </div>
+            <EditorialPhotoBanner
+              photo={domain}
+              eyebrow={domain.category}
+              subtitle={domain.caption}
+              heightClass="h-28 sm:h-32"
+              compact
+              showCredit={false}
+              aiContext={{
+                kind: 'intel',
+                title: domain.category,
+                region: domain.regionHint || 'Global',
+                summary: domain.caption,
+                subjectKey: `intel-domain:${domain.category}`,
+              }}
+            />
+          </div>
+        ))}
+      </section>
 
       {/* Automated Daily Email & SMS Alerts */}
       <div className="bg-white border border-[#E2E6EA] rounded-xl p-4 space-y-3">
@@ -738,7 +774,27 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
           ) : (
             <>
               {/* Threat Level & Executive Summary Banner */}
-              <div className="bg-white border border-[#E2E6EA] rounded-xl p-5 space-y-3">
+              <div className="bg-white border border-[#E2E6EA] rounded-xl overflow-hidden">
+                <EditorialPhotoBanner
+                  photo={getNewsTopicImage(
+                    `${activeDispatch.headline} ${activeDispatch.executiveSummary}`,
+                    activeDispatch.date
+                  )}
+                  eyebrow={`Daily Fusion Dispatch · ${activeDispatch.date}`}
+                  title={activeDispatch.headline}
+                  subtitle={`Threat Level: ${activeDispatch.threatLevel}${activeDispatch.automated ? ' · Auto-compiled' : ''}`}
+                  metaRight={formatIstDateTime(activeDispatch.generatedAt)}
+                  heightClass="h-44 sm:h-52"
+                  aiContext={{
+                    kind: 'intel',
+                    title: activeDispatch.headline,
+                    region: 'Global Fusion',
+                    summary: activeDispatch.executiveSummary.slice(0, 320),
+                    subjectKey: `intel-dispatch:${activeDispatch.date}:${activeDispatch.headline}`,
+                  }}
+                  autoGenerateAi
+                />
+                <div className="p-5 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -823,6 +879,7 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
                     ))}
                   </div>
                 )}
+                </div>
               </div>
 
               {/* Categorized Global Intelligence Feed with Explicit Provenance Badges */}
