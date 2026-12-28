@@ -14,6 +14,8 @@ import {
   type RtcSignalRecord,
 } from './rtcSignaling';
 import { formatIstDateTime, nowIstDate } from '../src/utils/time';
+import { classifyFlightScope, type TravelScope } from '../src/utils/telemetry';
+import { GLOBAL_RAIL_CORRIDORS, interpolateCorridorPosition } from '../src/data/globalRailCatalog';
 
 export const PERMISSIONS_POLICY_HEADER =
   'camera=(self), microphone=(self), geolocation=(self), display-capture=(self), autoplay=(self), clipboard-write=(self)';
@@ -40,8 +42,45 @@ interface LiveArticle {
   description: string;
 }
 
+let cachedAiKey = '';
+let cachedAiClient: GoogleGenAI | null = null;
 let cachedAudioKey = '';
 let cachedAudioClient: GoogleGenAI | null = null;
+
+const AI_CACHE_MAX_ENTRIES = 120;
+const aiResponseCache = new Map<string, { expiresAt: number; data: Record<string, unknown> }>();
+
+function getCachedAiJson(cacheKey: string): Record<string, unknown> | null {
+  const entry = aiResponseCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    aiResponseCache.delete(cacheKey);
+    return null;
+  }
+  return entry.data;
+}
+
+function setCachedAiJson(cacheKey: string, data: Record<string, unknown>, ttlMs: number): void {
+  if (aiResponseCache.size >= AI_CACHE_MAX_ENTRIES) {
+    const oldestKey = aiResponseCache.keys().next().value;
+    if (oldestKey) aiResponseCache.delete(oldestKey);
+  }
+  aiResponseCache.set(cacheKey, { expiresAt: Date.now() + ttlMs, data });
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 function resolveApiKey(rawKey?: string): string | null {
   const key = (rawKey || '').trim();
@@ -53,12 +92,13 @@ function resolveApiKey(rawKey?: string): string | null {
 
 export async function handleApiRequest({
   method,
-  pathname,
+  pathname: rawPathname,
   query,
   body,
   apiKey: rawApiKey,
   headers: requestHeaders,
 }: ApiRequestInput): Promise<ApiResponseOutput> {
+  const pathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, '') : rawPathname;
   const apiKey = resolveApiKey(rawApiKey);
   const headers = { 'User-Agent': 'MeridianDesk/2.0 (OSINT Workbench)' };
   const getHeader = (name: string) => {
@@ -184,9 +224,195 @@ export async function handleApiRequest({
     return {
       status: 200,
       data: {
-        status: 'healthy',
-        timestamp: new Date().toISOString(),
-        service: 'Meridian Desk OSINT Workbench Backend',
+        ok: true,
+        geminiConfigured: Boolean(apiKey),
+      },
+    };
+  }
+
+  // Global Domestic & International Railway Lines / Corridors Catalog
+  if (method === 'GET' && pathname === '/api/live/rail-network') {
+    const countryFilter = (query.country || '').trim().toLowerCase();
+    const scopeFilter = (query.scope || 'all').trim().toLowerCase();
+    const corridors = GLOBAL_RAIL_CORRIDORS.filter((c) => {
+      if (scopeFilter === 'domestic' && c.scope !== 'domestic') return false;
+      if (scopeFilter === 'international' && c.scope !== 'international') return false;
+      if (countryFilter) {
+        const matchCountry =
+          c.country.toLowerCase().includes(countryFilter) ||
+          c.countries.some((cn) => cn.toLowerCase().includes(countryFilter)) ||
+          c.name.toLowerCase().includes(countryFilter);
+        if (!matchCountry) return false;
+      }
+      return true;
+    });
+    return {
+      status: 200,
+      data: {
+        fetchedAt: new Date().toISOString(),
+        tileOverlayUrl: 'https://a.tiles.openrailwaymap.org/standard/{z}/{x}/{y}.png',
+        total: corridors.length,
+        domesticCount: corridors.filter((c) => c.scope === 'domestic').length,
+        internationalCount: corridors.filter((c) => c.scope === 'international').length,
+        corridors,
+      },
+    };
+  }
+
+  // Live World Bank Country Indicators
+  if (method === 'GET' && pathname === '/api/live/country') {
+    const iso = (query.iso || '').trim().toUpperCase();
+    if (!/^[A-Z]{2,3}$/.test(iso)) {
+      return {
+        status: 400,
+        data: { error: 'Valid ISO-2 or ISO-3 country code is required.' },
+      };
+    }
+
+    const defs: Array<{
+      code: string;
+      label: string;
+      category: 'Economy' | 'Demographics' | 'Trade' | 'Energy' | 'Governance' | 'Environment';
+      unit: string;
+      format: (v: number) => string;
+    }> = [
+      { code: 'NY.GDP.MKTP.CD', label: 'GDP (Current USD)', category: 'Economy', unit: 'USD', format: (v) => (v >= 1e12 ? `$${(v / 1e12).toFixed(2)}T` : v >= 1e9 ? `$${(v / 1e9).toFixed(1)}B` : `$${(v / 1e6).toFixed(0)}M`) },
+      { code: 'NY.GDP.MKTP.KD.ZG', label: 'GDP Growth (Annual %)', category: 'Economy', unit: '%', format: (v) => `${v.toFixed(2)}%` },
+      { code: 'SP.POP.TOTL', label: 'Total Population', category: 'Demographics', unit: 'people', format: (v) => (v >= 1e9 ? `${(v / 1e9).toFixed(2)}B` : v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : `${Math.round(v).toLocaleString('en-US')}`) },
+      { code: 'FP.CPI.TOTL.ZG', label: 'Inflation (CPI %)', category: 'Economy', unit: '%', format: (v) => `${v.toFixed(2)}%` },
+      { code: 'SL.UEM.TOTL.ZS', label: 'Unemployment Rate', category: 'Economy', unit: '%', format: (v) => `${v.toFixed(1)}%` },
+      { code: 'MS.MIL.XPND.GD.ZS', label: 'Military Expenditure (% GDP)', category: 'Governance', unit: '% GDP', format: (v) => `${v.toFixed(2)}%` },
+    ];
+
+    const indicators: Array<{
+      category: 'Economy' | 'Demographics' | 'Trade' | 'Energy' | 'Governance' | 'Environment';
+      label: string;
+      value: string;
+      unit: string;
+      year: string;
+      source: string;
+    }> = [];
+
+    await Promise.allSettled(
+      defs.map(async (def) => {
+        const resp = await fetch(
+          `https://api.worldbank.org/v2/country/${encodeURIComponent(iso)}/indicator/${def.code}?format=json&per_page=5`,
+          { headers, signal: AbortSignal.timeout(5500) }
+        );
+        if (!resp.ok) return;
+        const json = (await resp.json()) as unknown;
+        if (!Array.isArray(json) || !Array.isArray(json[1])) return;
+        const row = (json[1] as Array<{ value?: number | null; date?: string }>).find(
+          (item) => typeof item.value === 'number' && Number.isFinite(item.value)
+        );
+        if (!row || typeof row.value !== 'number') return;
+        indicators.push({
+          category: def.category,
+          label: def.label,
+          value: def.format(row.value),
+          unit: def.unit,
+          year: String(row.date || new Date().getFullYear()),
+          source: 'World Bank Open Data API',
+        });
+      })
+    );
+
+    return {
+      status: 200,
+      data: {
+        iso,
+        fetchedAt: new Date().toISOString(),
+        indicators,
+      },
+    };
+  }
+
+  // Live Intelligence News Sweep (POST)
+  if (method === 'POST' && pathname === '/api/intel/news') {
+    const q = typeof body.query === 'string' ? body.query.trim() : '';
+    const region = typeof body.region === 'string' ? body.region.trim() : '';
+    const focus = typeof body.focus === 'string' ? body.focus.trim() : 'General';
+    if (q.length < 3) {
+      return {
+        status: 400,
+        data: { error: 'Search query must be at least 3 characters long.' },
+      };
+    }
+
+    const searchTerms = region ? `${q} ${region}` : q;
+    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(searchTerms)}&hl=en-US&gl=US&ceid=US:en`;
+    const sources: Array<{ title: string; url: string; source?: string; publishedAt?: string }> = [];
+
+    try {
+      const resp = await fetch(rssUrl, { headers, signal: AbortSignal.timeout(6500) });
+      if (resp.ok) {
+        const xml = await resp.text();
+        const itemRegex = /<item>([\s\S]*?)<\/item>/gi;
+        let match: RegExpExecArray | null;
+        while ((match = itemRegex.exec(xml)) !== null && sources.length < 10) {
+          const chunk = match[1];
+          const title = decodeXmlEntities(extractTag(chunk, 'title'));
+          const link = decodeXmlEntities(extractTag(chunk, 'link') || extractTag(chunk, 'guid'));
+          const source = decodeXmlEntities(extractTag(chunk, 'source'));
+          const pubDate = decodeXmlEntities(extractTag(chunk, 'pubDate'));
+          if (title && link) {
+            sources.push({
+              title,
+              url: link,
+              source: source || 'Google News RSS',
+              publishedAt: pubDate ? new Date(pubDate).toISOString() : undefined,
+            });
+          }
+        }
+      }
+    } catch {
+      // handled gracefully below
+    }
+
+    let summary =
+      sources.length > 0
+        ? `Retrieved ${sources.length} live headlines for "${q}"${region ? ` (${region})` : ''} focused on ${focus}. Top coverage: ${sources
+            .slice(0, 3)
+            .map((s) => s.title)
+            .join(' • ')}.`
+        : `No recent RSS items matched "${q}"${region ? ` (${region})` : ''}. Try broadening the query or region filter.`;
+
+    if (apiKey && sources.length > 0) {
+      const ai = getGeminiClient(apiKey);
+      if (ai) {
+        try {
+          const interaction = await withTimeout(
+            ai.interactions.create({
+              model: 'gemini-helium',
+              input: `Summarize these live headlines for query "${q}" (region: ${region || 'Global'}, focus: ${focus}) in 3 crisp OSINT sentences. Rely strictly on these headlines.\n${sources
+                .slice(0, 8)
+                .map((s, i) => `${i + 1}. ${s.title} (${s.source || 'News'})`)
+                .join('\n')}`,
+              system_instruction: 'Concise OSINT news analyst. Reply immediately with 3 short factual sentences.',
+              generation_config: { thinking_level: 'minimal' },
+              store: false,
+            }),
+            12000,
+            'Gemini summary timed out'
+          );
+          if (interaction.output_text?.trim()) {
+            summary = interaction.output_text.trim();
+          }
+        } catch {
+          // keep deterministic RSS summary fallback
+        }
+      }
+    }
+
+    return {
+      status: 200,
+      data: {
+        query: q,
+        region,
+        focus,
+        summary,
+        sources,
+        generatedAt: new Date().toISOString(),
       },
     };
   }
@@ -248,7 +474,18 @@ export async function handleApiRequest({
     const nowUnix = Math.floor(Date.now() / 1000);
 
     const tracks: LiveTrackRecord[] = [];
-    const orgCounts = { flights: 0, militaryFlights: 0, vessels: 0, satellites: 0, referenceCorridors: 0 };
+    const orgCounts = {
+      flights: 0,
+      militaryFlights: 0,
+      domesticFlights: 0,
+      internationalFlights: 0,
+      vessels: 0,
+      satellites: 0,
+      trains: 0,
+      domesticTrains: 0,
+      internationalTrains: 0,
+      referenceCorridors: 0,
+    };
     const feedStatus: Record<string, string> = {};
     const seenAircraft = new Set<string>();
 
@@ -262,7 +499,7 @@ export async function handleApiRequest({
     interface LiveTrackRecord {
       id: string;
       callsign: string;
-      type: 'flight' | 'satellite' | 'vessel' | 'submarine';
+      type: 'flight' | 'satellite' | 'vessel' | 'submarine' | 'train';
       lat: number;
       lng: number;
       heading: number;
@@ -272,11 +509,13 @@ export async function handleApiRequest({
       organization?: string;
       registration?: string;
       aircraftOrVesselType?: string;
+      origin?: string;
       destination?: string;
       imo?: string;
       mmsi?: string;
       squawk?: string;
       military?: boolean;
+      scope?: TravelScope;
       routeLabel: string;
       etaUtc: string;
       lastContactUtc: string;
@@ -287,8 +526,8 @@ export async function handleApiRequest({
     }
 
     // 35-second full sweep cache + per-domain 20-minute last-known-good resilient cache
-    const globalCacheKey = '__meridian_global_tracks_cache_v3__';
-    const domainCacheKey = '__meridian_domain_tracks_cache_v3__';
+    const globalCacheKey = '__meridian_global_tracks_cache_v4__';
+    const domainCacheKey = '__meridian_domain_tracks_cache_v4__';
     const g = globalThis as unknown as Record<string, unknown>;
     const cachedGlobal = g[globalCacheKey] as { ts: number; data: unknown } | undefined;
     if (!isViewportScan && cachedGlobal && Date.now() - cachedGlobal.ts < 35_000) {
@@ -300,6 +539,7 @@ export async function handleApiRequest({
       flights?: DomainCacheEntry;
       vessels?: DomainCacheEntry;
       satellites?: DomainCacheEntry;
+      trains?: DomainCacheEntry;
     }) || {};
     g[domainCacheKey] = domainCache;
 
@@ -503,67 +743,84 @@ export async function handleApiRequest({
       return pts;
     };
 
-    // 1. Real Aircraft via ADSB.lol (global hubs + mil, or focused viewport scan)
-    const adsbHubs: Array<{ label: string; url: string; cap: number }> = isViewportScan
+    // 1. Real Aircraft via ADSB.lol with automatic OpenData ADSB.fi fallback per hub
+    const adsbHubs: Array<{ label: string; url: string; fallbackUrl: string; cap: number }> = isViewportScan
       ? [
           {
             label: 'Viewport',
             url: `https://api.adsb.lol/v2/point/${qLat.toFixed(2)}/${qLng.toFixed(2)}/${qDist}`,
+            fallbackUrl: `https://opendata.adsb.fi/api/v2/lat/${qLat.toFixed(2)}/lon/${qLng.toFixed(2)}/dist/${Math.min(250, Math.max(25, qDist))}`,
             cap: 140,
           },
         ]
       : [
-          { label: 'Global Mil', url: 'https://api.adsb.lol/v2/mil', cap: 35 },
-          { label: 'Europe', url: 'https://api.adsb.lol/v2/point/50.0/10.0/250', cap: 24 },
-          { label: 'US East', url: 'https://api.adsb.lol/v2/point/40.7/-74.0/250', cap: 22 },
-          { label: 'US West', url: 'https://api.adsb.lol/v2/point/34.0/-118.2/250', cap: 18 },
-          { label: 'Middle East', url: 'https://api.adsb.lol/v2/point/25.2/55.3/250', cap: 18 },
-          { label: 'South Asia', url: 'https://api.adsb.lol/v2/point/22.5/78.9/250', cap: 18 },
-          { label: 'SE Asia', url: 'https://api.adsb.lol/v2/point/1.35/103.8/250', cap: 18 },
-          { label: 'East Asia', url: 'https://api.adsb.lol/v2/point/35.6/139.7/250', cap: 20 },
-          { label: 'Oceania', url: 'https://api.adsb.lol/v2/point/-33.8/151.2/250', cap: 14 },
-          { label: 'South America', url: 'https://api.adsb.lol/v2/point/-23.5/-46.6/250', cap: 14 },
-          { label: 'Africa', url: 'https://api.adsb.lol/v2/point/-26.2/28.0/250', cap: 14 },
+          { label: 'Global Mil', url: 'https://api.adsb.lol/v2/mil', fallbackUrl: 'https://opendata.adsb.fi/api/v2/mil', cap: 35 },
+          { label: 'Europe', url: 'https://api.adsb.lol/v2/point/50.0/10.0/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/50.0/lon/10.0/dist/250', cap: 24 },
+          { label: 'US East', url: 'https://api.adsb.lol/v2/point/40.7/-74.0/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/40.7/lon/-74.0/dist/250', cap: 22 },
+          { label: 'US West', url: 'https://api.adsb.lol/v2/point/34.0/-118.2/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/34.0/lon/-118.2/dist/250', cap: 18 },
+          { label: 'Middle East', url: 'https://api.adsb.lol/v2/point/25.2/55.3/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/25.2/lon/55.3/dist/250', cap: 18 },
+          { label: 'South Asia', url: 'https://api.adsb.lol/v2/point/22.5/78.9/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/22.5/lon/78.9/dist/250', cap: 18 },
+          { label: 'SE Asia', url: 'https://api.adsb.lol/v2/point/1.35/103.8/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/1.35/lon/103.8/dist/250', cap: 18 },
+          { label: 'East Asia', url: 'https://api.adsb.lol/v2/point/35.6/139.7/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/35.6/lon/139.7/dist/250', cap: 20 },
+          { label: 'Oceania', url: 'https://api.adsb.lol/v2/point/-33.8/151.2/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/-33.8/lon/151.2/dist/250', cap: 14 },
+          { label: 'South America', url: 'https://api.adsb.lol/v2/point/-23.5/-46.6/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/-23.5/lon/-46.6/dist/250', cap: 14 },
+          { label: 'Africa', url: 'https://api.adsb.lol/v2/point/-26.2/28.0/250', fallbackUrl: 'https://opendata.adsb.fi/api/v2/lat/-26.2/lon/28.0/dist/250', cap: 14 },
         ];
 
     const orbitTimestamps = Array.from({ length: 13 }, (_, i) => nowUnix + i * 300).join(',');
 
-    // Staggered batches so public ADSB.lol & TLE rate limits don't return 429
+    // Resilient per-hub fetch: primary ADSB.lol, fallback OpenData ADSB.fi on 429/failure/empty
+    const fetchHubWithFallback = async (hub: { url: string; fallbackUrl: string }) => {
+      try {
+        const r = await fetch(hub.url, { headers, signal: AbortSignal.timeout(6500) });
+        if (r.ok) {
+          const json = (await r.json()) as { ac?: unknown[]; aircraft?: unknown[] };
+          const list = Array.isArray(json.ac) ? json.ac : Array.isArray(json.aircraft) ? json.aircraft : [];
+          if (list.length > 0) return { ac: list, source: 'ADSB.lol Open Network (Live)' };
+        }
+      } catch {
+        // fall through to adsb.fi backup
+      }
+      try {
+        const r2 = await fetch(hub.fallbackUrl, { headers, signal: AbortSignal.timeout(7000) });
+        if (r2.ok) {
+          const json2 = (await r2.json()) as { ac?: unknown[]; aircraft?: unknown[] };
+          const list2 = Array.isArray(json2.ac) ? json2.ac : Array.isArray(json2.aircraft) ? json2.aircraft : [];
+          if (list2.length > 0) return { ac: list2, source: 'ADSB.fi OpenData (Live)' };
+        }
+      } catch {
+        // unavailable
+      }
+      return null;
+    };
+
+    // Staggered batches so public ADS-B & TLE rate limits don't return 429
     const fetchAdsbBatched = async () => {
       const batch1 = adsbHubs.slice(0, 6);
       const batch2 = adsbHubs.slice(6);
-      const r1 = await Promise.allSettled(
-        batch1.map((hub) =>
-          fetch(hub.url, { headers, signal: AbortSignal.timeout(7000) }).then((r) =>
-            r.ok ? r.json() : null
-          )
-        )
-      );
+      const r1 = await Promise.allSettled(batch1.map(fetchHubWithFallback));
       if (batch2.length === 0) return r1;
-      const r2 = await Promise.allSettled(
-        batch2.map((hub) =>
-          fetch(hub.url, { headers, signal: AbortSignal.timeout(7000) }).then((r) =>
-            r.ok ? r.json() : null
-          )
-        )
-      );
+      const r2 = await Promise.allSettled(batch2.map(fetchHubWithFallback));
       return [...r1, ...r2];
     };
 
+    // Digitraffic Marine AIS requires explicit Accept-Encoding: gzip header
+    const digitrafficHeaders = { ...headers, 'Accept-Encoding': 'gzip' };
+
     // Fire all upstream org feeds concurrently with resilient timeouts
-    const [adsbResults, aisLocRes, aisMetaRes, issNowRes, issPathRes, tleSatResults] =
+    const [adsbResults, aisLocRes, aisMetaRes, issNowRes, issPathRes, tleSatResults, finRailRes] =
       await Promise.all([
         fetchAdsbBatched(),
         isViewportScan
           ? Promise.resolve({ status: 'skipped' as const })
           : fetch('https://meri.digitraffic.fi/api/ais/v1/locations', {
-              headers,
+              headers: digitrafficHeaders,
               signal: AbortSignal.timeout(11000),
             }).then(async (r) => (r.ok ? { status: 'ok' as const, json: await r.json() } : { status: 'err' as const })).catch(() => ({ status: 'err' as const })),
         isViewportScan
           ? Promise.resolve({ status: 'skipped' as const })
           : fetch('https://meri.digitraffic.fi/api/ais/v1/vessels', {
-              headers,
+              headers: digitrafficHeaders,
               signal: AbortSignal.timeout(11000),
             }).then(async (r) => (r.ok ? { status: 'ok' as const, json: await r.json() } : { status: 'err' as const })).catch(() => ({ status: 'err' as const })),
         fetch('https://api.wheretheiss.at/v1/satellites/25544', {
@@ -582,16 +839,22 @@ export async function handleApiRequest({
             }).then((r) => (r.ok ? r.json() : null))
           )
         ),
+        isViewportScan
+          ? Promise.resolve({ status: 'skipped' as const })
+          : fetch('https://rata.digitraffic.fi/api/v1/train-locations/latest', {
+              headers: digitrafficHeaders,
+              signal: AbortSignal.timeout(8000),
+            }).then(async (r) => (r.ok ? { status: 'ok' as const, json: await r.json() } : { status: 'err' as const })).catch(() => ({ status: 'err' as const })),
       ]);
 
-    // Parse ADSB.lol Aircraft
+    // Parse ADSB.lol / ADSB.fi Aircraft
     let liveHubSuccess = 0;
     const freshFlightTracks: LiveTrackRecord[] = [];
     let freshMilCount = 0;
     adsbResults.forEach((res, hubIdx) => {
       if (res.status !== 'fulfilled' || !res.value) return;
       const body = res.value as {
-        now?: number;
+        source?: string;
         ac?: Array<{
           hex?: string;
           flight?: string;
@@ -609,6 +872,7 @@ export async function handleApiRequest({
           seen_pos?: number;
         }>;
       };
+      const feedSource = body.source || 'ADSB.lol Open Network (Live)';
       const acList = Array.isArray(body.ac) ? body.ac : [];
       if (acList.length > 0) liveHubSuccess += 1;
 
@@ -642,6 +906,15 @@ export async function handleApiRequest({
         added += 1;
         if (isMil) freshMilCount += 1;
 
+        const flightScope = classifyFlightScope({
+          originCountry: countryLabel,
+          organization: org,
+          callsign,
+          military: isMil,
+          lat: ac.lat,
+          lng: ac.lon,
+        });
+
         freshFlightTracks.push({
           id: `flt-${hex}`,
           callsign,
@@ -657,12 +930,13 @@ export async function handleApiRequest({
           aircraftOrVesselType: ac.t ? String(ac.t) : ac.desc ? String(ac.desc) : undefined,
           squawk: ac.squawk ? String(ac.squawk) : undefined,
           military: isMil,
-          routeLabel: `${isMil ? 'MIL/STATE' : 'CIVIL'} ADS-B · ${ac.t || 'Aircraft'} · FL${Math.round(altFt / 100)} (${countryLabel})`,
+          scope: flightScope,
+          routeLabel: `${isMil ? 'MIL/STATE' : flightScope === 'domestic' ? 'DOMESTIC' : 'INTL'} ADS-B · ${ac.t || 'Aircraft'} · FL${Math.round(altFt / 100)} (${countryLabel})`,
           etaUtc: new Date((seenUnix + 3600) * 1000).toISOString(),
           lastContactUtc: new Date(seenUnix * 1000).toISOString(),
-          source: 'ADSB.lol Open Network (Live)',
+          source: feedSource,
           verifiedLive: true,
-          status: isMil ? 'Mil/Gov Live' : 'Airborne Live',
+          status: isMil ? 'Mil/Gov Live' : flightScope === 'domestic' ? 'Domestic Live' : 'International Live',
           path: projectForward(ac.lat, ac.lon, heading, speedKt, seenUnix, [15, 30, 45, 60]),
         });
       }
@@ -671,6 +945,8 @@ export async function handleApiRequest({
       tracks.push(...freshFlightTracks);
       orgCounts.flights = freshFlightTracks.length;
       orgCounts.militaryFlights = freshMilCount;
+      orgCounts.domesticFlights = freshFlightTracks.filter((f) => f.scope === 'domestic').length;
+      orgCounts.internationalFlights = freshFlightTracks.filter((f) => f.scope === 'international').length;
       if (!isViewportScan) {
         domainCache.flights = { ts: Date.now(), tracks: freshFlightTracks, milCount: freshMilCount };
       }
@@ -679,6 +955,8 @@ export async function handleApiRequest({
       tracks.push(...domainCache.flights.tracks);
       orgCounts.flights = domainCache.flights.tracks.length;
       orgCounts.militaryFlights = domainCache.flights.milCount ?? 0;
+      orgCounts.domesticFlights = domainCache.flights.tracks.filter((f) => f.scope === 'domestic').length;
+      orgCounts.internationalFlights = domainCache.flights.tracks.filter((f) => f.scope === 'international').length;
       const ageMin = Math.max(1, Math.round((Date.now() - domainCache.flights.ts) / 60_000));
       feedStatus.flights = `live cached (${orgCounts.flights} ac · ${ageMin}m ago)`;
     } else {
@@ -723,7 +1001,7 @@ export async function handleApiRequest({
         for (const f of candidates) {
           const geom = f.geometry as { coordinates: number[] };
           const props = (f.properties || {}) as Record<string, unknown>;
-          const mmsi = Number(props.mmsi);
+          const mmsi = Number(f.mmsi ?? props.mmsi);
           if (!Number.isFinite(mmsi)) continue;
 
           const meta = metaMap.get(mmsi);
@@ -973,15 +1251,15 @@ export async function handleApiRequest({
         originCountry: 'International Waters',
         organization: 'Strategic Maritime Transit Corridor',
         routeLabel: 'Atlantic -> Mediterranean Gateway (Ref Lane)',
-        etaUtc: new Date(nowUnix + 7200 * 1000).toISOString(),
+        etaUtc: new Date((nowUnix + 7200) * 1000).toISOString(),
         lastContactUtc: refTime,
         source: 'Meridian Reference Corridor',
         verifiedLive: false,
         status: 'Reference Lane',
         path: [
-          { lat: 35.95, lng: -5.6, timestamp: nowUnix },
-          { lat: 35.96, lng: -5.36, timestamp: nowUnix },
-          { lat: 36.0, lng: -5.1, timestamp: nowUnix },
+          { lat: 35.95, lng: -5.6, timestamp: refTime },
+          { lat: 35.96, lng: -5.36, timestamp: refTime },
+          { lat: 36.0, lng: -5.1, timestamp: refTime },
         ],
       },
       {
@@ -996,15 +1274,15 @@ export async function handleApiRequest({
         originCountry: 'International Waters',
         organization: 'Indo-Pacific Container Corridor',
         routeLabel: 'Indian Ocean -> South China Sea (Ref Lane)',
-        etaUtc: new Date(nowUnix + 7200 * 1000).toISOString(),
+        etaUtc: new Date((nowUnix + 7200) * 1000).toISOString(),
         lastContactUtc: refTime,
         source: 'Meridian Reference Corridor',
         verifiedLive: false,
         status: 'Reference Lane',
         path: [
-          { lat: 1.2, lng: 103.0, timestamp: nowUnix },
-          { lat: 1.43, lng: 103.34, timestamp: nowUnix },
-          { lat: 1.6, lng: 103.7, timestamp: nowUnix },
+          { lat: 1.2, lng: 103.0, timestamp: refTime },
+          { lat: 1.43, lng: 103.34, timestamp: refTime },
+          { lat: 1.6, lng: 103.7, timestamp: refTime },
         ],
       },
       {
@@ -1019,15 +1297,15 @@ export async function handleApiRequest({
         originCountry: 'Persian Gulf',
         organization: 'Energy Transit Chokepoint',
         routeLabel: 'Arabian Gulf Crude Export Lane (Ref Lane)',
-        etaUtc: new Date(nowUnix + 7200 * 1000).toISOString(),
+        etaUtc: new Date((nowUnix + 7200) * 1000).toISOString(),
         lastContactUtc: refTime,
         source: 'Meridian Reference Corridor',
         verifiedLive: false,
         status: 'Reference Lane',
         path: [
-          { lat: 26.3, lng: 56.0, timestamp: nowUnix },
-          { lat: 26.56, lng: 56.25, timestamp: nowUnix },
-          { lat: 26.8, lng: 56.5, timestamp: nowUnix },
+          { lat: 26.3, lng: 56.0, timestamp: refTime },
+          { lat: 26.56, lng: 56.25, timestamp: refTime },
+          { lat: 26.8, lng: 56.5, timestamp: refTime },
         ],
       },
       {
@@ -1042,15 +1320,15 @@ export async function handleApiRequest({
         originCountry: 'Egypt',
         organization: 'Red Sea / Mediterranean Canal Link',
         routeLabel: 'Port Said -> Suez Convoy Lane (Ref Lane)',
-        etaUtc: new Date(nowUnix + 7200 * 1000).toISOString(),
+        etaUtc: new Date((nowUnix + 7200) * 1000).toISOString(),
         lastContactUtc: refTime,
         source: 'Meridian Reference Corridor',
         verifiedLive: false,
         status: 'Reference Lane',
         path: [
-          { lat: 30.0, lng: 32.5, timestamp: nowUnix },
-          { lat: 30.58, lng: 32.32, timestamp: nowUnix },
-          { lat: 31.2, lng: 32.3, timestamp: nowUnix },
+          { lat: 30.0, lng: 32.5, timestamp: refTime },
+          { lat: 30.58, lng: 32.32, timestamp: refTime },
+          { lat: 31.2, lng: 32.3, timestamp: refTime },
         ],
       },
       {
@@ -1065,15 +1343,15 @@ export async function handleApiRequest({
         originCountry: 'Red Sea Gateway',
         organization: 'Southern Red Sea Chokepoint',
         routeLabel: 'Gulf of Aden -> Red Sea Corridor (Ref Lane)',
-        etaUtc: new Date(nowUnix + 7200 * 1000).toISOString(),
+        etaUtc: new Date((nowUnix + 7200) * 1000).toISOString(),
         lastContactUtc: refTime,
         source: 'Meridian Reference Corridor',
         verifiedLive: false,
         status: 'Reference Lane',
         path: [
-          { lat: 12.3, lng: 43.5, timestamp: nowUnix },
-          { lat: 12.58, lng: 43.33, timestamp: nowUnix },
-          { lat: 12.9, lng: 43.1, timestamp: nowUnix },
+          { lat: 12.3, lng: 43.5, timestamp: refTime },
+          { lat: 12.58, lng: 43.33, timestamp: refTime },
+          { lat: 12.9, lng: 43.1, timestamp: refTime },
         ],
       },
       {
@@ -1088,15 +1366,15 @@ export async function handleApiRequest({
         originCountry: 'Allied Naval Command',
         organization: 'Strategic Subsurface Patrol',
         routeLabel: 'GIUK Gap Subsurface Transit (Reference Track)',
-        etaUtc: new Date(nowUnix + 14400 * 1000).toISOString(),
+        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
         lastContactUtc: refTime,
         source: 'Meridian Strategic Reference',
         verifiedLive: false,
         status: 'Reference Subsurface Track',
         path: [
-          { lat: 55.0, lng: -24.0, timestamp: nowUnix },
-          { lat: 52.5, lng: -25.2, timestamp: nowUnix },
-          { lat: 50.0, lng: -27.0, timestamp: nowUnix },
+          { lat: 55.0, lng: -24.0, timestamp: refTime },
+          { lat: 52.5, lng: -25.2, timestamp: refTime },
+          { lat: 50.0, lng: -27.0, timestamp: refTime },
         ],
       },
     ];
@@ -1105,16 +1383,127 @@ export async function handleApiRequest({
     orgCounts.referenceCorridors = refTracks.length;
     feedStatus.referenceCorridors = 'reference lanes active';
 
+    // Parse Live GPS Trains (Fintraffic Digitraffic Finland Rail) + Global Domestic & International Rail Corridors
+    const freshLiveTrains: LiveTrackRecord[] = [];
+    if (finRailRes.status === 'ok' && Array.isArray(finRailRes.json)) {
+      try {
+        const rawTrains = finRailRes.json as Array<{
+          trainNumber?: number;
+          departureDate?: string;
+          timestamp?: string;
+          speed?: number;
+          location?: { coordinates?: number[] };
+        }>;
+        const movingTrains = rawTrains
+          .filter((t) => Array.isArray(t.location?.coordinates) && t.location!.coordinates!.length >= 2)
+          .sort((a, b) => (b.speed ?? 0) - (a.speed ?? 0))
+          .slice(0, 24);
+        for (const t of movingTrains) {
+          const num = t.trainNumber;
+          if (!num) continue;
+          const lng = Number(t.location!.coordinates![0]);
+          const lat = Number(t.location!.coordinates![1]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+          const speedKmh = Math.max(0, Math.round(Number(t.speed ?? 0)));
+          const speedKt = Math.round(speedKmh / 1.852);
+          const pingIso = t.timestamp || refTime;
+          freshLiveTrains.push({
+            id: `trn-fi-${num}`,
+            callsign: `VR-${num}`,
+            type: 'train',
+            lat: Number(lat.toFixed(4)),
+            lng: Number(lng.toFixed(4)),
+            heading: 0,
+            speedKnots: speedKt,
+            altitudeMeters: 0,
+            originCountry: 'Finland · Nordic Rail',
+            organization: 'VR Group (Fintraffic Rail GPS)',
+            aircraftOrVesselType: speedKmh >= 160 ? 'Pendolino / IC High-Speed' : 'InterCity / Regional Rail',
+            scope: 'domestic',
+            routeLabel: `Live GPS Rail · ${speedKmh} km/h · Finland National Network`,
+            etaUtc: new Date((nowUnix + 3600) * 1000).toISOString(),
+            lastContactUtc: pingIso,
+            source: 'Fintraffic Digitraffic Rail API (Live GPS)',
+            verifiedLive: true,
+            status: speedKmh > 5 ? 'GPS Underway' : 'Station Halt',
+            path: [{ lat: Number(lat.toFixed(4)), lng: Number(lng.toFixed(4)), timestamp: pingIso, label: 'Live GPS' }],
+          });
+        }
+      } catch {
+        // handled below
+      }
+    }
+
+    const globalCorridorTrains: LiveTrackRecord[] = GLOBAL_RAIL_CORRIDORS.map((corridor) => {
+      const pos = interpolateCorridorPosition(corridor, nowUnix);
+      const speedKt = Math.round(corridor.speedKmh / 1.852);
+      return {
+        id: `trn-${corridor.id}`,
+        callsign: `${corridor.trainCode}`,
+        type: 'train',
+        lat: pos.lat,
+        lng: pos.lng,
+        heading: pos.heading,
+        speedKnots: speedKt,
+        altitudeMeters: 0,
+        originCountry: corridor.countries.join(' / '),
+        organization: corridor.operator,
+        aircraftOrVesselType: `${corridor.category}${corridor.electrified ? ' · Electric' : ''}${corridor.gauge ? ` · ${corridor.gauge}` : ''}`,
+        origin: pos.fromStation,
+        destination: pos.toStation,
+        scope: corridor.scope,
+        routeLabel: `${corridor.scope === 'international' ? 'INTL RAIL' : 'DOMESTIC RAIL'} · ${corridor.name} (${corridor.speedKmh} km/h)`,
+        etaUtc: new Date((nowUnix + 5400) * 1000).toISOString(),
+        lastContactUtc: refTime,
+        source: 'Global Rail Corridor Catalog (OpenRailwayMap aligned)',
+        verifiedLive: false,
+        status: corridor.scope === 'international' ? 'Intl Corridor' : 'Domestic Corridor',
+        path: corridor.waypoints.map((w) => ({
+          lat: w.lat,
+          lng: w.lng,
+          timestamp: refTime,
+          label: w.station,
+        })),
+      };
+    });
+
+    if (!isViewportScan) {
+      const liveSet =
+        freshLiveTrains.length > 0
+          ? freshLiveTrains
+          : domainCache.trains && Date.now() - domainCache.trains.ts < 20 * 60_000
+            ? domainCache.trains.tracks
+            : [];
+      if (freshLiveTrains.length > 0) {
+        domainCache.trains = { ts: Date.now(), tracks: freshLiveTrains };
+      }
+      const allTrains = [...liveSet, ...globalCorridorTrains];
+      tracks.push(...allTrains);
+      orgCounts.trains = allTrains.length;
+      orgCounts.domesticTrains = allTrains.filter((tr) => tr.scope === 'domestic').length;
+      orgCounts.internationalTrains = allTrains.filter((tr) => tr.scope === 'international').length;
+      feedStatus.trains =
+        liveSet.length > 0
+          ? `live (${liveSet.length} GPS + ${globalCorridorTrains.length} corridors)`
+          : `corridors (${globalCorridorTrains.length} global routes)`;
+    } else {
+      tracks.push(...globalCorridorTrains);
+      orgCounts.trains = globalCorridorTrains.length;
+      orgCounts.domesticTrains = globalCorridorTrains.filter((tr) => tr.scope === 'domestic').length;
+      orgCounts.internationalTrains = globalCorridorTrains.filter((tr) => tr.scope === 'international').length;
+      feedStatus.trains = `corridors (${globalCorridorTrains.length} global routes)`;
+    }
+
     const payload = {
       fetchedAt: new Date().toISOString(),
       viewportScan: isViewportScan,
       counts: orgCounts,
       feedStatus,
-      note: 'Aircraft (ADSB.lol global civil + public military/state feeds), Vessels (Fintraffic Digitraffic Marine AIS registry), and Satellites (WhereTheISS NORAD 25544 + live NASA/NORAD TLE orbital propagation) are verified live feeds. Real-time military submarine locations and global commercial satellite-AIS beyond open regional authorities are restricted/classified.',
+      note: 'Aircraft (ADSB.lol / ADSB.fi live with domestic/international classification), Vessels (Fintraffic Digitraffic Marine AIS), Satellites (WhereTheISS NORAD 25544 + NASA/NORAD TLE), and Trains (Fintraffic live GPS rail + global domestic/international rail corridors aligned with OpenRailwayMap tiles).',
       tracks,
     };
 
-    if (!isViewportScan && (freshFlightTracks.length > 0 || freshVesselTracks.length > 0 || freshSatTracks.length > 0)) {
+    if (!isViewportScan && (freshFlightTracks.length > 0 || freshVesselTracks.length > 0 || freshSatTracks.length > 0 || freshLiveTrains.length > 0)) {
       g[globalCacheKey] = { ts: Date.now(), data: payload };
     }
 
@@ -1197,7 +1586,7 @@ export async function handleApiRequest({
   if (method === 'GET' && pathname === '/api/live/asset-details') {
     const rawHex = (query.hex || '').replace(/^flt-/i, '').replace(/[^a-fA-F0-9]/g, '').toUpperCase();
     const rawCallsign = (query.callsign || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
-    const assetType = (query.type || 'flight').toLowerCase() as 'flight' | 'vessel' | 'satellite' | 'submarine';
+    const assetType = (query.type || 'flight').toLowerCase() as 'flight' | 'vessel' | 'satellite' | 'submarine' | 'train';
     const headers = { 'User-Agent': 'MeridianDesk/2.0 (OSINT Workbench)' };
 
     const crewPrivacyNotice =
@@ -1205,7 +1594,9 @@ export async function handleApiRequest({
         ? 'Individual captain/master and crew names are not publicly broadcast over AIS for maritime privacy and security. Typical bridge/engine crew roles and operator home-port context are available via the Operator & Port Brief.'
         : assetType === 'satellite'
           ? 'Orbital telemetry and ground station tracking are managed autonomously by space agency flight control centers.'
-          : 'Individual pilot and cabin crew names are not publicly broadcast over ADS-B transponders for aviation security and privacy compliance. Standard flight crew operational roles are detailed in the AI Crew & Hangar Dossier.';
+          : assetType === 'train'
+            ? 'Train driver and onboard crew personal names are not broadcast over public railway telemetry. Live GPS positions come from Fintraffic Digitraffic Rail where available, and global trunk corridors align with OpenRailwayMap infrastructure tiles.'
+            : 'Individual pilot and cabin crew names are not publicly broadcast over ADS-B transponders for aviation security and privacy compliance. Standard flight crew operational roles are detailed in the AI Crew & Hangar Dossier.';
 
     if (assetType === 'flight' && (rawHex.length >= 4 || rawCallsign.length >= 3)) {
       const [rtJson, acJson] = await Promise.all([
@@ -1333,18 +1724,18 @@ export async function handleApiRequest({
     }
 
     const result = await runStructuredAi(
-      apiKey: apiKey || undefined,
-      'You are an aviation, maritime, and geospatial telemetry search parser. Convert the user query into structured live map filters and real-world decimal coordinates for the target country, airport, or maritime hub so the live tracking scanner can pan there. Use empty strings for fields not implied by the query. Never fabricate imaginary airports.',
+      apiKey || null,
+      'Fast aviation, rail, maritime, and geospatial telemetry filter parser. Respond concisely with real-world decimal coordinates and empty strings for omitted fields.',
       `User telemetry search query: "${prompt}"
 Extract:
 - country (country name if mentioned or implied, e.g. "India", "United Kingdom", "United States")
 - departure (departure airport ICAO/IATA, city, or port if mentioned, e.g. "DEL", "JFK", "LHR", "Rotterdam")
 - landing (landing/destination airport ICAO/IATA, city, or port if mentioned, e.g. "DXB", "CDG", "Helsinki")
-- keyword (airline/callsign/vessel/satellite keyword if mentioned, e.g. "QTR", "SENTINEL", "tanker")
-- domain (strictly one of: "ALL", "FLT", "MIL", "SEA", "SAT", "REF")
-- scanLat and scanLng (real decimal coordinates of the primary country/airport/port to scan live ADS-B traffic around; use 0 and 0 only if truly global/orbital)
-- scanLabel (short label of the scan area, e.g. "London Heathrow (EGLL)" or "India")
-- rationale (1 short sentence explaining the autofill)`,
+- keyword (airline/callsign/train/vessel/satellite keyword if mentioned, e.g. "QTR", "Eurostar", "tanker")
+- domain (strictly one of: "ALL", "FLT", "MIL", "SEA", "SAT", "TRN", "REF")
+- scanLat and scanLng (real decimal coordinates of the primary country/airport/port/station; use 0 and 0 only if truly global/orbital)
+- scanLabel (short label, e.g. "London Heathrow (EGLL)" or "India")
+- rationale (1 short sentence)`,
       {
         type: 'object',
         properties: {
@@ -1352,14 +1743,16 @@ Extract:
           departure: { type: 'string' },
           landing: { type: 'string' },
           keyword: { type: 'string' },
-          domain: { type: 'string', enum: ['ALL', 'FLT', 'MIL', 'SEA', 'SAT', 'REF'] },
+          domain: { type: 'string', enum: ['ALL', 'FLT', 'MIL', 'SEA', 'SAT', 'TRN', 'REF'] },
           scanLat: { type: 'number' },
           scanLng: { type: 'number' },
           scanLabel: { type: 'string' },
           rationale: { type: 'string' },
         },
         required: ['country', 'departure', 'landing', 'keyword', 'domain', 'scanLat', 'scanLng', 'scanLabel', 'rationale'],
-      }
+      },
+      'minimal',
+      10 * 60 * 1000
     );
 
     if (!result.ok) {
@@ -1430,7 +1823,9 @@ Generate a professional intelligence briefing covering:
           'aircraftOrVesselSpecs',
           'dataTransparency',
         ],
-      }
+      },
+      'minimal',
+      20 * 60 * 1000
     );
 
     if (!result.ok) {
@@ -1469,7 +1864,9 @@ Provide a structured geopolitical brief covering:
           strategicRecommendations: { type: 'array', items: { type: 'string' } },
         },
         required: ['executiveSummary', 'stabilityIndex', 'riskLevel', 'keyVulnerability', 'strategicRecommendations'],
-      }
+      },
+      'low',
+      30 * 60 * 1000
     );
 
     if (!result.ok) {
@@ -1538,7 +1935,9 @@ Generate a structured executive intelligence dispatch:
           'recommendedActions',
           'confidenceNote',
         ],
-      }
+      },
+      'low',
+      15 * 60 * 1000
     );
 
     if (!result.ok) {
@@ -1578,7 +1977,7 @@ Generate a structured executive intelligence dispatch:
       pathname: '/api/ai/daily-intel-dispatch',
       query: {},
       body: { date: targetDate, automated: false },
-      apiKey,
+      apiKey: apiKey ?? undefined,
     });
     if (generated.status !== 200 || !generated.data || typeof generated.data !== 'object') {
       return {
@@ -1622,7 +2021,7 @@ Generate a structured executive intelligence dispatch:
       pathname: '/api/ai/daily-intel-dispatch',
       query: {},
       body: { date: targetDate, automated: true },
-      apiKey,
+      apiKey: apiKey ?? undefined,
     });
     if (generated.status !== 200 || !generated.data || typeof generated.data !== 'object') {
       return {
@@ -1739,10 +2138,17 @@ function inputHeaders(input: ApiRequestInput, key = 'authorization'): string | u
 function getGeminiClient(rawKey?: string): GoogleGenAI | null {
   const apiKey = resolveApiKey(rawKey);
   if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
+  if (!cachedAiClient || cachedAiKey !== apiKey) {
+    cachedAiKey = apiKey;
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: { 'User-Agent': 'aistudio-build' },
+        timeout: 20000,
+      },
+    });
+  }
+  return cachedAiClient;
 }
 
 // Audio transcription requires v1beta (SDK 3.0+ defaults to v1).
@@ -1811,8 +2217,10 @@ async function runStructuredAi(
   rawKey: string | null,
   systemInstruction: string,
   prompt: string,
-  responseSchema: Record<string, unknown>
-): Promise<{ ok: true; data: unknown } | { ok: false; status: number; error: string }> {
+  responseSchema: Record<string, unknown>,
+  thinkingLevel: 'minimal' | 'low' | 'medium' | 'high' = 'minimal',
+  cacheTtlMs = 0
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number; error: string }> {
   const ai = getGeminiClient(rawKey || undefined);
   if (!ai) {
     return {
@@ -1822,25 +2230,48 @@ async function runStructuredAi(
     };
   }
 
-  try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: prompt,
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema,
-        temperature: 0.2,
-      } as unknown as Parameters<typeof ai.models.generateContent>[0]['config'],
-    });
+  const cacheKey = cacheTtlMs > 0 ? `${thinkingLevel}::${systemInstruction}::${prompt}` : '';
+  if (cacheKey) {
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) {
+      return { ok: true, data: cached };
+    }
+  }
 
-    const text = response.text ? response.text.trim() : '';
+  try {
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction: `${systemInstruction} Be concise and return JSON immediately.`,
+        generation_config: {
+          thinking_level: thinkingLevel,
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: responseSchema,
+        },
+        store: false,
+      }),
+      18000,
+      'AI request timed out. Please retry.'
+    );
+
+    const text = interaction.output_text ? interaction.output_text.trim() : '';
     if (!text) {
-      return { status: 502, ok: false, error: 'Empty response received from Gemini model.' };
+      return { status: 502, ok: false, error: 'Empty response received from Gemini Helium.' };
     }
 
-    const data = JSON.parse(text) as unknown;
-    return { ok: true, data };
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { status: 502, ok: false, error: 'Expected JSON object response from Gemini Helium.' };
+    }
+    const resultObj = parsed as Record<string, unknown>;
+    if (cacheKey && cacheTtlMs > 0) {
+      setCachedAiJson(cacheKey, resultObj, cacheTtlMs);
+    }
+    return { ok: true, data: resultObj };
   } catch (err) {
     const parsed = extractGeminiError(err);
     return { ok: false, status: parsed.status, error: parsed.message };

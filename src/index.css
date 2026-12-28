@@ -92,51 +92,131 @@
   }
 }
 
+@keyframes meridian-orbit-3d-a {
+  0% {
+    transform: translateZ(4px) rotateX(64deg) rotateY(14deg) rotateZ(0deg);
+  }
+  50% {
+    transform: translateZ(6px) rotateX(52deg) rotateY(-18deg) rotateZ(180deg);
+  }
+  100% {
+    transform: translateZ(4px) rotateX(64deg) rotateY(14deg) rotateZ(360deg);
+  }
+}
+
+@keyframes meridian-orbit-3d-b {
+  0% {
+    transform: translateZ(9px) rotateY(0deg) rotateX(18deg);
+  }
+  50% {
+    transform: translateZ(11px) rotateY(180deg) rotateX(-16deg);
+  }
+  100% {
+    transform: translateZ(9px) rotateY(360deg) rotateX(18deg);
+  }
+}
+
+@keyframes meridian-idle-tilt {
+  0%,
+  100% {
+    transform: rotateX(7deg) rotateY(-11deg);
+  }
+  25% {
+    transform: rotateX(-6deg) rotateY(9deg);
+  }
+  50% {
+    transform: rotateX(-9deg) rotateY(-7deg);
+  }
+  75% {
+    transform: rotateX(8deg) rotateY(12deg);
+  }
+}
+
 @keyframes meridian-core-glow {
   0%,
   100% {
-    opacity: 0.75;
+    opacity: 0.78;
     transform: scale(0.9);
   }
   50% {
     opacity: 1;
-    transform: scale(1.25);
+    transform: scale(1.28);
   }
+}
+
+.meridian-scene-3d {
+  perspective: 420px;
+  perspective-origin: 50% 50%;
+}
+
+.meridian-stage-3d {
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.meridian-idle-3d {
+  transform-style: preserve-3d;
+  animation: meridian-idle-tilt 9s ease-in-out infinite;
+}
+
+.meridian-layer-back {
+  transform: translateZ(-8px);
+}
+
+.meridian-layer-mid {
+  transform: translateZ(2px);
+}
+
+.meridian-gimbal-outer {
+  transform-style: preserve-3d;
+  animation: meridian-orbit-3d-a 11s linear infinite;
+}
+
+.meridian-gimbal-inner {
+  transform-style: preserve-3d;
+  animation: meridian-orbit-3d-b 14s linear infinite;
 }
 
 .meridian-spin-cw {
   transform-box: view-box;
   transform-origin: 256px 256px;
-  animation: meridian-rotate-cw 12s linear infinite;
+  animation: meridian-rotate-cw 14s linear infinite;
 }
 
 .meridian-spin-ccw {
   transform-box: view-box;
   transform-origin: 256px 256px;
-  animation: meridian-rotate-ccw 14s linear infinite;
+  animation: meridian-rotate-ccw 12s linear infinite;
 }
 
 .meridian-needle {
   transform-box: view-box;
   transform-origin: 256px 256px;
-  animation: meridian-rotate-cw 6s linear infinite;
+  animation: meridian-rotate-cw 5.8s linear infinite;
 }
 
-.group:hover .meridian-needle {
-  animation-duration: 2.2s;
+.meridian-interactive-hover .meridian-needle {
+  animation-duration: 2s;
 }
 
-.group:hover .meridian-spin-ccw {
-  animation-duration: 5s;
+.meridian-interactive-hover .meridian-gimbal-outer {
+  animation-duration: 4.5s;
+}
+
+.meridian-interactive-hover .meridian-gimbal-inner {
+  animation-duration: 6s;
 }
 
 .meridian-core-pulse {
   transform-box: view-box;
   transform-origin: 256px 256px;
-  animation: meridian-core-glow 2.4s ease-in-out infinite;
+  animation: meridian-core-glow 2.2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .meridian-idle-3d,
+  .meridian-gimbal-outer,
+  .meridian-gimbal-inner,
   .meridian-spin-cw,
   .meridian-spin-ccw,
   .meridian-needle,

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Globe2, Minus, Plus, Radar, Wifi } from 'lucide-react';
+import { Globe2, Minus, Plus, Radar, TrainFront, Wifi } from 'lucide-react';
 import type { MapPin } from '../types/intel';
 import type { LiveEarthquakeItem, RealTimeAsset } from './MapWorkspace';
 import type { LiveRouteDisplayMode } from '../utils/telemetry';
+import type { GlobalRailCorridor } from '../data/globalRailCatalog';
 import { resolveSatelliteTileUrl, type RealTimeSatelliteFeedId } from '../utils/satelliteFeeds';
 
 interface TacticalRadarFallbackProps {
@@ -11,6 +12,9 @@ interface TacticalRadarFallbackProps {
   pins: MapPin[];
   earthquakes: LiveEarthquakeItem[];
   showEarthquakes: boolean;
+  showRailLines?: boolean;
+  railCorridors?: GlobalRailCorridor[];
+  onToggleRailLines?: () => void;
   selectedAssetId: string | null;
   selectedPinId: string | null;
   routeMode: LiveRouteDisplayMode;
@@ -64,10 +68,11 @@ function worldToLat(wy: number, zoom: number): number {
 
 function getAssetFill(asset: RealTimeAsset): string {
   if (asset.type === 'Satellite') return '#A855F7';
+  if (asset.type === 'Train') return asset.scope === 'international' ? '#EC4899' : '#10B981';
   if (asset.military) return '#EF4444';
   if (asset.type === 'Vessel') return asset.verifiedLive === false ? '#0284C7' : '#38BDF8';
   if (asset.type === 'Submarine') return '#10B981';
-  return '#F59E0B';
+  return asset.scope === 'international' ? '#F97316' : '#FBBF24';
 }
 
 export function TacticalRadarFallback({
@@ -76,6 +81,9 @@ export function TacticalRadarFallback({
   pins,
   earthquakes,
   showEarthquakes,
+  showRailLines = false,
+  railCorridors = [],
+  onToggleRailLines,
   selectedAssetId,
   selectedPinId,
   routeMode,
@@ -157,6 +165,7 @@ export function TacticalRadarFallback({
       y: number;
       url: string;
       labelUrl?: string;
+      railUrl?: string;
       overlayUrl?: string;
     }> = [];
 
@@ -172,6 +181,10 @@ export function TacticalRadarFallback({
         const labelUrl =
           baseStyle === 'esri-dark'
             ? `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/${clampedZoom}/${ty}/${wrappedTx}`
+            : undefined;
+        const railUrl =
+          showRailLines && clampedZoom >= 3 && clampedZoom <= 16
+            ? `https://a.tiles.openrailwaymap.org/standard/${clampedZoom}/${wrappedTx}/${ty}.png`
             : undefined;
         const overlayUrl =
           satelliteFeed !== 'none'
@@ -189,12 +202,13 @@ export function TacticalRadarFallback({
           y: py,
           url,
           labelUrl,
+          railUrl,
           overlayUrl,
         });
       }
     }
     return tiles;
-  }, [baseStyle, centerWorldX, centerWorldY, clampedZoom, radarTileTemplate, satelliteFeed, size.height, size.width]);
+  }, [baseStyle, centerWorldX, centerWorldY, clampedZoom, radarTileTemplate, satelliteFeed, showRailLines, size.height, size.width]);
 
   const graticuleLines = useMemo(() => {
     const step = clampedZoom >= 6 ? 10 : clampedZoom >= 4 ? 15 : 30;
@@ -286,6 +300,17 @@ export function TacticalRadarFallback({
                   preserveAspectRatio="none"
                 />
               )}
+              {t.railUrl && (
+                <image
+                  href={t.railUrl}
+                  x={t.x}
+                  y={t.y}
+                  width={TILE_SIZE}
+                  height={TILE_SIZE}
+                  opacity={0.92}
+                  preserveAspectRatio="none"
+                />
+              )}
               {t.overlayUrl && (
                 <image
                   href={t.overlayUrl}
@@ -326,6 +351,53 @@ export function TacticalRadarFallback({
           })}
         </g>
 
+        {/* Detailed Vector Railway Lines (Domestic Emerald & International Fuchsia) */}
+        {showRailLines && railCorridors.length > 0 && (
+          <g fill="none">
+            {railCorridors.map((corridor) => {
+              const pts = corridor.waypoints.map((w) => projectPoint(w.lat, w.lng));
+              const polyStr = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+              const isIntl = corridor.scope === 'international';
+              const stroke = isIntl ? '#F472B6' : '#34D399';
+              return (
+                <g key={corridor.id}>
+                  <polyline
+                    points={polyStr}
+                    stroke="#020617"
+                    strokeWidth={isIntl ? 4.4 : 3.2}
+                    strokeOpacity={0.65}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                  <polyline
+                    points={polyStr}
+                    stroke={stroke}
+                    strokeWidth={isIntl ? 2.4 : 1.7}
+                    strokeOpacity={0.9}
+                    strokeDasharray={isIntl ? '7 3' : '4 3'}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                  {clampedZoom >= 4 &&
+                    pts.map((pt, idx) =>
+                      pt.x >= -15 && pt.x <= size.width + 15 && pt.y >= -15 && pt.y <= size.height + 15 ? (
+                        <circle
+                          key={`${corridor.id}-st-${idx}`}
+                          cx={pt.x}
+                          cy={pt.y}
+                          r={clampedZoom >= 6 ? 2.6 : 1.7}
+                          fill="#FFFFFF"
+                          stroke={stroke}
+                          strokeWidth={1}
+                        />
+                      ) : null
+                    )}
+                </g>
+              );
+            })}
+          </g>
+        )}
+
         {/* Active Asset Trails / Orbital Arcs */}
         <g fill="none">
           {assets.map((asset) => {
@@ -350,7 +422,7 @@ export function TacticalRadarFallback({
                 stroke={getAssetFill(asset)}
                 strokeWidth={isSel ? 2.6 : 1.3}
                 strokeOpacity={isSel ? 0.95 : 0.45}
-                strokeDasharray={asset.type === 'Satellite' ? '5 4' : undefined}
+                strokeDasharray={asset.type === 'Satellite' ? '5 4' : asset.type === 'Train' ? '6 3' : undefined}
               />
             );
           })}
@@ -435,9 +507,27 @@ export function TacticalRadarFallback({
                   <polygon
                     points="0,-8 6,6 0,3 -6,6"
                     fill={fill}
-                    stroke="#FFFFFF"
-                    strokeWidth={isSel ? 1.8 : 1}
+                    stroke={asset.scope === 'international' ? '#FFFFFF' : '#0F172A'}
+                    strokeWidth={isSel ? 1.8 : 1.1}
                   />
+                </g>
+              ) : asset.type === 'Train' ? (
+                <g>
+                  {asset.verifiedLive && (
+                    <circle r={9.5} fill="none" stroke={fill} strokeWidth={1.1} strokeOpacity={0.55} />
+                  )}
+                  <rect
+                    x={-6}
+                    y={-6}
+                    width={12}
+                    height={12}
+                    rx={3}
+                    fill={fill}
+                    stroke="#FFFFFF"
+                    strokeWidth={isSel ? 2 : 1.2}
+                  />
+                  <circle cx={0} cy={-1} r={2.2} fill="#FFFFFF" />
+                  <rect x={-3} y={2.2} width={6} height={1.4} rx={0.5} fill="#FFFFFF" />
                 </g>
               ) : (
                 <polygon
@@ -483,6 +573,21 @@ export function TacticalRadarFallback({
         >
           Base: {baseStyle === 'esri-dark' ? 'Esri Dark' : 'Esri Satellite'}
         </button>
+
+        {onToggleRailLines && (
+          <button
+            type="button"
+            onClick={onToggleRailLines}
+            className={`px-2.5 py-1.5 rounded-lg border text-[10px] font-mono font-semibold flex items-center gap-1 shadow transition-colors ${
+              showRailLines
+                ? 'bg-emerald-950/90 border-emerald-400/60 text-emerald-200'
+                : 'bg-[#08101E]/92 hover:bg-slate-800 border-slate-700 text-slate-400'
+            }`}
+          >
+            <TrainFront className="h-3 w-3" />
+            <span>Rail Lines: {showRailLines ? 'ON' : 'OFF'}</span>
+          </button>
+        )}
 
         {canRestoreGoogleMap && onRestoreGoogleMap && (
           <button

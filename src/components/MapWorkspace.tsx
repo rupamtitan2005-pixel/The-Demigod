@@ -42,6 +42,7 @@ import {
   Route,
   Satellite,
   Search,
+  TrainFront,
   Trash2,
   Upload,
   X,
@@ -89,13 +90,17 @@ import { TelemetryHud } from './TelemetryHud';
 import { TacticalRadarFallback } from './TacticalRadarFallback';
 import type { LiveRouteEnrichmentItem } from '../utils/ai';
 import {
+  classifyFlightScope,
   DEFAULT_ASSET_VISIBILITY,
   matchesAssetFilters,
   type LiveAssetVisibility,
   type LiveDomainKey,
   type LiveRouteDisplayMode,
   type LiveTelemetryFilters,
+  type ScopeFilter,
+  type TravelScope,
 } from '../utils/telemetry';
+import { GLOBAL_RAIL_CORRIDORS, type GlobalRailCorridor } from '../data/globalRailCatalog';
 import { Eye, EyeOff } from 'lucide-react';
 
 interface MapWorkspaceProps {
@@ -238,7 +243,7 @@ export interface LiveEarthquakeItem {
 export interface RealTimeAsset {
   id: string;
   callsign: string;
-  type: 'Satellite' | 'Vessel' | 'Airborne' | 'Submarine' | 'Ground Unit';
+  type: 'Satellite' | 'Vessel' | 'Airborne' | 'Submarine' | 'Train' | 'Ground Unit';
   lat: number;
   lng: number;
   heading: number;
@@ -258,6 +263,7 @@ export interface RealTimeAsset {
   mmsi?: string;
   squawk?: string;
   military?: boolean;
+  scope?: TravelScope;
   source?: string;
   verifiedLive?: boolean;
   waypoints?: Array<{ lat: number; lng: number; timestamp: string; label?: string }>;
@@ -624,6 +630,58 @@ function RealTimeGpsCircle({
   return null;
 }
 
+function GlobalRailLinesLayer({
+  corridors,
+  enabled,
+}: {
+  corridors: GlobalRailCorridor[];
+  enabled: boolean;
+}) {
+  const map = useMap();
+  const linesRef = useRef<google.maps.Polyline[]>([]);
+
+  useEffect(() => {
+    if (!map) return;
+    linesRef.current.forEach((l) => l.setMap(null));
+    linesRef.current = [];
+    if (!enabled) return;
+
+    corridors.forEach((corridor) => {
+      if (corridor.waypoints.length < 2) return;
+      const isIntl = corridor.scope === 'international';
+      const color = isIntl ? '#EC4899' : '#10B981';
+      const outline = new google.maps.Polyline({
+        map,
+        path: corridor.waypoints.map((w) => ({ lat: w.lat, lng: w.lng })),
+        strokeColor: '#020617',
+        strokeOpacity: 0.55,
+        strokeWeight: isIntl ? 5 : 3.5,
+        geodesic: false,
+        clickable: false,
+        zIndex: isIntl ? 4 : 3,
+      });
+      const line = new google.maps.Polyline({
+        map,
+        path: corridor.waypoints.map((w) => ({ lat: w.lat, lng: w.lng })),
+        strokeColor: color,
+        strokeOpacity: 0.9,
+        strokeWeight: isIntl ? 2.6 : 1.9,
+        geodesic: false,
+        clickable: false,
+        zIndex: isIntl ? 5 : 4,
+      });
+      linesRef.current.push(outline, line);
+    });
+
+    return () => {
+      linesRef.current.forEach((l) => l.setMap(null));
+      linesRef.current = [];
+    };
+  }, [map, corridors, enabled]);
+
+  return null;
+}
+
 function RealTimeAssetTrailsLayer({
   assets,
   selectedAssetId,
@@ -655,12 +713,18 @@ function RealTimeAssetTrailsLayer({
       const color =
         asset.type === 'Satellite'
           ? '#C084FC'
+          : asset.type === 'Train'
+          ? asset.scope === 'international'
+            ? '#F472B6'
+            : '#34D399'
           : asset.military
           ? '#F87171'
           : asset.type === 'Vessel'
           ? '#38BDF8'
           : asset.type === 'Submarine'
           ? '#34D399'
+          : asset.scope === 'international'
+          ? '#FB923C'
           : '#FBBF24';
 
       const path = asset.trail.length >= 2 ? asset.trail : [...asset.trail, { lat: asset.lat, lng: asset.lng }];
@@ -878,6 +942,7 @@ export function MapWorkspace({
   const [activeGisLayers, setActiveGisLayers] = useState<string[]>([
     'sat_base',
     'admin_country',
+    'rail_net',
     'maritime_ports',
     'shipping_lanes',
     'infra_public',
@@ -959,6 +1024,7 @@ export function MapWorkspace({
   // Real-Time Global Multi-Domain Intelligence Tracking Stream
   const [realtimeAssets, setRealtimeAssets] = useState<RealTimeAsset[]>(INITIAL_REALTIME_ASSETS);
   const [assetDomainFilter, setAssetDomainFilter] = useState<'ALL' | LiveDomainKey>('ALL');
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('ALL');
   const [assetVisibility, setAssetVisibility] = useState<LiveAssetVisibility>(DEFAULT_ASSET_VISIBILITY);
   const [routeMode, setRouteMode] = useState<LiveRouteDisplayMode>('selected');
   const [telemetryFilters, setTelemetryFilters] = useState<LiveTelemetryFilters>({
@@ -1006,10 +1072,26 @@ export function MapWorkspace({
   const [liveCounts, setLiveCounts] = useState<{
     flights: number;
     militaryFlights: number;
+    domesticFlights?: number;
+    internationalFlights?: number;
     vessels: number;
     satellites: number;
+    trains?: number;
+    domesticTrains?: number;
+    internationalTrains?: number;
     referenceCorridors: number;
-  }>({ flights: 0, militaryFlights: 0, vessels: 0, satellites: 0, referenceCorridors: 0 });
+  }>({
+    flights: 0,
+    militaryFlights: 0,
+    domesticFlights: 0,
+    internationalFlights: 0,
+    vessels: 0,
+    satellites: 0,
+    trains: 0,
+    domesticTrains: 0,
+    internationalTrains: 0,
+    referenceCorridors: 0,
+  });
 
   const handleEnrichAssets = useCallback((routes: Record<string, LiveRouteEnrichmentItem>) => {
     if (!routes || Object.keys(routes).length === 0) return;
@@ -1018,13 +1100,30 @@ export function MapWorkspace({
       prev.map((asset) => {
         const patch = routes[asset.id];
         if (!patch) return asset;
+        const nextOrigin = patch.origin || asset.origin;
+        const nextDest = patch.destination || asset.destination;
+        const nextOrg = patch.owner || asset.organization;
+        const nextScope =
+          asset.type === 'Airborne'
+            ? classifyFlightScope({
+                origin: nextOrigin,
+                destination: nextDest,
+                originCountry: asset.originCountry,
+                organization: nextOrg,
+                callsign: asset.callsign,
+                military: asset.military,
+                lat: asset.lat,
+                lng: asset.lng,
+              })
+            : asset.scope;
         return {
           ...asset,
-          origin: patch.origin || asset.origin,
-          destination: patch.destination || asset.destination,
+          origin: nextOrigin,
+          destination: nextDest,
           registration: patch.registration || asset.registration,
-          organization: patch.owner || asset.organization,
+          organization: nextOrg,
           aircraftOrVesselType: patch.model || asset.aircraftOrVesselType,
+          scope: nextScope,
         };
       })
     );
@@ -1045,15 +1144,20 @@ export function MapWorkspace({
           counts?: {
             flights: number;
             militaryFlights: number;
+            domesticFlights?: number;
+            internationalFlights?: number;
             vessels: number;
             satellites: number;
+            trains?: number;
+            domesticTrains?: number;
+            internationalTrains?: number;
             referenceCorridors: number;
           };
           feedStatus?: Record<string, string>;
           tracks?: Array<{
             id: string;
             callsign: string;
-            type: 'flight' | 'satellite' | 'vessel' | 'submarine';
+            type: 'flight' | 'satellite' | 'vessel' | 'submarine' | 'train';
             lat: number;
             lng: number;
             heading: number;
@@ -1069,6 +1173,7 @@ export function MapWorkspace({
             mmsi?: string;
             squawk?: string;
             military?: boolean;
+            scope?: TravelScope;
             routeLabel: string;
             etaUtc: string;
             lastContactUtc: string;
@@ -1090,9 +1195,11 @@ export function MapWorkspace({
                   ? 'Satellite'
                   : t.type === 'flight'
                     ? 'Airborne'
-                    : t.type === 'submarine'
-                      ? 'Submarine'
-                      : 'Vessel',
+                    : t.type === 'train'
+                      ? 'Train'
+                      : t.type === 'submarine'
+                        ? 'Submarine'
+                        : 'Vessel',
               lat: t.lat,
               lng: t.lng,
               heading: t.heading,
@@ -1112,6 +1219,7 @@ export function MapWorkspace({
               mmsi: t.mmsi,
               squawk: t.squawk,
               military: t.military,
+              scope: t.scope,
               source: t.source,
               verifiedLive: t.verifiedLive,
               waypoints: t.path,
@@ -1142,15 +1250,18 @@ export function MapWorkspace({
                       destination: m.destination || old.destination,
                       registration: m.registration || old.registration,
                       organization: m.organization || old.organization,
+                      scope: m.scope || old.scope,
                     }
                   : m;
               });
               const hasAir = merged.some((a) => a.type === 'Airborne');
               const hasSea = merged.some((a) => a.type === 'Vessel');
               const hasSat = merged.some((a) => a.type === 'Satellite');
+              const hasTrn = merged.some((a) => a.type === 'Train');
               if (!hasAir) merged.push(...prev.filter((a) => a.type === 'Airborne'));
               if (!hasSea) merged.push(...prev.filter((a) => a.type === 'Vessel'));
               if (!hasSat) merged.push(...prev.filter((a) => a.type === 'Satellite'));
+              if (!hasTrn) merged.push(...prev.filter((a) => a.type === 'Train'));
               return merged;
             });
           }
@@ -1162,7 +1273,7 @@ export function MapWorkspace({
             onNotifyRef.current(
               opts?.viewport
                 ? `Viewport scan added ${liveCount} live targets in your current sector.`
-                : `Synced ${liveCount} live global targets (planes, AIS vessels, satellites) + ${mapped.length - liveCount} reference lanes.`
+                : `Synced ${liveCount} live global targets (planes, AIS vessels, satellites, GPS trains) + ${mapped.length - liveCount} corridors.`
             );
           }
         }
@@ -1375,8 +1486,29 @@ export function MapWorkspace({
     caseFilter === 'all' ? overlays : overlays.filter((o) => o.caseId === caseFilter);
 
   const selectedPin = visiblePins.find((p) => p.id === selectedPinId) ?? null;
+  const showRailLines = activeGisLayers.includes('rail_net');
+  const toggleRailLines = useCallback(() => {
+    setActiveGisLayers((prev) =>
+      prev.includes('rail_net') ? prev.filter((id) => id !== 'rail_net') : [...prev, 'rail_net']
+    );
+  }, []);
+
+  const visibleRailCorridors = GLOBAL_RAIL_CORRIDORS.filter((c) => {
+    if (scopeFilter === 'DOMESTIC' && c.scope !== 'domestic') return false;
+    if (scopeFilter === 'INTERNATIONAL' && c.scope !== 'international') return false;
+    const cf = telemetryFilters.country.trim().toLowerCase();
+    if (cf) {
+      return (
+        c.country.toLowerCase().includes(cf) ||
+        c.countries.some((cn) => cn.toLowerCase().includes(cf)) ||
+        c.name.toLowerCase().includes(cf)
+      );
+    }
+    return true;
+  });
+
   const filteredRealtimeAssets = realtimeAssets.filter((a) =>
-    matchesAssetFilters(a, assetVisibility, telemetryFilters, assetDomainFilter)
+    matchesAssetFilters(a, assetVisibility, telemetryFilters, assetDomainFilter, scopeFilter)
   );
   const anyLiveVisible = Object.values(assetVisibility).some(Boolean);
   const selectedAsset = realtimeAssets.find((a) => a.id === selectedAssetId) ?? null;
@@ -2184,18 +2316,18 @@ export function MapWorkspace({
               <span>{cameraTilt >= 15 ? `3D ${cameraTilt}°` : '3D'}</span>
             </button>
 
-            {/* One-Click Decongestion Controls: Show/Hide Live Targets & Routes */}
+            {/* One-Click Decongestion Controls: Show/Hide Live Targets, Rail Lines & Local/Intl Scope */}
             <button
               type="button"
               onClick={() => {
                 if (anyLiveVisible) {
-                  setAssetVisibility({ FLT: false, MIL: false, SEA: false, SAT: false, REF: false });
+                  setAssetVisibility({ FLT: false, MIL: false, SEA: false, SAT: false, TRN: false, REF: false });
                   setRouteMode('off');
-                  onNotify('Hid all live planes, vessels, satellites, and routes.');
+                  onNotify('Hid all live planes, vessels, satellites, trains, and routes.');
                 } else {
                   setAssetVisibility(DEFAULT_ASSET_VISIBILITY);
                   setRouteMode('selected');
-                  onNotify('Restored live planes, vessels, and satellites.');
+                  onNotify('Restored live planes, vessels, satellites, and trains.');
                 }
               }}
               title="Toggle all live targets & routes on/off to decongest map"
@@ -2209,12 +2341,79 @@ export function MapWorkspace({
               <span className="hidden sm:inline">{anyLiveVisible ? `Live: ${filteredRealtimeAssets.length}` : 'Live Hidden'}</span>
             </button>
 
+            {/* One-Click Railway Lines & Corridors Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                toggleRailLines();
+                onNotify(
+                  showRailLines
+                    ? 'Hidden OpenRailwayMap tracks and global rail corridors.'
+                    : 'Showing detailed railway lines and domestic/international corridors.'
+                );
+              }}
+              title="Toggle detailed railway lines (OpenRailwayMap + global corridors)"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border shadow-sm transition-colors whitespace-nowrap ${
+                showRailLines
+                  ? 'bg-emerald-900/90 text-emerald-200 border-emerald-400/60 hover:bg-emerald-800'
+                  : 'bg-[#0B1220]/90 text-slate-300 border-slate-700 hover:bg-[#162238]'
+              }`}
+            >
+              <TrainFront className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Rail</span>
+            </button>
+
+            {/* Local / Domestic vs International Flights & Trains Toggle */}
+            <div
+              className="inline-flex items-center rounded-lg bg-[#0B1220]/90 border border-slate-700 p-0.5 shadow-sm"
+              role="group"
+              aria-label="Filter domestic or international flights and trains"
+            >
+              {(
+                [
+                  { id: 'ALL', label: 'All' },
+                  { id: 'DOMESTIC', label: 'Local' },
+                  { id: 'INTERNATIONAL', label: 'Intl' },
+                ] as const
+              ).map((opt) => {
+                const active = scopeFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setScopeFilter(opt.id);
+                      onNotify(
+                        opt.id === 'ALL'
+                          ? 'Showing both local/domestic and international flights & trains.'
+                          : opt.id === 'DOMESTIC'
+                            ? 'Filtered to local/domestic flights and trains.'
+                            : 'Filtered to international flights and trains.'
+                      );
+                    }}
+                    className={`px-2 py-1 rounded-md text-[10px] font-mono font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? opt.id === 'DOMESTIC'
+                          ? 'bg-emerald-600 text-white'
+                          : opt.id === 'INTERNATIONAL'
+                            ? 'bg-pink-600 text-white'
+                            : 'bg-teal-600 text-white'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
             {realtimeAssets.length > 0 && filteredRealtimeAssets.length === 0 && (
               <button
                 type="button"
                 onClick={() => {
                   setAssetVisibility(DEFAULT_ASSET_VISIBILITY);
                   setAssetDomainFilter('ALL');
+                  setScopeFilter('ALL');
                   setTelemetryFilters({ query: '', country: '', departure: '', landing: '' });
                   onNotify(`Restored all ${realtimeAssets.length} live targets.`);
                 }}
@@ -3159,6 +3358,9 @@ export function MapWorkspace({
             pins={visiblePins}
             earthquakes={liveEarthquakes}
             showEarthquakes={showEarthquakesLayer}
+            showRailLines={showRailLines}
+            railCorridors={visibleRailCorridors}
+            onToggleRailLines={toggleRailLines}
             selectedAssetId={selectedAssetId}
             selectedPinId={selectedPinId}
             routeMode={routeMode}
@@ -3236,6 +3438,7 @@ export function MapWorkspace({
                 opacity={satelliteOpacity}
               />
               <GisTileOverlaysLayer activeGisLayers={activeGisLayers} />
+              <GlobalRailLinesLayer corridors={visibleRailCorridors} enabled={showRailLines} />
               <StrategicCorridorsLayer enabled={activeGisLayers.includes('shipping_lanes')} />
               <LiveEarthquakesLayer earthquakes={liveEarthquakes} enabled={showEarthquakesLayer} />
               <RealTimeGpsCircle position={gpsPosition} accuracy={gpsPosition?.accuracy ?? null} />
@@ -3277,6 +3480,10 @@ export function MapWorkspace({
                   const bg =
                     asset.type === 'Satellite'
                       ? '#7C3AED'
+                      : asset.type === 'Train'
+                      ? asset.scope === 'international'
+                        ? '#DB2777'
+                        : '#059669'
                       : asset.military
                       ? '#DC2626'
                       : asset.type === 'Vessel'
@@ -3285,6 +3492,8 @@ export function MapWorkspace({
                         : '#0284C7'
                       : asset.type === 'Submarine'
                       ? '#059669'
+                      : asset.scope === 'international'
+                      ? '#EA580C'
                       : '#D97706';
 
                   return (
@@ -3292,7 +3501,7 @@ export function MapWorkspace({
                       key={asset.id}
                       position={{ lat: asset.lat, lng: asset.lng }}
                       title={`${asset.callsign} (${asset.organization || asset.type})`}
-                      zIndex={isSelected ? 50 : asset.type === 'Satellite' || asset.military ? 20 : 10}
+                      zIndex={isSelected ? 50 : asset.type === 'Satellite' || asset.military ? 20 : asset.type === 'Train' ? 14 : 10}
                       onClick={() => {
                         setSelectedAssetId(asset.id);
                         setSelectedPinId(null);
@@ -3307,12 +3516,21 @@ export function MapWorkspace({
                         >
                           {asset.type === 'Satellite' ? (
                             <Satellite className="h-2.5 w-2.5" />
+                          ) : asset.type === 'Train' ? (
+                            <TrainFront className="h-2.5 w-2.5" />
                           ) : asset.type === 'Airborne' ? (
                             <Navigation className="h-2.5 w-2.5" style={{ transform: `rotate(${asset.heading}deg)` }} />
                           ) : (
                             <Radio className="h-2.5 w-2.5" />
                           )}
                           <span className="truncate max-w-[78px]">{asset.callsign.split(' ')[0]}</span>
+                        </div>
+                      ) : asset.type === 'Train' ? (
+                        <div
+                          className="h-4 w-4 rounded border border-white/90 shadow flex items-center justify-center text-white cursor-pointer hover:scale-125 transition-transform"
+                          style={{ backgroundColor: bg }}
+                        >
+                          <TrainFront className="h-2.5 w-2.5" />
                         </div>
                       ) : (
                         <div
@@ -3351,8 +3569,19 @@ export function MapWorkspace({
                                 : 'bg-amber-100 text-amber-800'
                             }`}
                           >
-                            {selectedAsset.verifiedLive ? 'VERIFIED LIVE' : 'UNCLASSIFIED REF'}
+                            {selectedAsset.verifiedLive ? 'VERIFIED LIVE' : selectedAsset.type === 'Train' ? 'CORRIDOR RAIL' : 'UNCLASSIFIED REF'}
                           </span>
+                          {selectedAsset.scope && (
+                            <span
+                              className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded font-bold ${
+                                selectedAsset.scope === 'international'
+                                  ? 'bg-pink-100 text-pink-800'
+                                  : 'bg-teal-100 text-teal-800'
+                              }`}
+                            >
+                              {selectedAsset.scope === 'international' ? 'INTERNATIONAL' : 'LOCAL / DOMESTIC'}
+                            </span>
+                          )}
                         </div>
                         <h4 className="text-xs font-bold text-slate-900 mt-1 leading-tight">
                           {selectedAsset.callsign}
@@ -3368,7 +3597,11 @@ export function MapWorkspace({
                     <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono bg-slate-50 p-1.5 rounded border border-slate-200">
                       <div>
                         <span className="text-slate-400 block text-[9px]">SPEED</span>
-                        <span className="font-semibold text-slate-800">{selectedAsset.speedKnots} kt</span>
+                        <span className="font-semibold text-slate-800">
+                          {selectedAsset.type === 'Train'
+                            ? `${Math.round(selectedAsset.speedKnots * 1.852)} km/h`
+                            : `${selectedAsset.speedKnots} kt`}
+                        </span>
                       </div>
                       <div>
                         <span className="text-slate-400 block text-[9px]">HEADING</span>
@@ -3523,10 +3756,14 @@ export function MapWorkspace({
             routeMode={routeMode}
             filters={telemetryFilters}
             domainFocus={assetDomainFilter}
+            scopeFilter={scopeFilter}
+            showRailLines={showRailLines}
             onChangeVisibility={setAssetVisibility}
             onChangeRouteMode={setRouteMode}
             onChangeFilters={setTelemetryFilters}
             onChangeDomainFocus={setAssetDomainFilter}
+            onChangeScopeFilter={setScopeFilter}
+            onToggleRailLines={toggleRailLines}
             onSelectAsset={(asset, shouldFocus) => {
               setSelectedAssetId(asset.id);
               setSelectedPinId(null);

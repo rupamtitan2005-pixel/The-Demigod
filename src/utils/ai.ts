@@ -539,7 +539,7 @@ export async function generateAssetDossierAi(payload: {
 export async function fetchLiveAssetDetails(params: {
   id: string;
   callsign: string;
-  type: 'flight' | 'vessel' | 'satellite' | 'submarine';
+  type: 'flight' | 'vessel' | 'satellite' | 'submarine' | 'train';
   hex?: string;
   reg?: string;
   org?: string;

@@ -25,6 +25,7 @@ import {
   ShieldAlert,
   Ship,
   Sparkles,
+  TrainFront,
   Users,
   X,
 } from 'lucide-react';
@@ -45,6 +46,7 @@ import {
   type LiveDomainKey,
   type LiveRouteDisplayMode,
   type LiveTelemetryFilters,
+  type ScopeFilter,
   type TelemetrySortMode,
 } from '../utils/telemetry';
 import {
@@ -67,6 +69,11 @@ interface TelemetryHudProps {
     militaryFlights: number;
     vessels: number;
     satellites: number;
+    trains?: number;
+    domesticFlights?: number;
+    internationalFlights?: number;
+    domesticTrains?: number;
+    internationalTrains?: number;
     referenceCorridors: number;
   };
   liveFeedStatus: Record<string, string>;
@@ -80,10 +87,14 @@ interface TelemetryHudProps {
   routeMode: LiveRouteDisplayMode;
   filters: LiveTelemetryFilters;
   domainFocus: 'ALL' | LiveDomainKey;
+  scopeFilter: ScopeFilter;
+  showRailLines: boolean;
   onChangeVisibility: (next: LiveAssetVisibility) => void;
   onChangeRouteMode: (mode: LiveRouteDisplayMode) => void;
   onChangeFilters: (next: LiveTelemetryFilters) => void;
   onChangeDomainFocus: (domain: 'ALL' | LiveDomainKey) => void;
+  onChangeScopeFilter: (next: ScopeFilter) => void;
+  onToggleRailLines: () => void;
   onSelectAsset: (asset: RealTimeAsset, focus?: boolean) => void;
   onToggleTrackLock: () => void;
   onEnrichAssets: (routes: Record<string, LiveRouteEnrichmentItem>) => void;
@@ -126,13 +137,33 @@ const DOMAIN_META: Record<
     activeCls: 'bg-violet-500/20 border-violet-400/60 text-violet-200',
     dotCls: 'bg-violet-400',
   },
-  REF: {
-    label: 'Ref Lanes',
-    short: 'REF',
+  TRN: {
+    label: 'Trains & Rail',
+    short: 'TRN',
     activeCls: 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200',
     dotCls: 'bg-emerald-400',
   },
+  REF: {
+    label: 'Ref Lanes',
+    short: 'REF',
+    activeCls: 'bg-cyan-500/15 border-cyan-400/50 text-cyan-200',
+    dotCls: 'bg-cyan-400',
+  },
 };
+
+const QUICK_COUNTRIES = [
+  { label: 'All', value: '' },
+  { label: 'India', value: 'India' },
+  { label: 'UK', value: 'United Kingdom' },
+  { label: 'France', value: 'France' },
+  { label: 'Germany', value: 'Germany' },
+  { label: 'Japan', value: 'Japan' },
+  { label: 'China', value: 'China' },
+  { label: 'USA', value: 'United States' },
+  { label: 'UAE', value: 'United Arab Emirates' },
+  { label: 'Finland', value: 'Finland' },
+  { label: 'Australia', value: 'Australia' },
+];
 
 function SearchCombobox({
   label,
@@ -277,10 +308,14 @@ export function TelemetryHud({
   routeMode,
   filters,
   domainFocus,
+  scopeFilter,
+  showRailLines,
   onChangeVisibility,
   onChangeRouteMode,
   onChangeFilters,
   onChangeDomainFocus,
+  onChangeScopeFilter,
+  onToggleRailLines,
   onSelectAsset,
   onToggleTrackLock,
   onEnrichAssets,
@@ -326,9 +361,11 @@ export function TelemetryHud({
         ? 'flight'
         : asset.type === 'Satellite'
           ? 'satellite'
-          : asset.type === 'Submarine'
-            ? 'submarine'
-            : 'vessel';
+          : asset.type === 'Train'
+            ? 'train'
+            : asset.type === 'Submarine'
+              ? 'submarine'
+              : 'vessel';
 
     fetchLiveAssetDetails({
       id: asset.id,
@@ -389,13 +426,15 @@ export function TelemetryHud({
       filters.country.trim() ||
       filters.departure.trim() ||
       filters.landing.trim() ||
-      domainFocus !== 'ALL'
+      domainFocus !== 'ALL' ||
+      scopeFilter !== 'ALL'
   );
 
   const resetAllFilters = () => {
     onChangeFilters({ query: '', country: '', departure: '', landing: '' });
     onChangeDomainFocus('ALL');
-    onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, REF: visibility.REF });
+    onChangeScopeFilter('ALL');
+    onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, TRN: true, REF: visibility.REF });
     setAiNote(null);
     setTrackQuickFilter('');
   };
@@ -406,9 +445,12 @@ export function TelemetryHud({
     onChangeFilters(preset.filters);
     onChangeDomainFocus(preset.domain);
     if (preset.domain === 'ALL') {
-      onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, REF: false });
+      onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, TRN: true, REF: false });
     } else {
       onChangeVisibility({ ...visibility, [preset.domain]: true });
+    }
+    if (preset.id === 'rail_global' && !showRailLines) {
+      onToggleRailLines();
     }
     if (preset.scanCenter) {
       onScanViewport(preset.scanCenter);
@@ -438,7 +480,7 @@ export function TelemetryHud({
         onChangeVisibility({ ...visibility, [parsed.domain]: true });
       } else {
         onChangeDomainFocus('ALL');
-        onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, REF: visibility.REF });
+        onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, TRN: true, REF: visibility.REF });
       }
       setAiNote(parsed.rationale);
       if (
@@ -460,7 +502,7 @@ export function TelemetryHud({
       if (hub) {
         onChangeFilters({ query: '', country: hub.country, departure: '', landing: '' });
         onChangeDomainFocus('ALL');
-        onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, REF: visibility.REF });
+        onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, TRN: true, REF: visibility.REF });
         onScanViewport({ lat: hub.lat, lng: hub.lng, dist: 300, label: hub.label });
         setAiNote(`Matched hub directory: ${hub.label} (AI parser offline).`);
         setTab('tracks');
@@ -684,6 +726,7 @@ export function TelemetryHud({
     MIL: liveCounts.militaryFlights,
     SEA: liveCounts.vessels,
     SAT: liveCounts.satellites,
+    TRN: liveCounts.trains ?? 0,
     REF: liveCounts.referenceCorridors,
   };
 
@@ -692,14 +735,19 @@ export function TelemetryHud({
   const fallbackMilCount = assets.filter((a) => a.type === 'Airborne' && a.military).length;
   const fallbackSeaCount = assets.filter((a) => a.type === 'Vessel').length;
   const fallbackSatCount = assets.filter((a) => a.type === 'Satellite').length;
+  const fallbackTrainCount = assets.filter((a) => a.type === 'Train').length;
 
   const effectiveDomainCounts: Record<LiveDomainKey, number> = {
     FLT: domainCounts.FLT || fallbackFlightCount,
     MIL: domainCounts.MIL || fallbackMilCount,
     SEA: domainCounts.SEA || fallbackSeaCount,
     SAT: domainCounts.SAT || fallbackSatCount,
-    REF: domainCounts.REF || assets.filter((a) => a.verifiedLive === false).length,
+    TRN: domainCounts.TRN || fallbackTrainCount,
+    REF: domainCounts.REF || assets.filter((a) => a.verifiedLive === false && a.type !== 'Train').length,
   };
+
+  const domesticTotalCount = assets.filter((a) => (a.type === 'Airborne' || a.type === 'Train') && a.scope === 'domestic').length;
+  const internationalTotalCount = assets.filter((a) => (a.type === 'Airborne' || a.type === 'Train') && a.scope === 'international').length;
 
   return (
     <div
@@ -740,7 +788,7 @@ export function TelemetryHud({
       <div className="px-4 py-2 bg-[#060C18] border-b border-slate-800/80 grid grid-cols-3 gap-2 text-[10px] font-mono tabular-nums shrink-0">
         <div>
           <span className="text-slate-500 block text-[9px]">VISIBLE LAYERS</span>
-          <span className="text-cyan-300 font-semibold">{enabledDomainsCount}/5 domains</span>
+          <span className="text-cyan-300 font-semibold">{enabledDomainsCount}/6 domains</span>
         </div>
         <div>
           <span className="text-slate-500 block text-[9px]">ROUTES / ARCS</span>
@@ -838,7 +886,7 @@ export function TelemetryHud({
                   <Sparkles className="h-3.5 w-3.5" />
                   AI Telemetry Search &amp; Autofill
                 </span>
-                <span className="text-[9px] text-slate-400 font-mono">NL → Filters + Scan</span>
+                <span className="text-[9px] text-emerald-300 font-mono font-semibold">Gemini Helium</span>
               </div>
               <div className="flex gap-1.5">
                 <input
@@ -876,11 +924,81 @@ export function TelemetryHud({
                 </span>
               </div>
 
+              {/* Local / International Flights & Trains Toggle + Rail Lines */}
+              <div className="rounded-lg bg-[#060C18] border border-slate-800 p-2 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                  <span className="text-slate-300 font-semibold uppercase tracking-wide">
+                    Flight &amp; Train Scope
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onToggleRailLines}
+                    className={`px-2 py-0.5 rounded border text-[9px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                      showRailLines
+                        ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <TrainFront className="h-3 w-3" />
+                    <span>Rail Lines {showRailLines ? 'ON' : 'OFF'}</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-1 text-[10px] font-mono">
+                  {(
+                    [
+                      { id: 'ALL' as ScopeFilter, label: 'All Routes', count: domesticTotalCount + internationalTotalCount },
+                      { id: 'DOMESTIC' as ScopeFilter, label: 'Local', count: domesticTotalCount },
+                      { id: 'INTERNATIONAL' as ScopeFilter, label: 'Intl', count: internationalTotalCount },
+                    ]
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onChangeScopeFilter(opt.id)}
+                      className={`py-1 px-1.5 rounded-md border flex items-center justify-between gap-1 transition-colors ${
+                        scopeFilter === opt.id
+                          ? opt.id === 'INTERNATIONAL'
+                            ? 'bg-fuchsia-500/25 border-fuchsia-400/60 text-fuchsia-100 font-semibold'
+                            : opt.id === 'DOMESTIC'
+                              ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-100 font-semibold'
+                              : 'bg-[#0F4C5C] border-teal-400/60 text-white font-semibold'
+                          : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      <span className="tabular-nums text-[9px] opacity-85">{opt.count}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {QUICK_COUNTRIES.map((c) => {
+                    const active = filters.country.trim().toLowerCase() === c.value.toLowerCase();
+                    return (
+                      <button
+                        key={c.label}
+                        type="button"
+                        onClick={() => {
+                          onChangeFilters({ ...filters, country: c.value });
+                          if (c.value) handleScanByField(c.value);
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono border transition-colors ${
+                          active
+                            ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200 font-semibold'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {c.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <SearchCombobox
-                label="COUNTRY / AIRSPACE"
+                label="COUNTRY / AIRSPACE / RAIL"
                 value={filters.country}
                 options={countryOptions}
-                placeholder="India, United Kingdom, Qatar, USA..."
+                placeholder="India, United Kingdom, Japan, USA..."
                 ariaLabel="Filter telemetry by country"
                 icon={<Search className="h-3 w-3 text-slate-500" />}
                 onChange={(val) => onChangeFilters({ ...filters, country: val })}
@@ -971,7 +1089,7 @@ export function TelemetryHud({
                   <button
                     type="button"
                     onClick={() =>
-                      onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, REF: true })
+                      onChangeVisibility({ FLT: true, MIL: true, SEA: true, SAT: true, TRN: true, REF: true })
                     }
                     className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-teal-300"
                   >
@@ -980,7 +1098,7 @@ export function TelemetryHud({
                   <button
                     type="button"
                     onClick={() => {
-                      onChangeVisibility({ FLT: false, MIL: false, SEA: false, SAT: false, REF: false });
+                      onChangeVisibility({ FLT: false, MIL: false, SEA: false, SAT: false, TRN: false, REF: false });
                       onChangeRouteMode('off');
                     }}
                     className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-rose-300 inline-flex items-center gap-1"
@@ -992,7 +1110,7 @@ export function TelemetryHud({
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
-                {(['FLT', 'MIL', 'SEA', 'SAT', 'REF'] as LiveDomainKey[]).map((key) => {
+                {(['FLT', 'MIL', 'SEA', 'SAT', 'TRN', 'REF'] as LiveDomainKey[]).map((key) => {
                   const meta = DOMAIN_META[key];
                   const on = visibility[key];
                   return (
@@ -1079,7 +1197,8 @@ export function TelemetryHud({
                 <span className="text-slate-200">{liveFeedStatus.vessels || 'syncing'}</span>
               </div>
               <div>
-                Satellites: <span className="text-slate-200">{liveFeedStatus.satellites || 'syncing'}</span> · USGS EQ:{' '}
+                Satellites: <span className="text-slate-200">{liveFeedStatus.satellites || 'syncing'}</span> · Rail:{' '}
+                <span className="text-emerald-300">{liveFeedStatus.trains || 'syncing'}</span> · USGS EQ:{' '}
                 <span className="text-amber-300">{liveEarthquakeCount}</span>
               </div>
             </div>
@@ -1088,8 +1207,8 @@ export function TelemetryHud({
 
         {tab === 'tracks' && (
           <div className="space-y-2.5">
-            <div className="grid grid-cols-6 gap-1 text-[9px] font-mono">
-              {(['ALL', 'FLT', 'MIL', 'SEA', 'SAT', 'REF'] as const).map((id) => (
+            <div className="grid grid-cols-7 gap-1 text-[9px] font-mono">
+              {(['ALL', 'FLT', 'MIL', 'SEA', 'SAT', 'TRN', 'REF'] as const).map((id) => (
                 <button
                   key={id}
                   type="button"
@@ -1189,9 +1308,20 @@ export function TelemetryHud({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span className={`h-2 w-2 rounded-full shrink-0 ${DOMAIN_META[dk].dotCls}`} />
                             <span className="text-xs font-bold font-mono truncate">{a.callsign}</span>
+                            {a.scope && (
+                              <span
+                                className={`text-[8px] font-mono px-1 py-0.5 rounded uppercase font-bold shrink-0 ${
+                                  a.scope === 'international'
+                                    ? 'bg-fuchsia-500/20 text-fuchsia-200 border border-fuchsia-400/40'
+                                    : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                                }`}
+                              >
+                                {a.scope === 'international' ? 'INTL' : 'LOCAL'}
+                              </span>
+                            )}
                             {a.origin && a.destination && (
                               <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-950/80 border border-cyan-500/30 text-cyan-200 shrink-0">
                                 {a.origin} → {a.destination}
@@ -1213,7 +1343,10 @@ export function TelemetryHud({
                             : a.aircraftOrVesselType || a.originCountry || a.status}
                         </span>
                         <span className="shrink-0 text-slate-300">
-                          {a.speedKnots} kt · {distKm} km
+                          {a.type === 'Train'
+                            ? `${Math.round(a.speedKnots * 1.852)} km/h`
+                            : `${a.speedKnots} kt`}{' '}
+                          · {distKm} km
                         </span>
                       </div>
                     </button>
@@ -1251,8 +1384,23 @@ export function TelemetryHud({
                               : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                           }`}
                         >
-                          {selectedAsset.verifiedLive ? 'Verified Live' : 'Unclassified Ref'}
+                          {selectedAsset.verifiedLive
+                            ? 'Verified Live'
+                            : selectedAsset.type === 'Train'
+                              ? 'Corridor Rail'
+                              : 'Unclassified Ref'}
                         </span>
+                        {selectedAsset.scope && (
+                          <span
+                            className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded uppercase ${
+                              selectedAsset.scope === 'international'
+                                ? 'bg-fuchsia-500/20 text-fuchsia-200 border border-fuchsia-400/40'
+                                : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                            }`}
+                          >
+                            {selectedAsset.scope === 'international' ? 'International' : 'Local / Domestic'}
+                          </span>
+                        )}
                       </div>
                       <h4 className="text-sm font-bold text-white font-mono truncate">
                         {selectedAsset.callsign}
@@ -1268,6 +1416,8 @@ export function TelemetryHud({
                       />
                     ) : selectedAsset.type === 'Satellite' ? (
                       <Satellite className="h-5 w-5 text-violet-400 shrink-0" />
+                    ) : selectedAsset.type === 'Train' ? (
+                      <TrainFront className={`h-5 w-5 shrink-0 ${selectedAsset.scope === 'international' ? 'text-fuchsia-400' : 'text-emerald-400'}`} />
                     ) : (
                       <Ship className="h-5 w-5 text-sky-400 shrink-0" />
                     )}
@@ -1277,7 +1427,11 @@ export function TelemetryHud({
                   <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono tabular-nums">
                     <div className="rounded-lg bg-[#060C18] border border-slate-800 p-2">
                       <span className="text-slate-500 block text-[9px]">SPEED</span>
-                      <span className="text-white font-bold text-xs">{selectedAsset.speedKnots} kt</span>
+                      <span className="text-white font-bold text-xs">
+                        {selectedAsset.type === 'Train'
+                          ? `${Math.round(selectedAsset.speedKnots * 1.852)} km/h`
+                          : `${selectedAsset.speedKnots} kt`}
+                      </span>
                     </div>
                     <div className="rounded-lg bg-[#060C18] border border-slate-800 p-2">
                       <span className="text-slate-500 block text-[9px]">HEADING</span>
@@ -1314,7 +1468,7 @@ export function TelemetryHud({
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] font-mono uppercase tracking-wider text-slate-300 font-bold flex items-center gap-1.5">
                       <Building2 className="h-3.5 w-3.5 text-teal-400" />
-                      Registry &amp; Flight / Sea Route
+                      {selectedAsset.type === 'Train' ? 'Operator & Rail Corridor' : 'Registry & Flight / Sea Route'}
                     </span>
                     <button
                       type="button"
@@ -1409,7 +1563,11 @@ export function TelemetryHud({
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] font-mono uppercase tracking-wider text-teal-300 font-bold flex items-center gap-1.5">
                       <Users className="h-3.5 w-3.5" />
-                      {selectedAsset.type === 'Vessel' ? 'Crew & Home Port' : 'Pilots / Crew & Hangar'}
+                      {selectedAsset.type === 'Vessel'
+                        ? 'Crew & Home Port'
+                        : selectedAsset.type === 'Train'
+                          ? 'Driver / Crew & Depot'
+                          : 'Pilots / Crew & Hangar'}
                     </span>
                     <button
                       type="button"

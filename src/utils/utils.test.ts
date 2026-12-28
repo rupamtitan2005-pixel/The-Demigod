@@ -1527,3 +1527,118 @@ test('upgraded telemetry filters support geo-proximity airspace matching, route 
   });
   assert.equal(enrichRes.status, 200);
 });
+
+test('global rail catalog, flight domestic/international classification, TRN domain, and rail-network API work cleanly', async () => {
+  const {
+    buildTelemetryBriefText,
+    classifyFlightScope,
+    DEFAULT_ASSET_VISIBILITY,
+    getAssetDomainKey,
+    matchesAssetFilters,
+  } = await import('./telemetry');
+  const { GLOBAL_RAIL_CORRIDORS, interpolateCorridorPosition } = await import('../data/globalRailCatalog');
+  const { handleApiRequest } = await import('../../server/apiRoutes');
+
+  // Domestic vs International flight classification by ICAO route
+  assert.equal(classifyFlightScope({ origin: 'VIDP', destination: 'VABB' }), 'domestic');
+  assert.equal(classifyFlightScope({ origin: 'VIDP', destination: 'OMDB' }), 'international');
+  assert.equal(classifyFlightScope({ origin: 'KJFK', destination: 'KLAX' }), 'domestic');
+  assert.equal(classifyFlightScope({ origin: 'EGLL', destination: 'LFPG' }), 'international');
+  assert.equal(classifyFlightScope({ callsign: 'IGO123' }), 'domestic');
+  assert.equal(classifyFlightScope({ callsign: 'UAE204' }), 'international');
+
+  // Rail catalog integrity & interpolation
+  assert.ok(GLOBAL_RAIL_CORRIDORS.length >= 20, 'Catalog should cover domestic and international global corridors');
+  const domesticCorridors = GLOBAL_RAIL_CORRIDORS.filter((c) => c.scope === 'domestic');
+  const intlCorridors = GLOBAL_RAIL_CORRIDORS.filter((c) => c.scope === 'international');
+  assert.ok(domesticCorridors.length > 0 && intlCorridors.length > 0);
+
+  const sampleCorridor = GLOBAL_RAIL_CORRIDORS[0];
+  const interp = interpolateCorridorPosition(sampleCorridor, 1766900000);
+  assert.ok(Number.isFinite(interp.lat) && Number.isFinite(interp.lng));
+  assert.ok(interp.heading >= 0 && interp.heading < 360);
+  assert.ok(interp.fromStation.length > 0 && interp.toStation.length > 0);
+  assert.ok(interp.progress >= 0 && interp.progress <= 1);
+
+  // TRN domain key & scope filtering
+  const localTrain = {
+    id: 'trn-ind-vande',
+    callsign: 'VB-22436',
+    type: 'Train' as const,
+    lat: 27.18,
+    lng: 78.02,
+    heading: 135,
+    speedKnots: 86,
+    altitudeMeters: 170,
+    military: false,
+    verifiedLive: false,
+    scope: 'domestic' as const,
+    originCountry: 'India',
+    organization: 'Indian Railways',
+    origin: 'New Delhi',
+    destination: 'Varanasi',
+    mission: 'High-Speed domestic rail corridor',
+  };
+  const intlTrain = {
+    id: 'trn-eur-eurostar',
+    callsign: 'ES-9014',
+    type: 'Train' as const,
+    lat: 50.95,
+    lng: 1.85,
+    heading: 120,
+    speedKnots: 162,
+    altitudeMeters: 30,
+    military: false,
+    verifiedLive: false,
+    scope: 'international' as const,
+    originCountry: 'United Kingdom / France',
+    organization: 'Eurostar',
+    origin: 'London St Pancras',
+    destination: 'Paris Gare du Nord',
+    mission: 'International cross-border express',
+  };
+
+  assert.equal(getAssetDomainKey(localTrain), 'TRN');
+  assert.equal(
+    matchesAssetFilters(localTrain, DEFAULT_ASSET_VISIBILITY, { query: '', country: '', departure: '', landing: '' }, 'ALL', 'DOMESTIC'),
+    true
+  );
+  assert.equal(
+    matchesAssetFilters(localTrain, DEFAULT_ASSET_VISIBILITY, { query: '', country: '', departure: '', landing: '' }, 'ALL', 'INTERNATIONAL'),
+    false
+  );
+  assert.equal(
+    matchesAssetFilters(intlTrain, DEFAULT_ASSET_VISIBILITY, { query: '', country: '', departure: '', landing: '' }, 'ALL', 'INTERNATIONAL'),
+    true
+  );
+  assert.equal(
+    matchesAssetFilters(intlTrain, { ...DEFAULT_ASSET_VISIBILITY, TRN: false }, { query: '', country: '', departure: '', landing: '' }),
+    false
+  );
+
+  // Brief text uses km/h for trains and includes Scope
+  const trainBrief = buildTelemetryBriefText(localTrain);
+  assert.ok(trainBrief.includes('km/h'), 'Train brief should display speed in km/h');
+  assert.ok(trainBrief.includes('Local / Domestic'));
+
+  // /api/live/rail-network endpoint filters cleanly
+  const railAll = await handleApiRequest({
+    method: 'GET',
+    pathname: '/api/live/rail-network',
+    query: {},
+    body: {},
+  });
+  assert.equal(railAll.status, 200);
+  const railData = railAll.data as { total: number; domesticCount: number; internationalCount: number; corridors: unknown[] };
+  assert.ok(railData.total >= 20 && railData.domesticCount > 0 && railData.internationalCount > 0);
+
+  const railIndiaIntl = await handleApiRequest({
+    method: 'GET',
+    pathname: '/api/live/rail-network',
+    query: { country: 'India', scope: 'domestic' },
+    body: {},
+  });
+  assert.equal(railIndiaIntl.status, 200);
+  assert.ok((railIndiaIntl.data as { total: number }).total > 0);
+});
+

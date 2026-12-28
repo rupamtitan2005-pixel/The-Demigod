@@ -2,7 +2,9 @@ import { haversineDistanceKm, formatCoordPair, toGridLocator, compassDirection }
 import { formatIstDateTime } from './time';
 
 export type LiveRouteDisplayMode = 'off' | 'selected' | 'all';
-export type LiveDomainKey = 'FLT' | 'MIL' | 'SEA' | 'SAT' | 'REF';
+export type LiveDomainKey = 'FLT' | 'MIL' | 'SEA' | 'SAT' | 'TRN' | 'REF';
+export type TravelScope = 'domestic' | 'international';
+export type ScopeFilter = 'ALL' | 'DOMESTIC' | 'INTERNATIONAL';
 export type TelemetrySortMode = 'speed' | 'altitude' | 'distance' | 'callsign' | 'military';
 
 export interface LiveAssetVisibility {
@@ -10,6 +12,7 @@ export interface LiveAssetVisibility {
   MIL: boolean;
   SEA: boolean;
   SAT: boolean;
+  TRN: boolean;
   REF: boolean;
 }
 
@@ -33,7 +36,7 @@ export interface TelemetryAirportInfo {
 export interface LiveAssetDetailsResponse {
   id: string;
   callsign: string;
-  type: 'flight' | 'vessel' | 'satellite' | 'submarine';
+  type: 'flight' | 'vessel' | 'satellite' | 'submarine' | 'train';
   registry: {
     registration?: string;
     manufacturer?: string;
@@ -196,6 +199,12 @@ export const TELEMETRY_THEATER_PRESETS: TelemetryTheaterPreset[] = [
     domain: 'SAT',
     filters: { query: '', country: '', departure: '', landing: '' },
   },
+  {
+    id: 'rail_global',
+    label: 'Global Trains & Rail',
+    domain: 'TRN',
+    filters: { query: '', country: '', departure: '', landing: '' },
+  },
 ];
 
 export const DEFAULT_ASSET_VISIBILITY: LiveAssetVisibility = {
@@ -203,19 +212,21 @@ export const DEFAULT_ASSET_VISIBILITY: LiveAssetVisibility = {
   MIL: true,
   SEA: true,
   SAT: true,
+  TRN: true,
   REF: false,
 };
 
 export interface FilterableAsset {
   id: string;
   callsign: string;
-  type: 'Satellite' | 'Vessel' | 'Airborne' | 'Submarine' | 'Ground Unit';
+  type: 'Satellite' | 'Vessel' | 'Airborne' | 'Submarine' | 'Train' | 'Ground Unit';
   lat?: number;
   lng?: number;
   speedKnots?: number;
   altitudeMeters?: number;
   military?: boolean;
   verifiedLive?: boolean;
+  scope?: TravelScope;
   originCountry?: string;
   organization?: string;
   registration?: string;
@@ -230,11 +241,156 @@ export interface FilterableAsset {
 }
 
 export function getAssetDomainKey(asset: FilterableAsset): LiveDomainKey {
+  if (asset.type === 'Train') return 'TRN';
   if (asset.verifiedLive === false) return 'REF';
   if (asset.type === 'Satellite') return 'SAT';
   if (asset.type === 'Airborne' && asset.military) return 'MIL';
   if (asset.type === 'Airborne') return 'FLT';
   return 'SEA';
+}
+
+const ICAO_COUNTRY_PREFIXES: Array<[string, string]> = [
+  ['VIDP', 'India'], ['VABB', 'India'], ['VOBL', 'India'], ['VECC', 'India'], ['VOMM', 'India'],
+  ['VI', 'India'], ['VA', 'India'], ['VE', 'India'], ['VO', 'India'],
+  ['EG', 'United Kingdom'],
+  ['LF', 'France'],
+  ['ED', 'Germany'], ['ET', 'Germany'],
+  ['EH', 'Netherlands'],
+  ['LE', 'Spain'], ['GC', 'Spain'],
+  ['LI', 'Italy'],
+  ['LS', 'Switzerland'],
+  ['EF', 'Finland'],
+  ['ES', 'Sweden'],
+  ['EN', 'Norway'],
+  ['EP', 'Poland'],
+  ['LT', 'Turkey'],
+  ['UK', 'Ukraine'],
+  ['UU', 'Russia'], ['UL', 'Russia'], ['UN', 'Russia'], ['US', 'Russia'], ['UH', 'Russia'],
+  ['OM', 'United Arab Emirates'],
+  ['OT', 'Qatar'],
+  ['OE', 'Saudi Arabia'],
+  ['LL', 'Israel'],
+  ['HE', 'Egypt'],
+  ['OP', 'Pakistan'],
+  ['WS', 'Singapore'],
+  ['WM', 'Malaysia'], ['WB', 'Malaysia'],
+  ['VT', 'Thailand'],
+  ['WI', 'Indonesia'], ['WA', 'Indonesia'],
+  ['ZB', 'China'], ['ZS', 'China'], ['ZG', 'China'], ['ZL', 'China'], ['ZU', 'China'], ['ZH', 'China'], ['ZY', 'China'],
+  ['VH', 'Hong Kong'],
+  ['RJ', 'Japan'], ['RO', 'Japan'],
+  ['RK', 'South Korea'],
+  ['RC', 'Taiwan'],
+  ['YS', 'Australia'], ['YM', 'Australia'], ['YB', 'Australia'], ['YP', 'Australia'],
+  ['SB', 'Brazil'],
+  ['FA', 'South Africa'],
+  ['CY', 'Canada'],
+  ['K', 'United States'], ['PA', 'United States'], ['PH', 'United States'],
+];
+
+function extractIcaoToken(raw?: string): string {
+  if (!raw) return '';
+  const cleaned = raw.trim().toUpperCase();
+  const parts = cleaned.split('/').map((s) => s.trim());
+  const four = parts.find((p) => /^[A-Z]{4}$/.test(p));
+  if (four) return four;
+  const match = cleaned.match(/\b([A-Z]{4})\b/);
+  return match ? match[1] : '';
+}
+
+export function inferCountryFromIcao(rawCode?: string): string | null {
+  const icao = extractIcaoToken(rawCode);
+  if (!icao) return null;
+  for (const [prefix, country] of ICAO_COUNTRY_PREFIXES) {
+    if (icao.startsWith(prefix)) return country;
+  }
+  return null;
+}
+
+/**
+ * Classifies a flight as 'domestic' (local within one country) or 'international'
+ * (cross-border). Prefers explicit origin/destination ICAO codes when available,
+ * then falls back to carrier country vs current airspace/region.
+ */
+export function classifyFlightScope(input: {
+  origin?: string;
+  destination?: string;
+  originCountry?: string;
+  organization?: string;
+  callsign?: string;
+  military?: boolean;
+  lat?: number;
+  lng?: number;
+}): TravelScope {
+  const origCountry = inferCountryFromIcao(input.origin);
+  const destCountry = inferCountryFromIcao(input.destination);
+  if (origCountry && destCountry) {
+    return origCountry === destCountry ? 'domestic' : 'international';
+  }
+
+  const label = (input.originCountry || '').trim();
+  const parts = label.split('·').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const carrierCountry = parts.length >= 2 ? parts[0] : '';
+  const regionLabel = parts.length >= 2 ? parts[1] : label.toLowerCase();
+
+  // Military state flights crossing regions are typically strategic international missions
+  if (input.military) {
+    if (regionLabel.includes('global')) return 'international';
+    if (origCountry && !regionLabel.includes(origCountry.toLowerCase())) return 'international';
+    return 'international';
+  }
+
+  // Known region-to-carrier domestic matches
+  const regionDomesticCountries: Record<string, string[]> = {
+    'south asia': ['india', 'pakistan', 'sri lanka', 'bangladesh', 'nepal'],
+    'us east': ['united states'],
+    'us west': ['united states'],
+    'east asia': ['japan'],
+    'oceania': ['australia'],
+    'south america': ['brazil'],
+    'africa': ['south africa'],
+    'middle east': ['united arab emirates', 'uae', 'qatar'],
+    'se asia': ['singapore', 'malaysia'],
+  };
+
+  if (carrierCountry && regionDomesticCountries[regionLabel]) {
+    if (regionDomesticCountries[regionLabel].includes(carrierCountry)) {
+      return 'domestic';
+    }
+    return 'international';
+  }
+
+  // Europe is dense with cross-border flights; mark known major long-haul carriers or cross-region as international
+  const intlOnlyHints = ['emirates', 'qatar', 'etihad', 'singapore', 'cathay', 'turkish', 'british airways', 'air france', 'lufthansa', 'klm', 'korean', 'delta', 'united', 'american'];
+  const orgLower = (input.organization || '').toLowerCase();
+  if (regionLabel === 'europe' && intlOnlyHints.some((h) => orgLower.includes(h))) {
+    return 'international';
+  }
+
+  // Major domestic-dominant carriers in US/India/Japan/China/Australia
+  const domesticStrong = ['indigo', 'spicejet', 'akasa', 'air india express', 'southwest', 'jetblue', 'ryanair', 'easyjet', 'jetstar'];
+  const domesticPrefixes = ['IGO', 'SEJ', 'AKJ', 'AXB', 'SWA', 'JBU', 'JST', 'VTI', 'SKW', 'RPA', 'FFT', 'NKS', 'ASA'];
+  const csPrefix = (input.callsign || '').trim().toUpperCase().slice(0, 3);
+  if (domesticStrong.some((h) => orgLower.includes(h)) || domesticPrefixes.includes(csPrefix)) {
+    return 'domestic';
+  }
+
+  if (origCountry && carrierCountry && origCountry.toLowerCase() !== carrierCountry) {
+    return 'international';
+  }
+
+  // Nearest hub heuristic
+  if (typeof input.lat === 'number' && typeof input.lng === 'number' && carrierCountry) {
+    const matchingHubs = findMatchingHubs(carrierCountry);
+    if (matchingHubs.length > 0) {
+      const insideHome = matchingHubs.some(
+        (h) => haversineDistanceKm({ lat: input.lat!, lng: input.lng! }, { lat: h.lat, lng: h.lng }) <= (h.radiusKm ?? 550) * 1.4
+      );
+      return insideHome ? 'domestic' : 'international';
+    }
+  }
+
+  return 'international';
 }
 
 export function findMatchingHubs(query: string): GeoHubRef[] {
@@ -293,11 +449,30 @@ export function matchesAssetFilters(
   asset: FilterableAsset,
   visibility: LiveAssetVisibility,
   filters: LiveTelemetryFilters,
-  domainFocus: 'ALL' | LiveDomainKey = 'ALL'
+  domainFocus: 'ALL' | LiveDomainKey = 'ALL',
+  scopeFilter: ScopeFilter = 'ALL'
 ): boolean {
   const dk = getAssetDomainKey(asset);
   if (!visibility[dk]) return false;
   if (domainFocus !== 'ALL' && dk !== domainFocus) return false;
+  if (scopeFilter !== 'ALL' && (asset.type === 'Airborne' || asset.type === 'Train')) {
+    const resolvedScope: TravelScope =
+      asset.scope ??
+      (asset.type === 'Airborne'
+        ? classifyFlightScope({
+            origin: asset.origin,
+            destination: asset.destination,
+            originCountry: asset.originCountry,
+            organization: asset.organization,
+            callsign: asset.callsign,
+            military: asset.military,
+            lat: asset.lat,
+            lng: asset.lng,
+          })
+        : 'domestic');
+    if (scopeFilter === 'DOMESTIC' && resolvedScope !== 'domestic') return false;
+    if (scopeFilter === 'INTERNATIONAL' && resolvedScope !== 'international') return false;
+  }
 
   const haystack = [
     asset.callsign,
@@ -415,12 +590,22 @@ export function buildTelemetryBriefText(
   const dest = details?.route.destination
     ? `${details.route.destination.iata || details.route.destination.icao} (${details.route.destination.name})`
     : asset.destination || 'Unfiled';
+  const speedText =
+    asset.type === 'Train'
+      ? `${Math.round(asset.speedKnots * 1.852)} km/h`
+      : `${asset.speedKnots} kt`;
+  const scopeText =
+    asset.scope === 'international'
+      ? ' | Scope: International'
+      : asset.scope === 'domestic'
+        ? ' | Scope: Local / Domestic'
+        : '';
   return [
     `[MERIDIAN TELEMETRY BRIEF · ${asset.callsign}]`,
-    `Domain: ${asset.military ? 'MILITARY / STATE' : asset.type} | Owner: ${owner}`,
+    `Domain: ${asset.military ? 'MILITARY / STATE' : asset.type}${scopeText} | Owner: ${owner}`,
     `Tail/ID: ${reg} | Class: ${model}${asset.squawk ? ` | Squawk: ${asset.squawk}` : ''}${asset.mmsi ? ` | MMSI: ${asset.mmsi}` : ''}`,
     `Position: ${formatCoordPair(asset.lat, asset.lng)} (${toGridLocator(asset.lat, asset.lng)})`,
-    `Kinematics: ${asset.speedKnots} kt | HDG ${asset.heading}° (${compassDirection(asset.heading)}) | ALT ${Math.round(asset.altitudeMeters ?? 0)} m`,
+    `Kinematics: ${speedText} | HDG ${asset.heading}° (${compassDirection(asset.heading)}) | ALT ${Math.round(asset.altitudeMeters ?? 0)} m`,
     `Route: ${orig} -> ${dest}`,
     `Last Ping (IST): ${asset.lastPingIso ? formatIstDateTime(asset.lastPingIso) : 'Live'}`,
     dossier ? `Home Base/Hangar: ${dossier.homeBaseHangar}` : '',

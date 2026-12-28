@@ -153,12 +153,9 @@ export function Sidebar({
             onSelect('overview');
             onCloseMobile();
           }}
-          className="group flex items-center gap-3 text-left whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 rounded-md pr-1 transition-transform duration-300 hover:scale-105 active:scale-95"
-          style={{ perspective: '800px' }}
+          className="group flex items-center gap-3 text-left whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 rounded-md pr-1"
         >
-          <div className="transition-transform duration-500 group-hover:[transform:rotateY(18deg)_rotateX(-12deg)_scale(1.1)]">
-            <MeridianLogo className="h-10 w-10 shadow-lg ring-2 ring-teal-500/40" label="Meridian Desk mark" />
-          </div>
+          <MeridianLogo className="h-11 w-11" label="Meridian Desk mark" />
           <span className="font-display text-base font-bold tracking-tight text-white group-hover:text-teal-300 transition-colors">
             Meridian Desk
           </span>
