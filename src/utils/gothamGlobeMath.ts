@@ -1,0 +1,222 @@
+export const GLOBE_RADIUS = 100;
+
+export interface Vec3Tuple {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface GothamCameraPreset {
+  id: string;
+  label: string;
+  lat: number;
+  lng: number;
+  distance: number;
+}
+
+export const GOTHAM_CAMERA_PRESETS: GothamCameraPreset[] = [
+  { id: 'global', label: 'Global', lat: 20, lng: 18, distance: 305 },
+  { id: 'europe', label: 'Europe', lat: 49, lng: 12, distance: 175 },
+  { id: 'indo_pacific', label: 'Indo-Pacific', lat: 20, lng: 98, distance: 205 },
+  { id: 'middle_east', label: 'Middle East', lat: 26, lng: 48, distance: 175 },
+  { id: 'americas', label: 'Americas', lat: 24, lng: -84, distance: 235 },
+];
+
+/**
+ * Converts geographic latitude/longitude (degrees) to right-handed Three.js
+ * Cartesian coordinates matching SphereGeometry's equirectangular UV mapping
+ * (where u=0 at lng=-180, u=0.5 at lng=0, u=1 at lng=+180; v=1 at North Pole).
+ */
+export function latLngToVec3(lat: number, lng: number, radius = GLOBE_RADIUS): Vec3Tuple {
+  const phi = ((90 - lat) * Math.PI) / 180;
+  const theta = ((lng + 180) * Math.PI) / 180;
+  const sinPhi = Math.sin(phi);
+  return {
+    x: -radius * sinPhi * Math.cos(theta),
+    y: radius * Math.cos(phi),
+    z: radius * sinPhi * Math.sin(theta),
+  };
+}
+
+/**
+ * Exact inverse of latLngToVec3, returning { lat, lng } in degrees.
+ */
+export function vec3ToLatLng(x: number, y: number, z: number): { lat: number; lng: number } {
+  const r = Math.sqrt(x * x + y * y + z * z) || 1;
+  const clampedY = Math.max(-1, Math.min(1, y / r));
+  const phi = Math.acos(clampedY);
+  const lat = 90 - (phi * 180) / Math.PI;
+  const theta = Math.atan2(z, -x);
+  let lng = (theta * 180) / Math.PI - 180;
+  if (lng < -180) lng += 360;
+  if (lng > 180) lng -= 360;
+  return { lat, lng };
+}
+
+/**
+ * Computes a great-circle distance in kilometers between two lat/lng points.
+ */
+export function geodesicKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * Generates smooth slerp great-circle arc vertices lifted sinusoidally above
+ * the globe surface for flights, link-analysis arcs, and cables.
+ */
+export function buildGreatCircleArcPoints(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+  baseRadius = GLOBE_RADIUS,
+  maxLift = 12,
+  segments = 32
+): Float32Array {
+  const a = latLngToVec3(lat1, lng1, 1);
+  const b = latLngToVec3(lat2, lng2, 1);
+  const dot = Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z));
+  const omega = Math.acos(dot);
+  const sinOmega = Math.sin(omega);
+
+  const out = new Float32Array((segments + 1) * 3);
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    let nx: number;
+    let ny: number;
+    let nz: number;
+    if (sinOmega < 1e-5) {
+      nx = a.x + (b.x - a.x) * t;
+      ny = a.y + (b.y - a.y) * t;
+      nz = a.z + (b.z - a.z) * t;
+      const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      nx /= len;
+      ny /= len;
+      nz /= len;
+    } else {
+      const k1 = Math.sin((1 - t) * omega) / sinOmega;
+      const k2 = Math.sin(t * omega) / sinOmega;
+      nx = a.x * k1 + b.x * k2;
+      ny = a.y * k1 + b.y * k2;
+      nz = a.z * k1 + b.z * k2;
+    }
+    const r = baseRadius + Math.sin(t * Math.PI) * maxLift;
+    out[i * 3] = nx * r;
+    out[i * 3 + 1] = ny * r;
+    out[i * 3 + 2] = nz * r;
+  }
+  return out;
+}
+
+/**
+ * Converts a polyline of {lat, lng} waypoints directly into a packed Float32Array
+ * of 3D LineSegments pairs at the given sphere radius.
+ */
+export function buildSurfacePolylinePositions(
+  path: Array<{ lat: number; lng: number }>,
+  radius = GLOBE_RADIUS + 0.3
+): Float32Array {
+  if (path.length < 2) return new Float32Array(0);
+  const out = new Float32Array((path.length - 1) * 6);
+  let ptr = 0;
+  for (let i = 0; i < path.length - 1; i++) {
+    const p1 = latLngToVec3(path[i].lat, path[i].lng, radius);
+    const p2 = latLngToVec3(path[i + 1].lat, path[i + 1].lng, radius);
+    out[ptr++] = p1.x;
+    out[ptr++] = p1.y;
+    out[ptr++] = p1.z;
+    out[ptr++] = p2.x;
+    out[ptr++] = p2.y;
+    out[ptr++] = p2.z;
+  }
+  return out;
+}
+
+export interface WorldBorderGeoJson {
+  type: 'FeatureCollection';
+  features: Array<{
+    type: 'Feature';
+    id?: string;
+    properties?: { name?: string };
+    geometry?: {
+      type: 'Polygon' | 'MultiPolygon';
+      coordinates: number[][][] | number[][][][];
+    } | null;
+  }>;
+}
+
+/**
+ * Flattens a GeoJSON world borders FeatureCollection into a single Float32Array
+ * of 3D LineSegments vertices for single-draw-call rendering on the 3D globe.
+ */
+export function extractCountryBorderSegments(
+  geoJson: WorldBorderGeoJson,
+  radius = GLOBE_RADIUS + 0.28
+): Float32Array {
+  const coords: number[] = [];
+  const pushRing = (ring: number[][]) => {
+    for (let i = 0; i < ring.length - 1; i++) {
+      const p1 = ring[i];
+      const p2 = ring[i + 1];
+      if (!p1 || !p2 || p1.length < 2 || p2.length < 2) continue;
+      // Avoid anti-meridian horizontal wrap artifacts
+      if (Math.abs(p1[0] - p2[0]) > 180) continue;
+      const v1 = latLngToVec3(p1[1], p1[0], radius);
+      const v2 = latLngToVec3(p2[1], p2[0], radius);
+      coords.push(v1.x, v1.y, v1.z, v2.x, v2.y, v2.z);
+    }
+  };
+
+  for (const feat of geoJson.features || []) {
+    const geom = feat.geometry;
+    if (!geom) continue;
+    if (geom.type === 'Polygon') {
+      const rings = geom.coordinates as number[][][];
+      for (const r of rings) pushRing(r);
+    } else if (geom.type === 'MultiPolygon') {
+      const polys = geom.coordinates as number[][][][];
+      for (const poly of polys) {
+        for (const r of poly) pushRing(r);
+      }
+    }
+  }
+  return new Float32Array(coords);
+}
+
+/**
+ * Visually compresses real altitudes for clear 3D tactical reading:
+ * - Sea / Ground / Trains / Infrastructure sit flush on sphere surface
+ * - Flights elevate modestly above clouds (1.2 - 3.6 units)
+ * - Satellites sit in realistic orbital shells (11 - 29 units)
+ */
+export function computeScaledAltitudeRadius(
+  domain: 'FLT' | 'MIL' | 'SEA' | 'SUB' | 'SAT' | 'TRN' | 'REF',
+  altitudeLabel?: string
+): number {
+  if (domain === 'SAT') {
+    const num = parseFloat((altitudeLabel || '').replace(/[^\d.]/g, ''));
+    if (Number.isFinite(num) && num > 100) {
+      // Compress 400 km (ISS) -> +11, 2000 km -> +18, 20000+ km (GPS/GEO) -> +28
+      return GLOBE_RADIUS + Math.min(28, 8 + Math.log10(num) * 5.2);
+    }
+    return GLOBE_RADIUS + 13;
+  }
+  if (domain === 'FLT' || domain === 'MIL') {
+    const ft = parseFloat((altitudeLabel || '').replace(/[^\d.]/g, ''));
+    if (Number.isFinite(ft) && ft > 0) {
+      return GLOBE_RADIUS + 1.0 + Math.min(3.2, (ft / 45000) * 3.0);
+    }
+    return GLOBE_RADIUS + 2.1;
+  }
+  if (domain === 'SUB') return GLOBE_RADIUS + 0.15;
+  return GLOBE_RADIUS + 0.45;
+}

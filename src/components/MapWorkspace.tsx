@@ -145,6 +145,7 @@ import {
 import { WorldCountryDetailPanel } from './WorldCountryDetailPanel';
 import { WorldRailExplorerPanel } from './WorldRailExplorerPanel';
 import { WorldAirlineExplorerPanel } from './WorldAirlineExplorerPanel';
+import { GothamGlobe3D } from './GothamGlobe3D';
 import {
   WORLD_RAIL_STATIONS,
   RAIL_TYPE_BY_ID,
@@ -1181,6 +1182,7 @@ export function MapWorkspace({
   const [selectedRailStation, setSelectedRailStation] = useState<WorldRailStation | null>(null);
   const [airlineExplorerOpen, setAirlineExplorerOpen] = useState(false);
   const [selectedAirlineHub, setSelectedAirlineHub] = useState<WorldAirlineHub | null>(null);
+  const [gotham3dMode, setGotham3dMode] = useState(false);
 
   const handleSelectRiver = useCallback(
     (river: StrategicRiver, midPoint: { lat: number; lng: number }) => {
@@ -2610,7 +2612,7 @@ export function MapWorkspace({
       {/* Main Satellite Map Canvas */}
       <div className="flex-1 relative min-h-[380px] bg-slate-900 overflow-hidden">
         {/* Top Control Bar with Clean Dropdowns & Full Map View Toggle */}
-        <div className="absolute top-2 left-2 right-2 z-20 flex flex-wrap items-center justify-between gap-1 pointer-events-none" ref={dropdownRef}>
+        <div className={`${gotham3dMode ? 'hidden' : 'flex'} absolute top-2 left-2 right-2 z-20 flex-wrap items-center justify-between gap-1 pointer-events-none`} ref={dropdownRef}>
           {/* Left Group: Compact Responsive Control Bar */}
           <div className="pointer-events-auto flex flex-wrap items-center gap-1 max-w-full">
             <button
@@ -2663,6 +2665,30 @@ export function MapWorkspace({
             >
               <Globe2 className="h-3 w-3 text-teal-300 shrink-0" />
               <span>{cameraTilt >= 15 ? `3D ${cameraTilt}°` : '3D'}</span>
+            </button>
+
+            {/* Free $0 Palantir Gotham-Style 3D Interactive Operating Picture Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !gotham3dMode;
+                setGotham3dMode(next);
+                onNotify(
+                  next
+                    ? 'Launched Gaia 3D Operating Picture ($0 Free WebGL) with 3D DEM terrain & HD telemetry.'
+                    : 'Returned to 2D GEOINT map.'
+                );
+              }}
+              title="Toggle Gaia 3D interactive operating picture ($0 Free WebGL — 3D DEM terrain, HD telemetry, rail, air & quakes)"
+              aria-label="Toggle Gotham 3D globe"
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold border shadow-sm transition-colors whitespace-nowrap ${
+                gotham3dMode
+                  ? 'bg-cyan-700 text-white border-cyan-300'
+                  : 'bg-[#0B1220]/90 text-cyan-300 border-cyan-500/50 hover:bg-cyan-950/70'
+              }`}
+            >
+              <Globe2 className="h-3 w-3 shrink-0" />
+              <span>Gaia 3D</span>
             </button>
 
             {/* One-Click Show/Hide All Live Targets */}
@@ -3884,8 +3910,65 @@ export function MapWorkspace({
           onCloseExternal={() => setShowLayerMatrix(false)}
         />
 
-        {/* Map Component or Interactive Tactical Radar Fallback */}
-        {showTacticalRadar ? (
+        {/* Map Component, Gotham 3D Operating Picture ($0 Free WebGL), or Tactical Radar Fallback */}
+        {gotham3dMode ? (
+          <GothamGlobe3D
+            assets={filteredRealtimeAssets}
+            pins={visiblePins}
+            earthquakes={liveEarthquakes}
+            showEarthquakes={showEarthquakesLayer}
+            railCorridors={visibleRailCorridors}
+            activeGisLayers={activeGisLayers}
+            activeSubLayers={activeSubLayers}
+            initialCenter={cameraCenter}
+            onExitTo2D={(focus) => {
+              setGotham3dMode(false);
+              if (focus) {
+                setCameraCenter({ lat: focus.lat, lng: focus.lng });
+                if (focus.zoom) setCameraZoom(focus.zoom);
+              }
+            }}
+            onSelectAsset={(asset) => {
+              setSelectedPinId(null);
+              setSelectedGisFeature(null);
+              setSelectedWorldCountry(null);
+              setSelectedAssetId(asset.id);
+            }}
+            onSelectPin={(pinId) => {
+              setSelectedAssetId(null);
+              setSelectedGisFeature(null);
+              setSelectedWorldCountry(null);
+              setSelectedPinId(pinId);
+            }}
+            onSelectWorldCountry={(c) => {
+              setSelectedGisFeature(null);
+              setSelectedAssetId(null);
+              setSelectedPinId(null);
+              setSelectedWorldCountry(c);
+            }}
+            onSelectRailStation={(st) => {
+              setSelectedWorldCountry(null);
+              setSelectedGisFeature(null);
+              setAirlineExplorerOpen(false);
+              setSelectedRailStation(st);
+              setRailExplorerOpen(true);
+            }}
+            onSelectAirlineHub={(hub) => {
+              setSelectedWorldCountry(null);
+              setSelectedGisFeature(null);
+              setRailExplorerOpen(false);
+              setSelectedAirlineHub(hub);
+              setAirlineExplorerOpen(true);
+            }}
+            onSelectGisFeature={(f) => {
+              setSelectedWorldCountry(null);
+              setSelectedAssetId(null);
+              setSelectedPinId(null);
+              setSelectedGisFeature(f);
+            }}
+            onNotify={onNotify}
+          />
+        ) : showTacticalRadar ? (
           <TacticalRadarFallback
             assets={filteredRealtimeAssets}
             totalAssetsCount={realtimeAssets.length}
@@ -5433,7 +5516,7 @@ export function MapWorkspace({
         )}
 
         {/* Smooth Floating GPS Live Dock */}
-        {isGpsTracking && (
+        {isGpsTracking && !gotham3dMode && (
           <div className="absolute bottom-14 left-3 z-20 bg-[#0B1220]/95 backdrop-blur-md border border-sky-500/40 rounded-xl shadow-xl px-3 py-2 text-[10px] font-mono text-slate-200 flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-sky-300 font-bold">
               <span className="h-2 w-2 rounded-full bg-sky-400 animate-pulse" />
@@ -5487,7 +5570,7 @@ export function MapWorkspace({
         )}
 
         {/* Executive Bottom Coordinate & Telemetry Readout Bar */}
-        <div className="hidden sm:flex items-center gap-2.5 px-3.5 py-2 bg-[#0B1220]/94 backdrop-blur-md border border-[#1E293B] rounded-xl shadow-lg text-[11px] font-mono text-slate-200 tabular-nums absolute bottom-3 left-3 z-20">
+        <div className={`${gotham3dMode ? 'hidden' : 'hidden sm:flex'} items-center gap-2.5 px-3.5 py-2 bg-[#0B1220]/94 backdrop-blur-md border border-[#1E293B] rounded-xl shadow-lg text-[11px] font-mono text-slate-200 tabular-nums absolute bottom-3 left-3 z-20`}>
           <button
             type="button"
             onClick={() => {

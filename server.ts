@@ -171,6 +171,90 @@ async function startServer() {
     }
   });
 
+  // Free $0 Gaia 3D Terrain DEM (AWS Mapzen Terrarium) & Open Basemap Tile Proxy
+  const gaiaTileCache = new Map<string, { buf: Buffer; contentType: string; expiresAt: number }>();
+  const GAIA_ALLOWED_LAYERS = new Set(['terrarium', 'satellite', 'dark', 'topo']);
+  const GAIA_MAX_CACHE = 900;
+  const GAIA_TILE_TTL_MS = 12 * 60 * 60 * 1000;
+  let gaiaSubIdx = 0;
+
+  app.get('/api/geoint/gaia-tiles/:layer/:z/:x/:y.png', async (req: Request, res: Response) => {
+    const layer = String(req.params.layer || '').toLowerCase();
+    const z = Number.parseInt(String(req.params.z), 10);
+    const x = Number.parseInt(String(req.params.x), 10);
+    const y = Number.parseInt(String(req.params.y), 10);
+
+    if (
+      !GAIA_ALLOWED_LAYERS.has(layer) ||
+      !Number.isInteger(z) ||
+      z < 0 ||
+      z > 14 ||
+      !Number.isInteger(x) ||
+      !Number.isInteger(y)
+    ) {
+      res.status(400).end();
+      return;
+    }
+
+    const maxCoord = (1 << z) - 1;
+    if (y < 0 || y > maxCoord) {
+      res.status(204).end();
+      return;
+    }
+    const wrappedX = ((x % (maxCoord + 1)) + (maxCoord + 1)) % (maxCoord + 1);
+    const cacheKey = `${layer}/${z}/${wrappedX}/${y}`;
+    const now = Date.now();
+    const hit = gaiaTileCache.get(cacheKey);
+    if (hit && hit.expiresAt > now) {
+      gaiaTileCache.delete(cacheKey);
+      gaiaTileCache.set(cacheKey, hit);
+      res.setHeader('Content-Type', hit.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=43200');
+      res.status(200).send(hit.buf);
+      return;
+    }
+
+    const sub = ['a', 'b', 'c'][gaiaSubIdx++ % 3];
+    let upstreamUrl = '';
+    if (layer === 'terrarium') {
+      upstreamUrl = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${wrappedX}/${y}.png`;
+    } else if (layer === 'satellite') {
+      upstreamUrl = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${wrappedX}`;
+    } else if (layer === 'dark') {
+      upstreamUrl = `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${z}/${y}/${wrappedX}`;
+    } else {
+      upstreamUrl = `https://${sub}.tile.opentopomap.org/${z}/${wrappedX}/${y}.png`;
+    }
+
+    try {
+      const upstream = await fetch(upstreamUrl, {
+        headers: {
+          'User-Agent': 'MeridianDesk-GeoResearch/2.0 (public geographic research)',
+          Accept: 'image/png,image/jpeg,image/*;q=0.8',
+        },
+        signal: AbortSignal.timeout(9500),
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status === 404 ? 204 : 502).end();
+        return;
+      }
+      const contentType = upstream.headers.get('content-type') || (layer === 'satellite' ? 'image/jpeg' : 'image/png');
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (buf.length > 0 && buf.length < 3 * 1024 * 1024) {
+        gaiaTileCache.set(cacheKey, { buf, contentType, expiresAt: now + GAIA_TILE_TTL_MS });
+        if (gaiaTileCache.size > GAIA_MAX_CACHE) {
+          const oldestKey = gaiaTileCache.keys().next().value;
+          if (oldestKey) gaiaTileCache.delete(oldestKey);
+        }
+      }
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=43200');
+      res.status(200).send(buf);
+    } catch {
+      res.status(502).end();
+    }
+  });
+
   app.all('/api/*', async (req: Request, res: Response) => {
     let parsedBody: Record<string, unknown> = {};
     if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {

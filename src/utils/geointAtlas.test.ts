@@ -331,3 +331,146 @@ test('All 10 airline types, global hubs, ADS-B phase classifier, and OSM aeroway
   assert.equal(classifyOsmAerowayType({ aeroway: 'aerodrome', 'aerodrome:type': 'international' }), 'International Airport');
   assert.equal(classifyOsmAerowayType({ aeroway: 'airstrip' }), 'Airstrip / Glider');
 });
+
+test('Gotham 3D globe spherical math, arcs, border extraction, and altitude scaling work accurately', async () => {
+  const {
+    GLOBE_RADIUS,
+    GOTHAM_CAMERA_PRESETS,
+    latLngToVec3,
+    vec3ToLatLng,
+    geodesicKm,
+    buildGreatCircleArcPoints,
+    extractCountryBorderSegments,
+    computeScaledAltitudeRadius,
+  } = await import('./gothamGlobeMath');
+
+  // Round-trip spherical conversion
+  const testPts = [
+    { lat: 0, lng: 0 },
+    { lat: 28.6139, lng: 77.209 },
+    { lat: 51.47, lng: -0.4543 },
+    { lat: -33.8688, lng: 151.2093 },
+    { lat: 40.7128, lng: -74.006 },
+  ];
+  for (const pt of testPts) {
+    const v = latLngToVec3(pt.lat, pt.lng, GLOBE_RADIUS);
+    const len = Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    assert.ok(Math.abs(len - GLOBE_RADIUS) < 1e-6, `Expected radius ${GLOBE_RADIUS}, got ${len}`);
+    const back = vec3ToLatLng(v.x, v.y, v.z);
+    assert.ok(Math.abs(back.lat - pt.lat) < 0.01, `Lat mismatch for ${pt.lat}`);
+    assert.ok(Math.abs(back.lng - pt.lng) < 0.01, `Lng mismatch for ${pt.lng}`);
+  }
+
+  // Geodesic distance London -> New York (~5,570 km)
+  const dLhrJfk = geodesicKm(51.47, -0.4543, 40.6413, -73.7781);
+  assert.ok(dLhrJfk > 5400 && dLhrJfk < 5700, `Unexpected LHR-JFK distance: ${dLhrJfk}`);
+
+  // Great-circle arc lifts cleanly above sphere surface at midpoint
+  const arc = buildGreatCircleArcPoints(51.47, -0.4543, 40.6413, -73.7781, GLOBE_RADIUS, 10, 20);
+  assert.equal(arc.length, 21 * 3);
+  const midIdx = 10 * 3;
+  const midR = Math.sqrt(arc[midIdx] ** 2 + arc[midIdx + 1] ** 2 + arc[midIdx + 2] ** 2);
+  assert.ok(midR > GLOBE_RADIUS + 9.5, `Expected lifted midpoint > ${GLOBE_RADIUS + 9.5}, got ${midR}`);
+
+  // GeoJSON border segment flattening
+  const segs = extractCountryBorderSegments({
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]],
+        },
+      },
+    ],
+  });
+  assert.equal(segs.length, 4 * 6); // 4 edges * 2 vertices * 3 floats
+
+  // Altitude compression orders sea < flight < satellite
+  assert.ok(computeScaledAltitudeRadius('SEA') < computeScaledAltitudeRadius('FLT', '36000 ft'));
+  assert.ok(computeScaledAltitudeRadius('FLT', '36000 ft') < computeScaledAltitudeRadius('SAT', '408 km'));
+  assert.ok(GOTHAM_CAMERA_PRESETS.length >= 5);
+});
+
+test('Gaia 3D terrain DEM decoding, Mercator curved terrain patch, orbital propagation & geodesic rings work accurately', async () => {
+  const {
+    decodeTerrariumElevationMeters,
+    latToMercatorNormY,
+    mercatorNormYToLat,
+    latLngToMercatorTile,
+    mercatorTileBounds,
+    sampleEquirectangularHeight,
+    elevationToSceneRadialOffset,
+    buildCurvedMercatorTilePatch,
+    propagateOrbitalPosition,
+    computeGeodesicCircleSegments,
+    computeSubSolarPoint,
+    computeAzimuthDeg,
+  } = await import('./gaiaTerrainMath');
+
+  // 1. Terrarium RGB decoding (sea level = 0m, Everest = +8848m, Mariana = -9728m)
+  assert.equal(decodeTerrariumElevationMeters(128, 0, 0), 0);
+  const everest = decodeTerrariumElevationMeters(162, 144, 0);
+  assert.ok(Math.abs(everest - 8848) < 1, `Expected 8848m, got ${everest}`);
+  assert.equal(decodeTerrariumElevationMeters(90, 0, 0), -9728);
+
+  // 2. Web Mercator norm Y round-trip & tile bounds
+  for (const lat of [-60, -23.5, 0, 28.6, 51.5, 72]) {
+    const ny = latToMercatorNormY(lat);
+    const back = mercatorNormYToLat(ny);
+    assert.ok(Math.abs(back - lat) < 1e-6, `Mercator round-trip mismatch at ${lat}: ${back}`);
+  }
+  const delTile = latLngToMercatorTile(28.6139, 77.209, 5);
+  assert.equal(delTile.z, 5);
+  const bounds = mercatorTileBounds(5, delTile.x, delTile.y);
+  assert.ok(bounds.south <= 28.6139 && bounds.north >= 28.6139);
+  assert.ok(bounds.west <= 77.209 && bounds.east >= 77.209);
+
+  // 3. Equirectangular DEM bilinear sampling & curved 3D terrain relief displacement
+  const demGrid = new Float32Array(4 * 3);
+  demGrid.fill(0);
+  demGrid[1 * 4 + 2] = 4000;
+  const sampledMid = sampleEquirectangularHeight(demGrid, 4, 3, 0, 0);
+  assert.ok(sampledMid > 1000 && sampledMid <= 4000, `Unexpected sampled height: ${sampledMid}`);
+
+  const flatPatch = buildCurvedMercatorTilePatch(4, 11, 6, null, 0, 4, 4, 100);
+  const mountainElev = new Float32Array(9).fill(6000);
+  const mountainPatch = buildCurvedMercatorTilePatch(4, 11, 6, mountainElev, 3, 4, 4, 100);
+  assert.equal(mountainPatch.positions.length, 25 * 3);
+  const flatR = Math.hypot(flatPatch.positions[0], flatPatch.positions[1], flatPatch.positions[2]);
+  const peakR = Math.hypot(mountainPatch.positions[0], mountainPatch.positions[1], mountainPatch.positions[2]);
+  assert.ok(peakR - flatR > 1.2, `Expected mountain displacement > 1.2 units, got ${peakR - flatR}`);
+  assert.ok(elevationToSceneRadialOffset(8848, 4) > elevationToSceneRadialOffset(1000, 4));
+
+  // 4. Analytical CelesTrak Keplerian orbital propagation (ISS inclination ~51.64 deg, alt ~410-430 km)
+  const iss = propagateOrbitalPosition(
+    {
+      OBJECT_NAME: 'ISS (ZARYA)',
+      NORAD_CAT_ID: 25544,
+      EPOCH: '2026-12-30T12:00:00.000Z',
+      MEAN_MOTION: 15.495,
+      ECCENTRICITY: 0.0004,
+      INCLINATION: 51.64,
+      RA_OF_ASC_NODE: 120.5,
+      ARG_OF_PERICENTER: 45.2,
+      MEAN_ANOMALY: 180.0,
+    },
+    new Date('2026-12-30T12:15:00.000Z')
+  );
+  assert.ok(iss !== null);
+  assert.ok(iss.lat >= -52.5 && iss.lat <= 52.5, `ISS lat out of orbital inclination: ${iss.lat}`);
+  assert.ok(iss.altitudeKm > 380 && iss.altitudeKm < 470, `Unexpected ISS alt: ${iss.altitudeKm}`);
+  assert.ok(iss.velocityKms > 7.4 && iss.velocityKms < 7.9, `Unexpected ISS velocity: ${iss.velocityKms}`);
+
+  // 5. Geodesic range ring geometry, UTC sub-solar point & azimuth
+  const ring = computeGeodesicCircleSegments(28.6139, 77.209, 250, 100.3, 32);
+  assert.equal(ring.length, 32 * 6);
+  const sun = computeSubSolarPoint(new Date('2026-06-21T12:00:00.000Z'));
+  assert.ok(sun.lat > 20 && sun.lat < 24, `Summer solstice declination ~23.4N, got ${sun.lat}`);
+  assert.ok(Math.abs(sun.lng) < 5, `UTC noon sun should sit near Prime Meridian, got ${sun.lng}`);
+  const azEast = computeAzimuthDeg(0, 0, 0, 10);
+  assert.ok(Math.abs(azEast - 90) < 0.5, `Expected due east azimuth ~90, got ${azEast}`);
+});
+
+

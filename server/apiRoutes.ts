@@ -1,6 +1,11 @@
 import { GoogleGenAI } from '@google/genai/web';
 import { computeOrbitalTrack, type TleRecord } from '../src/utils/orbital';
 import {
+  buildOrbitalGroundTrack,
+  propagateOrbitalPosition,
+  type CelesTrakGpRecord,
+} from '../src/utils/gaiaTerrainMath';
+import {
   getAlertProviderConfig,
   getAlertStatus,
   sendDailyIntelAlerts,
@@ -4850,6 +4855,199 @@ Return JSON object with "fieldsJson" as a JSON-stringified object containing app
         data: { error: `Overpass aviation query failed: ${err instanceof Error ? err.message : 'network error'}` },
       };
     }
+  }
+
+  // GET /api/geoint/world-borders — Free public-domain GeoJSON country boundaries ($0, no API key) for 3D Gotham globe
+  if (method === 'GET' && pathname === '/api/geoint/world-borders') {
+    const cacheKey = 'geoint-world-borders-v1';
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+    try {
+      const resp = await fetch(
+        'https://raw.githubusercontent.com/johan/world.geo.json/master/countries.geo.json',
+        {
+          headers: { 'User-Agent': 'MeridianDesk-GeoResearch/2.0' },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const geoJson = (await resp.json()) as Record<string, unknown>;
+      setCachedAiJson(cacheKey, geoJson, 24 * 60 * 60 * 1000);
+      return { status: 200, data: geoJson };
+    } catch (err) {
+      return {
+        status: 502,
+        data: { error: `Unable to fetch free world borders GeoJSON: ${err instanceof Error ? err.message : 'network error'}` },
+      };
+    }
+  }
+
+  // GET /api/geoint/gaia-telemetry — $0 High-Density Live Swarm (Global Military + 6 Aviation Hubs ADS-B + 5 CelesTrak Constellations)
+  if (method === 'GET' && pathname === '/api/geoint/gaia-telemetry') {
+    const cacheKey = 'geoint-gaia-telemetry-v1';
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+
+    const now = new Date();
+    const aircraftMap = new Map<
+      string,
+      {
+        id: string;
+        callsign: string;
+        lat: number;
+        lng: number;
+        heading: number;
+        speedKnots: number;
+        altitudeFeet: number;
+        military: boolean;
+        aircraftType: string;
+        registration: string;
+        squawk: string;
+        source: string;
+      }
+    >();
+
+    const adsbCorridors = [
+      { label: 'Global Military', url: 'https://api.adsb.lol/v2/mil', military: true },
+      { label: 'North Europe', url: 'https://api.adsb.lol/v2/lat/51.5/lon/2.0/dist/250', military: false },
+      { label: 'US East', url: 'https://api.adsb.lol/v2/lat/40.6/lon/-74.0/dist/250', military: false },
+      { label: 'Middle East', url: 'https://api.adsb.lol/v2/lat/25.2/lon/55.3/dist/250', military: false },
+      { label: 'South Asia', url: 'https://api.adsb.lol/v2/lat/28.5/lon/77.2/dist/250', military: false },
+      { label: 'SE Asia', url: 'https://api.adsb.lol/v2/lat/1.35/lon/103.9/dist/250', military: false },
+      { label: 'East Asia', url: 'https://api.adsb.lol/v2/lat/35.5/lon/139.7/dist/250', military: false },
+    ];
+
+    const satGroups = [
+      { label: 'Space Stations', group: 'stations', limit: 15 },
+      { label: 'GPS Ops', group: 'gps-ops', limit: 32 },
+      { label: 'Galileo', group: 'galileo', limit: 28 },
+      { label: 'Weather / EO', group: 'weather', limit: 45 },
+      { label: 'Starlink LEO', group: 'starlink', limit: 110 },
+    ];
+
+    const adsbPromise = Promise.all(
+      adsbCorridors.map(async (c) => {
+        try {
+          const resp = await fetch(c.url, {
+            headers: { 'User-Agent': 'MeridianDesk-GeoResearch/2.0' },
+            signal: AbortSignal.timeout(7000),
+          });
+          if (!resp.ok) return [] as Array<{ corridor: typeof c; ac: Record<string, unknown> }>;
+          const json = (await resp.json()) as { ac?: Array<Record<string, unknown>> };
+          const list = Array.isArray(json?.ac) ? json.ac : [];
+          return list.map((ac) => ({ corridor: c, ac }));
+        } catch {
+          return [];
+        }
+      })
+    );
+
+    const satPromise = Promise.all(
+      satGroups.map(async (sg) => {
+        try {
+          const url = `https://celestrak.org/NORAD/elements/gp.php?GROUP=${encodeURIComponent(sg.group)}&FORMAT=json`;
+          const resp = await fetch(url, {
+            headers: { 'User-Agent': 'MeridianDesk-GeoResearch/2.0' },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!resp.ok) return [] as Array<{ sg: typeof sg; rec: CelesTrakGpRecord }>;
+          const arr = (await resp.json()) as unknown;
+          if (!Array.isArray(arr)) return [];
+          const out: Array<{ sg: typeof sg; rec: CelesTrakGpRecord }> = [];
+          const stride = Math.max(1, Math.floor(arr.length / sg.limit));
+          for (let i = 0; i < arr.length && out.length < sg.limit; i += stride) {
+            out.push({ sg, rec: arr[i] as CelesTrakGpRecord });
+          }
+          return out;
+        } catch {
+          return [];
+        }
+      })
+    );
+
+    const [adsbBatches, satBatches] = await Promise.all([adsbPromise, satPromise]);
+
+    for (const batch of adsbBatches) {
+      for (const { corridor, ac } of batch) {
+        if (aircraftMap.size >= 1250) break;
+        const hex = String(ac.hex || '').trim().toLowerCase();
+        const lat = Number(ac.lat);
+        const lng = Number(ac.lon);
+        if (!hex || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        if (aircraftMap.has(hex) && !corridor.military) continue;
+        const callsign = String(ac.flight || '').trim() || hex.toUpperCase();
+        const altRaw = ac.alt_baro === 'ground' ? 0 : Number(ac.alt_baro ?? ac.alt_geom ?? 0);
+        const heading = Number(ac.track ?? ac.true_heading ?? 0);
+        const speedKnots = Number(ac.gs ?? 0);
+        const dbFlags = Number(ac.dbFlags ?? 0);
+        const isMil = corridor.military || (dbFlags & 1) === 1;
+        aircraftMap.set(hex, {
+          id: `gaia-ac-${hex}`,
+          callsign,
+          lat,
+          lng,
+          heading: Number.isFinite(heading) ? heading : 0,
+          speedKnots: Number.isFinite(speedKnots) ? Math.round(speedKnots) : 0,
+          altitudeFeet: Number.isFinite(altRaw) ? Math.max(0, Math.round(altRaw)) : 0,
+          military: isMil,
+          aircraftType: String(ac.t || 'Unknown'),
+          registration: String(ac.r || '—'),
+          squawk: String(ac.squawk || '—'),
+          source: `ADSB.lol (${corridor.label})`,
+        });
+      }
+    }
+
+    const satellites: Array<{
+      id: string;
+      name: string;
+      noradId: number;
+      constellation: string;
+      lat: number;
+      lng: number;
+      altitudeKm: number;
+      velocityKms: number;
+      inclinationDeg: number;
+      orbitTrack: Array<{ lat: number; lng: number }>;
+      source: string;
+    }> = [];
+    const seenNorad = new Set<number>();
+
+    for (const batch of satBatches) {
+      for (const { sg, rec } of batch) {
+        const norad = Number(rec.NORAD_CAT_ID);
+        if (!Number.isFinite(norad) || seenNorad.has(norad)) continue;
+        const state = propagateOrbitalPosition(rec, now);
+        if (!state) continue;
+        seenNorad.add(norad);
+        const orbitTrack =
+          satellites.length < 48 || sg.group === 'stations' ? buildOrbitalGroundTrack(rec, now, 32) : [];
+        satellites.push({
+          id: `gaia-sat-${norad}`,
+          name: String(rec.OBJECT_NAME || `NORAD ${norad}`).trim(),
+          noradId: norad,
+          constellation: sg.label,
+          lat: state.lat,
+          lng: state.lng,
+          altitudeKm: state.altitudeKm,
+          velocityKms: state.velocityKms,
+          inclinationDeg: state.inclinationDeg,
+          orbitTrack,
+          source: `CelesTrak NORAD (${sg.group})`,
+        });
+      }
+    }
+
+    const aircraft = Array.from(aircraftMap.values());
+    const payload = {
+      fetchedAtUtc: now.toISOString(),
+      aircraftCount: aircraft.length,
+      satelliteCount: satellites.length,
+      aircraft,
+      satellites,
+    };
+    setCachedAiJson(cacheKey, payload, 60 * 1000);
+    return { status: 200, data: payload };
   }
 
   return {
