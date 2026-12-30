@@ -33,6 +33,7 @@ import {
   detectContradictions,
   formatProvenanceCitation,
 } from '../utils/analytics';
+import { computeMissingProvenance } from '../utils/analysisEngine';
 import {
   parseCsvTable,
   semanticPassageSearch,
@@ -40,6 +41,7 @@ import {
 } from '../utils/intelEngines';
 import { InlineTranslateButton } from './InlineTranslateButton';
 import { AiAutofillBar } from './AiAutofillBar';
+import { AiDraftNotice } from './AiDraftNotice';
 import { SectionMasthead, SegmentedDistributionGraphic } from './ExecutiveGraphics';
 
 interface ResearchLibraryViewProps {
@@ -49,6 +51,7 @@ interface ResearchLibraryViewProps {
   auditLog: AuditEntry[];
   onAddItem: (item: Omit<ResearchItem, 'id' | 'createdAt' | 'updatedAt'>) => void;
   onDeleteItem: (id: string) => void;
+  onSendToInvestigation?: (item: ResearchItem) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -70,6 +73,7 @@ export function ResearchLibraryView({
   auditLog,
   onAddItem,
   onDeleteItem,
+  onSendToInvestigation,
   onNotify,
 }: ResearchLibraryViewProps) {
   const [tab, setTab] = useState<LibraryTab>('archive');
@@ -827,6 +831,11 @@ export function ResearchLibraryView({
                 {(() => {
                   const freshness = assessSourceFreshness(item.updatedAt || item.createdAt);
                   const reliability = computeEvidenceReliabilityScore(item.evidenceClass, item.sourceUrl || item.citationAuthor, freshness);
+                  const missingProv = computeMissingProvenance({
+                    source: item.sourceUrl?.trim() || item.projectTag?.trim() || 'Unrecorded',
+                    dateStr: item.citationYear?.trim() || item.updatedAt?.slice(0, 10) || '',
+                    author: item.citationAuthor,
+                  });
                   const freshClass =
                     freshness.tone === 'emerald'
                       ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
@@ -854,6 +863,17 @@ export function ResearchLibraryView({
                             <span className="px-1.5 py-0.5 rounded border border-[#0F4C5C]/20 bg-[#0F4C5C]/5 text-[#0F4C5C]">
                               Reliability {reliability.score}/100 ({reliability.band})
                             </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded border ${
+                                missingProv.length === 0
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                  : 'border-amber-200 bg-amber-50 text-amber-900'
+                              }`}
+                            >
+                              {missingProv.length === 0
+                                ? 'Provenance Complete'
+                                : `Missing: ${missingProv.join(', ')}`}
+                            </span>
                             <button
                               type="button"
                               onClick={() => {
@@ -868,6 +888,16 @@ export function ResearchLibraryView({
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                          {onSendToInvestigation && (
+                            <button
+                              type="button"
+                              onClick={() => onSendToInvestigation(item)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border border-[#0F4C5C] bg-[#0F4C5C] text-white hover:bg-[#0A3642] whitespace-nowrap"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Send to Investigation
+                            </button>
+                          )}
                           <InlineTranslateButton
                             text={`${item.title}\n\nFacts: ${item.facts}\nAssumptions: ${item.assumptions}`}
                             compact
@@ -1005,6 +1035,7 @@ export function ResearchLibraryView({
 
                 {cardAiById[item.id] && (
                   <div className="p-3.5 rounded-md bg-slate-50 border border-slate-300 space-y-2 text-xs">
+                    <AiDraftNotice compact isAiGeneratedFallback />
                     <div className="flex items-center justify-between gap-2">
                       <p className="font-semibold text-slate-900 flex items-center gap-1.5">
                         <Sparkles className="h-3.5 w-3.5 text-[#0F4C5C]" />
@@ -1168,6 +1199,7 @@ export function ResearchLibraryView({
 
           {ingestResult && (
             <div className="border border-[#0F4C5C]/25 bg-[#F8FAFC] rounded-lg p-5 space-y-4">
+              <AiDraftNotice compact isAiGeneratedFallback />
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="font-display text-sm font-semibold text-slate-900">
@@ -1309,6 +1341,7 @@ export function ResearchLibraryView({
 
             {semAiHits.length > 0 && (
               <div className="space-y-2.5 pt-2">
+                <AiDraftNotice compact isAiGeneratedFallback />
                 <p className="font-mono text-[11px] uppercase tracking-wider text-[#0F4C5C]">
                   Deep Semantic Passages ({semAiHits.length})
                 </p>
@@ -1424,8 +1457,11 @@ export function ResearchLibraryView({
             )}
 
             {aiAnswer && (
-              <div className="p-5 bg-[#F8F9FA] border border-[#E2E6EA] rounded-lg text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
-                {aiAnswer}
+              <div className="space-y-2.5">
+                <AiDraftNotice compact isAiGeneratedFallback />
+                <div className="p-5 bg-[#F8F9FA] border border-[#E2E6EA] rounded-lg text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                  {aiAnswer}
+                </div>
               </div>
             )}
           </div>

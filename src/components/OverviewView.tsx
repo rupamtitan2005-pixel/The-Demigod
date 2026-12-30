@@ -34,6 +34,8 @@ interface OverviewViewProps {
   onSelectCountry: (countryId: string) => void;
   onJumpToMap: (lat: number, lng: number, label: string) => void;
   onOpenSearch: () => void;
+  onSelectInvestigation?: (id: string) => void;
+  onOpenReportForInvestigation?: (invId: string) => void;
   onAckAlert: (alertId: string) => void;
   onDeleteAlert: (alertId: string) => void;
   onToggleTask: (taskId: string) => void;
@@ -57,7 +59,7 @@ const DESK_MODULES: Array<{
   { num: '02', title: 'OSINT Centre', subtitle: 'Sources and collection', section: 'osint', osintTab: 'admiralty', icon: Radar },
   { num: '03', title: 'GEOINT Laboratory', subtitle: 'Maps, 3D tilt & Google Earth', section: 'maps', icon: Compass },
   { num: '04', title: 'Country Intelligence', subtitle: 'Dossiers and comparison', section: 'countries', icon: Globe2 },
-  { num: '05', title: 'Analysis Centre', subtitle: 'Evidence and judgments', section: 'analysis', labTab: 'compare', icon: Scale },
+  { num: '05', title: 'Analysis Engine', subtitle: 'Evidence & structured hypotheses', section: 'analysis', labTab: 'engine', icon: Scale },
   { num: '06', title: 'Network Analysis', subtitle: 'Relationships and dependencies', section: 'analysis', labTab: 'risk', icon: Network },
   { num: '07', title: 'Forecasting', subtitle: 'Scenarios and indicators', section: 'analysis', labTab: 'scenarios', icon: TrendingUp },
   { num: '08', title: 'Knowledge Graph', subtitle: 'Connected research', section: 'osint', osintTab: 'graph', icon: GitFork },
@@ -72,6 +74,8 @@ export function OverviewView({
   onSelectCountry,
   onJumpToMap,
   onOpenSearch,
+  onSelectInvestigation,
+  onOpenReportForInvestigation,
   onAckAlert,
   onDeleteAlert,
   onToggleTask,
@@ -441,6 +445,116 @@ export function OverviewView({
         </div>
       </section>
 
+      {/* Analytical Backbone — Active Investigations */}
+      <section
+        aria-label="Analytical Backbone Active Investigations"
+        className="bg-white border border-[#DFE4EA] rounded-xl overflow-hidden"
+      >
+        <div className="px-5 py-4 border-b border-[#DFE4EA] flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <Scale className="h-4 w-4 text-[#0F4C5C] shrink-0" />
+              Analytical Backbone — Active Investigations
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Central evidence pool, PIR coverage, competing hypotheses, causal reasoning, and traceable judgments powering Meridian modules.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('analysis', { labTab: 'engine' })}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+          >
+            Open Investigation Engine
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {(state.investigations ?? []).length === 0 ? (
+          <div className="p-5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+            <span>
+              No active structured investigations yet. Launch one from any country dossier or in the Analysis Engine.
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('analysis', { labTab: 'engine' })}
+              className="text-[#0F4C5C] font-semibold hover:underline"
+            >
+              Launch First Investigation
+            </button>
+          </div>
+        ) : (
+          <div className="divide-y divide-[#DFE4EA]">
+            {(state.investigations ?? []).slice(0, 4).map((inv) => {
+              const satisfiedPirs = inv.requirements.filter((r) => r.status === 'Satisfied').length;
+              const openGaps = inv.gaps.filter((g) => g.status === 'Open').length;
+              const openContra = inv.contradictions.filter((c) => c.resolutionStatus !== 'Resolved').length;
+              const supCount = inv.supportingEvidenceIds.length;
+              const conCount = inv.contradictoryEvidenceIds.length;
+              const traceable = supCount > 0 && conCount > 0;
+              return (
+                <div
+                  key={inv.id}
+                  className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+                >
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-display text-sm font-semibold text-slate-900">
+                        {inv.title}
+                      </span>
+                      <span className="font-mono text-[11px] px-2 py-0.5 rounded border border-[#E2E6EA] bg-[#F8FAFC] text-slate-700 tabular-nums">
+                        {inv.judgmentConfidence} · {inv.judgmentProbabilityPct}%
+                      </span>
+                      <span
+                        className={`text-[11px] font-medium px-2 py-0.5 rounded border ${
+                          traceable
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        }`}
+                      >
+                        {traceable ? 'Traceability Gate Met' : 'Needs Supporting & Disconfirming Links'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 line-clamp-2">
+                      {inv.intelligenceQuestion}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-500 tabular-nums">
+                      <span>Evidence: {inv.evidencePool.length}</span>
+                      <span>PIRs: {satisfiedPirs}/{inv.requirements.length} satisfied</span>
+                      <span>Support/Contra: +{supCount} / -{conCount}</span>
+                      <span>Open Gaps: {openGaps}</span>
+                      <span>Contradictions: {openContra}</span>
+                      <span>Causal Nodes: {inv.causalNodes.length}</span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectInvestigation?.(inv.id);
+                        onNavigate('analysis', { labTab: 'engine' });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#0F4C5C]/35 bg-[#0F4C5C]/5 hover:bg-[#0F4C5C]/10 text-xs font-semibold text-[#0F4C5C]"
+                    >
+                      Open Investigation Engine
+                    </button>
+                    {onOpenReportForInvestigation && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenReportForInvestigation(inv.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DFE4EA] bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+                      >
+                        Compile Report
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Country Watchlist Matrix + Indicator Alerts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         <section className="lg:col-span-2 bg-white border border-[#DFE4EA] rounded-xl overflow-hidden">
@@ -773,10 +887,10 @@ export function OverviewView({
           },
           {
             icon: Scale,
-            title: 'Analysis & Forecasting',
-            desc: 'Compare countries across 15 parameters, map dependencies, model scenarios, and score custom frameworks.',
-            action: () => onNavigate('analysis', { labTab: 'compare' }),
-            cta: 'Open Analysis Centre',
+            title: 'Analysis Engine & Forecasting',
+            desc: 'Run evidence-driven investigations, ACH Bayesian weighting, causal models, SWOT/PESTLE, and forecasts.',
+            action: () => onNavigate('analysis', { labTab: 'engine' }),
+            cta: 'Open Analysis Engine',
           },
           {
             icon: FileBarChart2,

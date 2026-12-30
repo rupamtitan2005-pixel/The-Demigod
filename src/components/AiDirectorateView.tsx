@@ -26,11 +26,13 @@ import {
   SectionMasthead,
   SegmentedDistributionGraphic,
 } from './ExecutiveGraphics';
+import { AiDraftNotice } from './AiDraftNotice';
 
 interface AiDirectorateViewProps {
   state: WorkspaceState;
   onSaveRun: (run: Omit<DirectorateRunRecord, 'id'>) => void;
   onDeleteRun: (runId: string) => void;
+  onFeedOutputToInvestigation?: (run: DirectorateRunRecord) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -120,6 +122,7 @@ export function AiDirectorateView({
   state,
   onSaveRun,
   onDeleteRun,
+  onFeedOutputToInvestigation,
   onNotify,
 }: AiDirectorateViewProps) {
   const [roleId, setRoleId] = useState<DirectorateRoleId>('strategic');
@@ -156,6 +159,13 @@ export function AiDirectorateView({
         : state.alerts.filter((a) => a.countryId === scopeCountryId);
 
     const lines: string[] = [];
+    for (const inv of state.investigations ?? []) {
+      if (scopeCountryId === 'all' || inv.countryId === scopeCountryId) {
+        lines.push(
+          `[Investigation Backbone] refId=${inv.id} | title="${inv.title}" | question="${inv.intelligenceQuestion}" | statedConfidence=${inv.judgmentConfidence} (${inv.judgmentProbabilityPct}%) | supporting=${inv.supportingEvidenceIds.length} | contradictory=${inv.contradictoryEvidenceIds.length} | openGaps=${inv.gaps.filter((g) => g.status === 'Open').length} | openContradictions=${inv.contradictions.filter((c) => c.resolutionStatus !== 'Resolved').length} | causalNodes=${inv.causalNodes.length} | causalEdges=${inv.causalEdges.length} | keyAssumptions=${inv.assumptions.map((a) => `${a.statement} (${a.criticality}/${a.plausibility})`).join('; ')}`
+        );
+      }
+    }
     for (const c of scopeCountries) {
       lines.push(
         `[Country] refId=${c.id} | title="${c.name} (${c.isoCode})" | conf=${c.confidenceRating} | overview=${c.overview} | trade=${c.parameters.trade.notes} | energy=${c.parameters.energy.notes} | strategic=${c.parameters.strategic.notes}`
@@ -505,6 +515,11 @@ export function AiDirectorateView({
             </div>
           ) : (
             <article className="bg-white border border-[#E2E6EA] rounded-lg p-6 space-y-5">
+              <AiDraftNotice
+                compact
+                isAiGeneratedFallback
+                generatedAtFallback={activeRun.createdAt}
+              />
               <div className="pb-4 border-b border-[#E2E6EA] space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -514,11 +529,22 @@ export function AiDirectorateView({
                     <span className="text-slate-300">·</span>
                     <span className="text-xs text-slate-600">{activeRun.scopeLabel}</span>
                   </div>
-                  <span
-                    className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${CONFIDENCE_BADGE[activeRun.confidenceRating]}`}
-                  >
-                    Confidence: {activeRun.confidenceRating}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onFeedOutputToInvestigation && (
+                      <button
+                        type="button"
+                        onClick={() => onFeedOutputToInvestigation(activeRun)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#0F4C5C]/35 bg-[#0F4C5C]/5 hover:bg-[#0F4C5C]/10 text-[11px] font-semibold text-[#0F4C5C]"
+                      >
+                        Feed Finding to Investigation
+                      </button>
+                    )}
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${CONFIDENCE_BADGE[activeRun.confidenceRating]}`}
+                    >
+                      Confidence: {activeRun.confidenceRating}
+                    </span>
+                  </div>
                 </div>
                 <p className="text-xs text-slate-500">Task: {activeRun.question}</p>
                 <p className="text-sm text-slate-800 leading-relaxed font-medium">

@@ -32,6 +32,7 @@ import { downloadTextFile } from '../utils/storage';
 import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
 import { EditorialBlueprintGraphic, SectionMasthead } from './ExecutiveGraphics';
 import { EditorialPhotoBanner } from './EditorialPhotoBanner';
+import { AiDraftNotice } from './AiDraftNotice';
 import { INTEL_DOMAIN_DECK, getNewsTopicImage } from '../utils/editorialMedia';
 
 const STORAGE_KEY = 'meridian_intels_dispatches_v1';
@@ -39,6 +40,8 @@ const STORAGE_KEY = 'meridian_intels_dispatches_v1';
 interface IntelsHubViewProps {
   state: WorkspaceState;
   onNavigate?: (section: NavSection) => void;
+  onOpenAnalysisEngine?: () => void;
+  onFeedDispatchToInvestigation?: (dispatch: DailyIntelDispatch) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -134,7 +137,13 @@ const STREAM_META: Record<
   },
 };
 
-export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProps) {
+export function IntelsHubView({
+  state,
+  onNavigate,
+  onOpenAnalysisEngine,
+  onFeedDispatchToInvestigation,
+  onNotify,
+}: IntelsHubViewProps) {
   const [dispatches, setDispatches] = useState<DailyIntelDispatch[]>(() => loadSavedDispatches());
   const [selectedDate, setSelectedDate] = useState<string>(() => {
     const saved = loadSavedDispatches();
@@ -187,10 +196,16 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
           title: a.title,
           severity: a.severity,
         })),
-      osint: state.researchItems.slice(0, 15).map((r) => ({
-        title: r.title,
-        summary: r.facts.slice(0, 220),
-      })),
+      osint: [
+        ...(state.investigations ?? []).slice(0, 6).map((inv) => ({
+          title: `[Engine] ${inv.title}`,
+          summary: `${inv.intelligenceQuestion} (Confidence: ${inv.judgmentConfidence} ${inv.judgmentProbabilityPct}%, Gaps: ${inv.gaps.length})`,
+        })),
+        ...state.researchItems.slice(0, 12).map((r) => ({
+          title: r.title,
+          summary: r.facts.slice(0, 220),
+        })),
+      ],
       geoint: state.pins.slice(0, 15).map((p) => ({
         title: p.title,
         category: p.category,
@@ -212,6 +227,7 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
     [
       state.newsDispatches,
       state.alerts,
+      state.investigations,
       state.researchItems,
       state.pins,
       state.humintSources,
@@ -795,6 +811,11 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
                   autoGenerateAi
                 />
                 <div className="p-5 space-y-3">
+                  <AiDraftNotice
+                    compact
+                    isAiGeneratedFallback
+                    generatedAtFallback={formatIstDateTime(activeDispatch.generatedAt)}
+                  />
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -820,6 +841,24 @@ export function IntelsHubView({ state, onNavigate, onNotify }: IntelsHubViewProp
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {onFeedDispatchToInvestigation && (
+                      <button
+                        type="button"
+                        onClick={() => onFeedDispatchToInvestigation(activeDispatch)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#0F4C5C]/35 bg-[#0F4C5C]/5 hover:bg-[#0F4C5C]/10 text-xs font-semibold text-[#0F4C5C]"
+                      >
+                        Feed Dispatch to Engine
+                      </button>
+                    )}
+                    {onOpenAnalysisEngine && (
+                      <button
+                        type="button"
+                        onClick={onOpenAnalysisEngine}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#E2E6EA] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                      >
+                        Open Analysis Engine
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleExportPdf}

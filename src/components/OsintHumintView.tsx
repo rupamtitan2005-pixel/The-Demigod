@@ -38,6 +38,7 @@ import {
   toGridLocator,
 } from '../utils/geo';
 import { LinkGraphPanel } from './LinkGraphPanel';
+import { AiDraftNotice } from './AiDraftNotice';
 import type { CommsHubContext } from './LiveCommsModal';
 import { AdmiraltyGridGraphic, SectionMasthead } from './ExecutiveGraphics';
 
@@ -57,6 +58,7 @@ interface OsintHumintViewProps {
   onAddLink: (link: Omit<EntityLink, 'id'>) => void;
   onDeleteLink: (id: string) => void;
   onSaveAnalysisToCase: (caseId: string, text: string) => void;
+  onSendSourceToInvestigation?: (src: HumintSource) => void;
   onOpenComms: (ctx: CommsHubContext) => void;
   onNotify: (msg: string) => void;
 }
@@ -102,6 +104,7 @@ export function OsintHumintView({
   onAddLink,
   onDeleteLink,
   onSaveAnalysisToCase,
+  onSendSourceToInvestigation,
   onOpenComms,
   onNotify,
 }: OsintHumintViewProps) {
@@ -372,14 +375,26 @@ export function OsintHumintView({
                               {linkedPin ? ` · ${linkedPin.title}` : ''}
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteSource(src.id)}
-                            aria-label={`Delete source ${src.codename}`}
-                            className="p-1 text-slate-400 hover:text-red-600 rounded"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {onSendSourceToInvestigation && (
+                              <button
+                                type="button"
+                                onClick={() => onSendSourceToInvestigation(src)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border border-[#0F4C5C] bg-[#0F4C5C] text-white hover:bg-[#0A3642] whitespace-nowrap"
+                              >
+                                <Plus className="h-3 w-3" />
+                                To Investigation
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onDeleteSource(src.id)}
+                              aria-label={`Delete source ${src.codename}`}
+                              className="p-1 text-slate-400 hover:text-red-600 rounded"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
                         </div>
                         <p className="text-sm text-slate-700 leading-relaxed">
                           {src.debriefSummary}
@@ -1056,6 +1071,7 @@ export function OsintHumintView({
               </p>
             ) : (
               <div className="space-y-4 text-xs">
+                <AiDraftNotice compact isAiGeneratedFallback />
                 <div>
                   <h3 className="font-semibold text-slate-900 mb-1">Executive Summary</h3>
                   <p className="text-slate-700 leading-relaxed">{analysis.executiveSummary}</p>

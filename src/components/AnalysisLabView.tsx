@@ -11,6 +11,8 @@ import {
 import {
   COUNTRY_PARAMETERS,
   type AchMatrix,
+  type CausalEdge,
+  type CausalNode,
   type CountryProfile,
   type EvidenceConclusion,
   type ForecastBacktestOutcome,
@@ -19,17 +21,23 @@ import {
   type FrameworkScoreRow,
   type HumintSource,
   type IndicatorAlert,
+  type IntelCase,
+  type IntelligenceInvestigation,
+  type InvestigationIndicator,
   type LabTab,
   type MapPin,
+  type NewsDispatch,
   type PestleBoard,
   type ResearchItem,
   type RiskDependencyItem,
   type ScenarioModel,
   type SwotBoard,
+  type TimelineEvent,
 } from '../types/intel';
 import { computeWeightedScore } from '../utils/research';
 import {
   buildCountryContext,
+  createAiDraftMeta,
   generatePestleAi,
   generateRisksAi,
   generateScenariosAi,
@@ -39,19 +47,26 @@ import {
   type RiskDraftItem,
   type SimulationResponse,
 } from '../utils/ai';
+import { nowIstLabel } from '../utils/time';
 import { AchMatrixPanel } from './AchMatrixPanel';
+import { AiDraftNotice } from './AiDraftNotice';
+import { CausalAnalysisPanel } from './CausalAnalysisPanel';
 import { EvidenceConclusionPanel } from './EvidenceConclusionPanel';
 import { ForecastBacktestPanel } from './ForecastBacktestPanel';
+import { InvestigationWorkflowPanel } from './InvestigationWorkflowPanel';
 import { RiskQuadrantMatrix, SectionMasthead } from './ExecutiveGraphics';
 
 interface AnalysisLabViewProps {
   activeTab: LabTab;
   onTabChange: (tab: LabTab) => void;
   countries: CountryProfile[];
+  cases?: IntelCase[];
   researchItems: ResearchItem[];
   humintSources: HumintSource[];
   alerts: IndicatorAlert[];
   pins: MapPin[];
+  newsDispatches?: NewsDispatch[];
+  timelineEvents?: TimelineEvent[];
   swotByCountry: Record<string, SwotBoard>;
   pestleByCountry: Record<string, PestleBoard>;
   riskDependencies: RiskDependencyItem[];
@@ -61,6 +76,21 @@ interface AnalysisLabViewProps {
   achMatrices: AchMatrix[];
   conclusions: EvidenceConclusion[];
   forecastBacktests: ForecastBacktestRecord[];
+  investigations?: IntelligenceInvestigation[];
+  selectedInvestigationId?: string;
+  onSelectInvestigation?: (id: string) => void;
+  onSaveInvestigation?: (inv: IntelligenceInvestigation) => void;
+  onDeleteInvestigation?: (id: string) => void;
+  onPromoteIndicatorToAlert?: (
+    ind: InvestigationIndicator,
+    inv: IntelligenceInvestigation
+  ) => void;
+  onSyncCausalToGraph?: (
+    nodes: CausalNode[],
+    edges: CausalEdge[],
+    inv: IntelligenceInvestigation
+  ) => void;
+  onOpenReportForInvestigation?: (invId: string) => void;
   onUpdateSwot: (countryId: string, board: SwotBoard) => void;
   onUpdatePestle: (countryId: string, board: PestleBoard) => void;
   onAddRisk: (item: Omit<RiskDependencyItem, 'id'>) => void;
@@ -96,10 +126,13 @@ export function AnalysisLabView({
   activeTab: tab,
   onTabChange: setTab,
   countries,
+  cases = [],
   researchItems,
   humintSources,
   alerts,
   pins,
+  newsDispatches = [],
+  timelineEvents = [],
   swotByCountry,
   pestleByCountry,
   riskDependencies,
@@ -109,6 +142,14 @@ export function AnalysisLabView({
   achMatrices,
   conclusions,
   forecastBacktests,
+  investigations = [],
+  selectedInvestigationId,
+  onSelectInvestigation,
+  onSaveInvestigation,
+  onDeleteInvestigation,
+  onPromoteIndicatorToAlert,
+  onSyncCausalToGraph,
+  onOpenReportForInvestigation,
   onUpdateSwot,
   onUpdatePestle,
   onAddRisk,
@@ -167,6 +208,7 @@ export function AnalysisLabView({
   // AI SWOT / PESTLE state
   const [boardAiLoading, setBoardAiLoading] = useState(false);
   const [boardAiError, setBoardAiError] = useState<string | null>(null);
+  const [boardAiDraftMeta, setBoardAiDraftMeta] = useState<ReturnType<typeof createAiDraftMeta> | null>(null);
 
   // AI Scenario & Forecast Builder state
   const [aiScTopic, setAiScTopic] = useState('');
@@ -323,7 +365,8 @@ export function AnalysisLabView({
           opportunities: dedupeAppend(swotBoard.opportunities, draft.opportunities ?? []),
           threats: dedupeAppend(swotBoard.threats, draft.threats ?? []),
         });
-        onNotify(`Merged AI SWOT factors into ${country.name}.`);
+        setBoardAiDraftMeta(createAiDraftMeta('swot-ai'));
+        onNotify(`Merged AI SWOT draft into ${country.name} — mark reviewed after verification.`);
       } else {
         const draft = await generatePestleAi(country.name, buildCountryContext(country));
         onUpdatePestle(country.id, {
@@ -334,7 +377,8 @@ export function AnalysisLabView({
           legal: dedupeAppend(pestleBoard.legal, draft.legal ?? []),
           environmental: dedupeAppend(pestleBoard.environmental, draft.environmental ?? []),
         });
-        onNotify(`Merged AI PESTLE factors into ${country.name}.`);
+        setBoardAiDraftMeta(createAiDraftMeta('pestle-ai'));
+        onNotify(`Merged AI PESTLE draft into ${country.name} — mark reviewed after verification.`);
       }
     } catch (err) {
       setBoardAiError(err instanceof Error ? err.message : 'Unable to draft board.');
@@ -464,12 +508,14 @@ export function AnalysisLabView({
       >
         {(
           [
-            { id: 'compare', label: 'Country Compare' },
+            { id: 'engine', label: `Intelligence Engine (${investigations.length})` },
             { id: 'ach', label: `ACH & Bayesian (${achMatrices.length})` },
+            { id: 'causal', label: 'Causal Analysis' },
             { id: 'conclusions', label: `Evidence-to-Conclusion (${conclusions.length})` },
             { id: 'risk', label: `Risk & Dependency (${riskDependencies.length})` },
             { id: 'swot', label: 'SWOT & PESTLE' },
             { id: 'scenarios', label: `Scenario & Backtesting (${scenarios.length})` },
+            { id: 'compare', label: 'Country Compare' },
             { id: 'framework', label: 'Custom Framework' },
           ] as const
         ).map((t) => (
@@ -489,6 +535,110 @@ export function AnalysisLabView({
           </button>
         ))}
       </div>
+
+      {tab === 'engine' && (
+        <InvestigationWorkflowPanel
+          investigations={investigations}
+          selectedInvestigationId={selectedInvestigationId}
+          onSelectInvestigation={onSelectInvestigation}
+          countries={countries}
+          cases={cases}
+          researchItems={researchItems}
+          humintSources={humintSources}
+          alerts={alerts}
+          pins={pins}
+          newsDispatches={newsDispatches}
+          timelineEvents={timelineEvents}
+          achMatrices={achMatrices}
+          conclusions={conclusions}
+          swotByCountry={swotByCountry}
+          pestleByCountry={pestleByCountry}
+          riskDependencies={riskDependencies}
+          scenarios={scenarios}
+          currentReviewerLabel={currentReviewerLabel}
+          onSaveInvestigation={onSaveInvestigation ?? (() => {})}
+          onDeleteInvestigation={onDeleteInvestigation ?? (() => {})}
+          onSaveAchMatrix={onSaveAchMatrix}
+          onJumpToTab={setTab}
+          onPromoteIndicatorToAlert={onPromoteIndicatorToAlert}
+          onSyncCausalToGraph={onSyncCausalToGraph}
+          onOpenReportForInvestigation={onOpenReportForInvestigation}
+          onNotify={onNotify}
+        />
+      )}
+
+      {tab === 'causal' && (() => {
+        const activeInv =
+          investigations.find((i) => i.id === selectedInvestigationId) ?? investigations[0] ?? null;
+        if (!activeInv) {
+          return (
+            <div className="bg-white border border-[#E2E6EA] rounded-lg p-6 text-xs text-slate-600 flex items-center justify-between gap-3">
+              <span>Create or open an investigation in the Intelligence Engine first to model causal pathways.</span>
+              <button
+                type="button"
+                onClick={() => setTab('engine')}
+                className="px-3 py-1.5 rounded bg-[#0F4C5C] text-white font-medium"
+              >
+                Open Intelligence Engine
+              </button>
+            </div>
+          );
+        }
+        return (
+          <div className="space-y-4">
+            <div className="bg-white border border-[#E2E6EA] rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500">
+                  Active Investigation Causal Model
+                </p>
+                <p className="text-sm font-semibold text-slate-900">{activeInv.title}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={activeInv.id}
+                  onChange={(e) => onSelectInvestigation?.(e.target.value)}
+                  aria-label="Select investigation for causal modeling"
+                  className="text-xs border border-[#E2E6EA] rounded-md px-2.5 py-1.5 bg-[#F8F9FA]"
+                >
+                  {investigations.map((inv) => (
+                    <option key={inv.id} value={inv.id}>
+                      {inv.title}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setTab('engine')}
+                  className="px-3 py-1.5 rounded-md border border-[#E2E6EA] text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Return to Engine
+                </button>
+              </div>
+            </div>
+            <CausalAnalysisPanel
+              intelligenceQuestion={activeInv.intelligenceQuestion}
+              scopeNote={activeInv.scopeNote}
+              nodes={activeInv.causalNodes}
+              edges={activeInv.causalEdges}
+              evidencePool={activeInv.evidencePool}
+              onChange={(nextNodes, nextEdges) =>
+                onSaveInvestigation?.({
+                  ...activeInv,
+                  updatedAt: nowIstLabel(),
+                  causalNodes: nextNodes,
+                  causalEdges: nextEdges,
+                })
+              }
+              onSyncToKnowledgeGraph={
+                onSyncCausalToGraph
+                  ? (nodes, edges) => onSyncCausalToGraph(nodes, edges, activeInv)
+                  : undefined
+              }
+              onNotify={onNotify}
+            />
+          </div>
+        );
+      })()}
 
       {tab === 'ach' && (
         <AchMatrixPanel
@@ -650,6 +800,7 @@ export function AnalysisLabView({
 
             {riskAiDrafts.length > 0 && (
               <div className="space-y-3 pt-2 border-t border-white/10">
+                <AiDraftNotice compact isAiGeneratedFallback />
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-medium text-slate-200">
                     {riskAiDrafts.length} suggested entries ready to review
@@ -959,6 +1110,26 @@ export function AnalysisLabView({
             </div>
           )}
 
+          {boardAiDraftMeta && (
+            <AiDraftNotice
+              compact
+              meta={boardAiDraftMeta}
+              onAcceptReview={() =>
+                setBoardAiDraftMeta((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        reviewStatus: 'Reviewed & Accepted',
+                        reviewedBy: currentReviewerLabel || 'Analyst',
+                        reviewedAt: nowIstLabel(),
+                      }
+                    : null
+                )
+              }
+              onRejectDraft={() => setBoardAiDraftMeta(null)}
+            />
+          )}
+
           {boardMode === 'swot' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {(['strengths', 'weaknesses', 'opportunities', 'threats'] as const).map((k) => (
@@ -1129,6 +1300,7 @@ export function AnalysisLabView({
 
             {aiScDrafts.length > 0 && (
               <div className="space-y-3 pt-3 border-t border-white/10">
+                <AiDraftNotice compact isAiGeneratedFallback />
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-slate-200 max-w-3xl leading-relaxed">{aiScOverview}</p>
                   <div className="flex items-center gap-2 shrink-0">
@@ -1379,6 +1551,7 @@ export function AnalysisLabView({
 
                   {simResult && (
                     <div className="p-3.5 rounded-md bg-slate-50 border border-slate-300 space-y-2.5 text-xs">
+                      <AiDraftNotice compact isAiGeneratedFallback />
                       <div className="flex items-center justify-between gap-2">
                         <p className="font-semibold text-slate-900 flex items-center gap-1.5">
                           <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />

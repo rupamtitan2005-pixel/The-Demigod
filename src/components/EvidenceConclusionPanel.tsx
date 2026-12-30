@@ -26,9 +26,10 @@ import {
 } from '../types/intel';
 import { assessSourceFreshness } from '../utils/analytics';
 import { evaluateConclusionRigor } from '../utils/stage2Engine';
-import { normalizeConfidence, normalizeEvidenceClass, runRedTeamCritiqueAi } from '../utils/ai';
-import { nowIstDate } from '../utils/time';
+import { normalizeConfidence, normalizeEvidenceClass, createAiDraftMeta, runRedTeamCritiqueAi } from '../utils/ai';
+import { nowIstDate, nowIstLabel } from '../utils/time';
 import { AiAutofillBar } from './AiAutofillBar';
+import { AiDraftNotice } from './AiDraftNotice';
 
 interface EvidenceConclusionPanelProps {
   conclusions: EvidenceConclusion[];
@@ -145,8 +146,9 @@ export function EvidenceConclusionPanel({
           updatedAt: todayStr(),
           assumptions: mergedAssumptions,
           disconfirmingIndicators: mergedTriggers,
+          aiDraftMeta: createAiDraftMeta('redteam-critique'),
         });
-        onNotify('Added AI-suggested assumptions, disconfirming triggers, and drafted Red-Team critique.');
+        onNotify('Added AI-suggested assumptions, disconfirming triggers, and drafted Red-Team critique (Pending Human Review).');
       } else {
         onNotify('Drafted adversarial Red-Team critique — review fields before logging.');
       }
@@ -526,6 +528,40 @@ export function EvidenceConclusionPanel({
 
         {activeConclusion && rigor && (
           <div className="space-y-5">
+            {activeConclusion.aiDraftMeta?.isAiDraft && (
+              <AiDraftNotice
+                compact
+                meta={activeConclusion.aiDraftMeta}
+                onAcceptReview={() => {
+                  onSaveConclusion({
+                    ...activeConclusion,
+                    updatedAt: todayStr(),
+                    aiDraftMeta: {
+                      ...activeConclusion.aiDraftMeta!,
+                      reviewStatus: 'Reviewed & Accepted',
+                      reviewedBy: currentReviewerLabel,
+                      reviewedAt: nowIstLabel(),
+                    },
+                  });
+                  onNotify(`Marked conclusion "${activeConclusion.title}" as human-reviewed.`);
+                }}
+              />
+            )}
+
+            {(activeConclusion.supportingEvidence.length === 0 ||
+              activeConclusion.contradictoryEvidence.length === 0) && (
+              <div className="p-3 rounded-lg border border-amber-300 bg-amber-50 text-xs text-amber-950 flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">Mandatory Traceability Gate:</span>{' '}
+                  {activeConclusion.supportingEvidence.length === 0 &&
+                    'Link at least one supporting evidence record. '}
+                  {activeConclusion.contradictoryEvidence.length === 0 &&
+                    'Link at least one contradictory or disconfirming evidence record before release.'}
+                </div>
+              </div>
+            )}
+
             {/* Core Judgment + Interactive Calibration Controls */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <div className="lg:col-span-2 p-4 rounded-lg border border-[#E2E6EA] bg-[#F8F9FA] space-y-3">

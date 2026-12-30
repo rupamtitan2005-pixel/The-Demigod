@@ -44,6 +44,7 @@ interface LiveNewsViewProps {
   dispatches: NewsDispatch[];
   onSaveDispatch: (dispatch: Omit<NewsDispatch, 'id' | 'savedById'>) => void;
   onDeleteDispatch: (id: string) => void;
+  onSendDispatchToInvestigation?: (dispatch: NewsDispatch) => void;
   onOpenComms?: (ctx: CommsHubContext) => void;
   onNotify: (msg: string) => void;
 }
@@ -136,6 +137,7 @@ export function LiveNewsView({
   dispatches,
   onSaveDispatch,
   onDeleteDispatch,
+  onSendDispatchToInvestigation,
   onOpenComms,
   onNotify,
 }: LiveNewsViewProps) {
@@ -1263,6 +1265,15 @@ export function LiveNewsView({
                         text={`${d.query}\n\n${d.summary}`}
                         onNotify={onNotify}
                       />
+                      {onSendDispatchToInvestigation && (
+                        <button
+                          type="button"
+                          onClick={() => onSendDispatchToInvestigation(d)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#0F4C5C]/30 bg-white hover:bg-[#0F4C5C]/5 text-[11px] font-semibold text-[#0F4C5C]"
+                        >
+                          To Investigation
+                        </button>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1">

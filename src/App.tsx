@@ -7,6 +7,8 @@ import type {
   CaseNote,
   CasePriority,
   CaseStatus,
+  CausalEdge,
+  CausalNode,
   ClubActivityEntry,
   ClubMemberRecord,
   CountryParameterKey,
@@ -21,11 +23,14 @@ import type {
   HumintSource,
   IndicatorAlert,
   IntelEntity,
+  IntelligenceInvestigation,
+  InvestigationIndicator,
   LabTab,
   MapOverlay,
   MapPin,
   NavSection,
   NewsDispatch,
+  NormalizedEvidenceItem,
   OsintTab,
   PestleBoard,
   ReportReviewStatus,
@@ -41,6 +46,12 @@ import type {
 } from './types/intel';
 import { CURRENT_AGENT_ID, makeEmptyParameters } from './data/seedData';
 import {
+  harvestWorkspaceEvidence,
+  normalizeHumintToEvidence,
+  normalizeNewsToEvidence,
+  normalizeResearchToEvidence,
+} from './utils/analysisEngine';
+import {
   downloadTextFile,
   loadWorkspaceState,
   resetWorkspaceState,
@@ -53,7 +64,7 @@ import { CountryProfilesView } from './components/CountryProfilesView';
 import { ResearchLibraryView } from './components/ResearchLibraryView';
 import { AnalysisLabView } from './components/AnalysisLabView';
 import { TimelineView } from './components/TimelineView';
-import { ReportStudioView } from './components/ReportStudioView';
+import { ReportStudioView, type ReportType } from './components/ReportStudioView';
 import { MapWorkspace } from './components/MapWorkspace';
 import { LiveNewsView } from './components/LiveNewsView';
 import { OsintHumintView } from './components/OsintHumintView';
@@ -147,7 +158,15 @@ export default function App() {
   const [state, setState] = useState<WorkspaceState>(() => loadWorkspaceState());
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [osintTab, setOsintTab] = useState<OsintTab>('admiralty');
-  const [labTab, setLabTab] = useState<LabTab>('compare');
+  const [labTab, setLabTab] = useState<LabTab>('engine');
+  const [selectedInvestigationId, setSelectedInvestigationId] = useState<string>(
+    () => loadWorkspaceState().investigations?.[0]?.id ?? 'inv-rotterdam-coldchain'
+  );
+  const [reportFocusRequest, setReportFocusRequest] = useState<{
+    reportType?: ReportType;
+    investigationId?: string;
+    nonce: number;
+  } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [newCaseOpen, setNewCaseOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -1137,6 +1156,122 @@ export default function App() {
     notify('Removed forecast backtest entry.');
   };
 
+  const execSaveInvestigation = (inv: IntelligenceInvestigation) => {
+    setState((prev) => {
+      const current = prev.investigations ?? [];
+      const exists = current.some((i) => i.id === inv.id);
+      const updated = exists
+        ? current.map((i) => (i.id === inv.id ? inv : i))
+        : [inv, ...current];
+      return {
+        ...prev,
+        investigations: updated,
+        auditLog: prependAudit(
+          prev,
+          exists ? 'Updated Investigation' : 'Created Investigation',
+          inv.title,
+          `${inv.judgmentConfidence} (${inv.judgmentProbabilityPct}%) · ${inv.evidencePool.length} evidence items · ${inv.gaps.length} gaps`
+        ),
+      };
+    });
+    setSelectedInvestigationId(inv.id);
+    recordClubActivity(
+      'Analysis Engine Update',
+      inv.title,
+      `${inv.judgmentConfidence} (${inv.judgmentProbabilityPct}%)`,
+      'Analysis Engine'
+    );
+  };
+
+  const execDeleteInvestigation = (id: string) => {
+    setState((prev) => ({
+      ...prev,
+      investigations: (prev.investigations ?? []).filter((i) => i.id !== id),
+    }));
+    notify('Removed investigation from Analysis Engine.');
+  };
+
+  const execSyncCausalToGraph = (
+    targetCaseId: string,
+    nodes: CausalNode[],
+    edges: CausalEdge[],
+    invTitle: string
+  ) => {
+    setState((prev) => {
+      const addedEntities: IntelEntity[] = [];
+      const idMap = new Map<string, string>();
+      const currentByName = new Map(
+        prev.entities.map((e) => [e.name.trim().toLowerCase(), e.id])
+      );
+      let idx = 0;
+      for (const node of nodes) {
+        const key = node.label.trim().toLowerCase();
+        const found = currentByName.get(key);
+        if (found) {
+          idMap.set(node.id, found);
+        } else {
+          const newId = makeId('ent');
+          idMap.set(node.id, newId);
+          currentByName.set(key, newId);
+          addedEntities.push({
+            id: newId,
+            caseId: targetCaseId,
+            name: node.label,
+            type:
+              node.role === 'Driver'
+                ? 'Infrastructure'
+                : node.role === 'Outcome'
+                  ? 'Vessel'
+                  : 'Organization',
+            notes: `Synced from Causal Analysis (${invTitle}) · Role: ${node.role}`,
+            x: typeof node.x === 'number' ? node.x : 120 + (idx % 4) * 165,
+            y: typeof node.y === 'number' ? node.y : 100 + Math.floor(idx / 4) * 115,
+          });
+          idx += 1;
+        }
+      }
+      const existingLinkPairs = new Set(
+        prev.links.map((l) => `${l.fromId}->${l.toId}:${l.relationship}`)
+      );
+      const addedLinks: EntityLink[] = [];
+      for (const edge of edges) {
+        const fromId = idMap.get(edge.fromNodeId);
+        const toId = idMap.get(edge.toNodeId);
+        if (!fromId || !toId) continue;
+        const rel = `${edge.mechanism} (${edge.polarity})`;
+        const sig = `${fromId}->${toId}:${rel}`;
+        if (!existingLinkPairs.has(sig)) {
+          existingLinkPairs.add(sig);
+          addedLinks.push({
+            id: makeId('lnk'),
+            caseId: targetCaseId,
+            fromId,
+            toId,
+            relationship: rel,
+            confidence: edge.isAssumed
+              ? 'Possible'
+              : edge.strength === 'Direct'
+                ? 'Confirmed'
+                : 'Assessed',
+            source: edge.sourceCitation,
+          });
+        }
+      }
+      return {
+        ...prev,
+        entities: [...prev.entities, ...addedEntities],
+        links: [...prev.links, ...addedLinks],
+        auditLog: prependAudit(
+          prev,
+          'Synced Causal Graph',
+          invTitle,
+          `+${addedEntities.length} entities, +${addedLinks.length} links pushed to Knowledge Graph.`
+        ),
+      };
+    });
+    notify(`Synced ${nodes.length} causal nodes and ${edges.length} links to Knowledge Graph.`);
+  };
+
   const execAddPin = (pin: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>) => {
     setState((prev) => ({
       ...prev,
@@ -1993,6 +2128,250 @@ export default function App() {
     );
   };
 
+  const handleSaveInvestigation = (inv: IntelligenceInvestigation) => {
+    const exists = (state.investigations ?? []).some((i) => i.id === inv.id);
+    runOrRequest(
+      {
+        actionType: exists ? 'edit' : 'add',
+        entityType: 'Intelligence Investigation',
+        targetLabel: inv.title,
+        summary: `${exists ? 'Update' : 'Create'} investigation "${inv.title}" (${inv.judgmentConfidence} · ${inv.judgmentProbabilityPct}%).`,
+        operation: 'saveInvestigation',
+        payload: { inv },
+      },
+      () => execSaveInvestigation(inv)
+    );
+  };
+
+  const handleDeleteInvestigation = (id: string) => {
+    const target = (state.investigations ?? []).find((i) => i.id === id);
+    runOrRequest(
+      {
+        actionType: 'delete',
+        entityType: 'Intelligence Investigation',
+        targetLabel: target?.title || id,
+        summary: `Delete investigation "${target?.title || id}".`,
+        operation: 'deleteInvestigation',
+        payload: { id },
+      },
+      () => execDeleteInvestigation(id)
+    );
+  };
+
+  const handleSendEvidenceToInvestigation = (ev: NormalizedEvidenceItem) => {
+    const currentList = state.investigations ?? [];
+    const target =
+      currentList.find((i) => i.id === selectedInvestigationId) ?? currentList[0];
+
+    if (!target) {
+      const nowLabel = nowIstLabel();
+      const freshInv: IntelligenceInvestigation = {
+        id: makeId('inv'),
+        title: `Working Investigation — ${ev.title.slice(0, 60)}`,
+        intelligenceQuestion: `What is the strategic significance and corroboration status of "${ev.title}"?`,
+        scopeNote: 'Created automatically from workspace evidence ingestion.',
+        countryId: state.activeCountryId || undefined,
+        caseId: activeCase?.id || undefined,
+        createdAt: nowLabel,
+        updatedAt: nowLabel,
+        requirements: [
+          {
+            id: makeId('pir'),
+            question: `Independently corroborate "${ev.title}" across >= 2 source families.`,
+            priority: 'PIR',
+            domain: ev.originModule,
+            status: 'Open',
+            rationale: 'Verify primary provenance and eliminate single-source dependency.',
+            linkedEvidenceIds: [ev.id],
+          },
+        ],
+        evidencePool: [ev],
+        contradictions: [],
+        gaps: [],
+        linkedScenarioIds: [],
+        linkedRiskIds: [],
+        causalNodes: [],
+        causalEdges: [],
+        assumptions: [],
+        indicators: [],
+        supportingEvidenceIds: [],
+        contradictoryEvidenceIds: [],
+        analystJudgment: '',
+        judgmentConfidence: 'Low',
+        judgmentProbabilityPct: 50,
+        executiveBriefSummary: '',
+      };
+      handleSaveInvestigation(freshInv);
+      notify(`Created new investigation and added "${ev.title}".`);
+      return;
+    }
+
+    const exists = target.evidencePool.some(
+      (item) => item.id === ev.id || item.sourceOriginId === ev.sourceOriginId
+    );
+    if (exists) {
+      notify(`"${ev.title}" is already indexed in "${target.title}".`);
+      return;
+    }
+    const updated: IntelligenceInvestigation = {
+      ...target,
+      evidencePool: [ev, ...target.evidencePool],
+      updatedAt: nowIstLabel(),
+    };
+    handleSaveInvestigation(updated);
+    notify(`Ingested "${ev.title}" into "${target.title}".`);
+  };
+
+  const handleLaunchInvestigationForCountry = (countryId: string) => {
+    const existing = (state.investigations ?? []).find(
+      (i) => i.countryId === countryId
+    );
+    if (existing) {
+      setSelectedInvestigationId(existing.id);
+      handleNavigate('analysis', { labTab: 'engine' });
+      notify(`Opened active investigation "${existing.title}".`);
+      return;
+    }
+    const country = state.countries.find((c) => c.id === countryId);
+    const harvested = harvestWorkspaceEvidence(state, { countryId });
+    const nowLabel = nowIstLabel();
+    const newInv: IntelligenceInvestigation = {
+      id: makeId('inv'),
+      title: `${country?.name || 'Country'} Strategic Assessment`,
+      intelligenceQuestion: `What are the primary drivers, infrastructure dependencies, and escalation risks for ${country?.name || 'the target country'} over the next 6–12 months?`,
+      scopeNote: `Harvested ${harvested.length} normalized items from country dossier, archive, alerts, and GEOINT pins.`,
+      countryId,
+      caseId: activeCase?.id || undefined,
+      createdAt: nowLabel,
+      updatedAt: nowLabel,
+      requirements: [
+        {
+          id: makeId('pir'),
+          question: `Verify key economic, trade, and security posture shifts in ${country?.name || 'target country'}.`,
+          priority: 'PIR',
+          domain: 'Strategic',
+          status: harvested.length > 0 ? 'Partially Met' : 'Open',
+          rationale: 'Establish corroborated baseline across open-source, trade, and risk reporting.',
+          linkedEvidenceIds: harvested.slice(0, 4).map((e) => e.id),
+        },
+      ],
+      evidencePool: harvested,
+      contradictions: [],
+      gaps:
+        harvested.length < 3
+          ? [
+              {
+                id: makeId('gap'),
+                description: `Limited corroborated multi-source evidence harvested (${harvested.length} records) for ${country?.name || 'country'}.`,
+                domain: 'Multi-Source Corroboration',
+                severity: 'Critical',
+                collectionPlan: 'Task OSINT Centre & Research Archive for independent regulatory, trade, or port disclosures.',
+                status: 'Open',
+              },
+            ]
+          : [],
+      linkedScenarioIds: [],
+      linkedRiskIds: [],
+      causalNodes: [],
+      causalEdges: [],
+      assumptions: [],
+      indicators: [],
+      supportingEvidenceIds: [],
+      contradictoryEvidenceIds: [],
+      analystJudgment: '',
+      judgmentConfidence: 'Low',
+      judgmentProbabilityPct: 50,
+      executiveBriefSummary: '',
+    };
+    handleSaveInvestigation(newInv);
+    handleNavigate('analysis', { labTab: 'engine' });
+    notify(`Launched structured investigation for ${country?.name || 'selected country'}.`);
+  };
+
+  const handlePromoteIndicatorToAlert = (
+    ind: InvestigationIndicator,
+    inv: IntelligenceInvestigation
+  ) => {
+    const countryId =
+      inv.countryId || state.activeCountryId || state.countries[0]?.id || '';
+    const sev: IndicatorAlert['severity'] =
+      ind.status === 'Triggered'
+        ? 'High'
+        : ind.status === 'Watching'
+          ? 'Elevated'
+          : 'Info';
+    const newAlert: Omit<IndicatorAlert, 'id'> = {
+      countryId,
+      title: `${ind.title} (${inv.title})`,
+      indicator: ind.threshold,
+      severity: sev,
+      date: nowIstDate(),
+      changeNote: `Promoted from Analysis Engine indicator [${ind.polarity}]. Reading: ${ind.currentReading}`,
+      acknowledged: false,
+      category: ind.domain,
+      status: ind.status === 'Triggered' ? 'Escalated' : 'Open',
+      sourceReported: `Analysis Engine · ${inv.title}`,
+      sourceReliability: 'B',
+    };
+    handleAddAlert(newAlert);
+    const updatedInv: IntelligenceInvestigation = {
+      ...inv,
+      indicators: inv.indicators.map((item) =>
+        item.id === ind.id ? { ...item, promotedAlertId: `promoted-${Date.now()}` } : item
+      ),
+      updatedAt: nowIstLabel(),
+    };
+    handleSaveInvestigation(updatedInv);
+    notify(`Promoted "${ind.title}" to Early Warning Board.`);
+  };
+
+  const handleSyncCausalToGraph = (
+    nodes: CausalNode[],
+    edges: CausalEdge[],
+    inv: IntelligenceInvestigation
+  ) => {
+    const targetCaseId = inv.caseId || activeCase?.id || state.cases[0]?.id || '';
+    const existingNames = new Map(
+      state.entities.map((e) => [e.name.trim().toLowerCase(), e.id])
+    );
+    const nodeToEntityId = new Map<string, string>();
+    const newEntities: Array<{ name: string }> = [];
+
+    for (const node of nodes) {
+      const key = node.label.trim().toLowerCase();
+      const existingId = existingNames.get(key);
+      if (existingId) {
+        nodeToEntityId.set(node.id, existingId);
+      } else {
+        newEntities.push({ name: node.label });
+      }
+    }
+
+    if (newEntities.length > 0 || edges.length > 0) {
+      runOrRequest(
+        {
+          actionType: 'edit',
+          entityType: 'Knowledge Graph',
+          targetLabel: inv.title,
+          summary: `Sync ${nodes.length} causal nodes and ${edges.length} directed causal edges into Knowledge Graph.`,
+          operation: 'syncCausalGraph',
+          payload: { targetCaseId, nodes, edges, invTitle: inv.title },
+        },
+        () => execSyncCausalToGraph(targetCaseId, nodes, edges, inv.title)
+      );
+    }
+  };
+
+  const handleOpenReportForInvestigation = (invId: string) => {
+    setSelectedInvestigationId(invId);
+    setReportFocusRequest({
+      reportType: 'Intelligence Assessment (Analysis Engine)',
+      investigationId: invId,
+      nonce: Date.now(),
+    });
+    handleNavigate('reports');
+  };
+
   const handleAddBacktest = (record: Omit<ForecastBacktestRecord, 'id'>) => {
     runOrRequest(
       {
@@ -2573,6 +2952,24 @@ export default function App() {
       case 'deleteConclusion':
         execDeleteConclusion(String(p.id ?? ''));
         break;
+      case 'saveInvestigation':
+        if (p.inv && typeof p.inv === 'object') {
+          execSaveInvestigation(p.inv as IntelligenceInvestigation);
+        }
+        break;
+      case 'deleteInvestigation':
+        execDeleteInvestigation(String(p.id ?? ''));
+        break;
+      case 'syncCausalGraph':
+        if (Array.isArray(p.nodes) && Array.isArray(p.edges)) {
+          execSyncCausalToGraph(
+            String(p.targetCaseId ?? ''),
+            p.nodes as CausalNode[],
+            p.edges as CausalEdge[],
+            String(p.invTitle ?? 'Analysis Engine')
+          );
+        }
+        break;
       case 'addBacktest':
         if (p.record && typeof p.record === 'object') {
           execAddBacktest(p.record as Omit<ForecastBacktestRecord, 'id'>);
@@ -2863,6 +3260,8 @@ export default function App() {
                 onSelectCountry={(id) => setState((prev) => ({ ...prev, activeCountryId: id }))}
                 onJumpToMap={handleJumpToMap}
                 onOpenSearch={() => setCommandPaletteOpen(true)}
+                onSelectInvestigation={setSelectedInvestigationId}
+                onOpenReportForInvestigation={handleOpenReportForInvestigation}
                 onAckAlert={handleAckAlert}
                 onDeleteAlert={handleDeleteAlert}
                 onToggleTask={handleToggleTask}
@@ -2888,6 +3287,7 @@ export default function App() {
                 onDeleteIndicator={handleDeleteIndicator}
                 onDeleteCountry={handleDeleteCountry}
                 onJumpToMap={handleJumpToMap}
+                onLaunchInvestigation={handleLaunchInvestigationForCountry}
                 onOpenComms={handleOpenComms}
                 onNotify={notify}
               />
@@ -2901,6 +3301,9 @@ export default function App() {
                 auditLog={state.auditLog}
                 onAddItem={handleAddResearchItem}
                 onDeleteItem={handleDeleteResearchItem}
+                onSendToInvestigation={(item) =>
+                  handleSendEvidenceToInvestigation(normalizeResearchToEvidence(item))
+                }
                 onNotify={notify}
               />
             )}
@@ -2935,10 +3338,13 @@ export default function App() {
                 activeTab={labTab}
                 onTabChange={setLabTab}
                 countries={state.countries}
+                cases={state.cases}
                 researchItems={state.researchItems}
                 humintSources={state.humintSources}
                 alerts={state.alerts}
                 pins={state.pins}
+                newsDispatches={state.newsDispatches}
+                timelineEvents={state.timelineEvents}
                 swotByCountry={state.swotByCountry}
                 pestleByCountry={state.pestleByCountry}
                 riskDependencies={state.riskDependencies}
@@ -2948,6 +3354,14 @@ export default function App() {
                 achMatrices={state.achMatrices ?? []}
                 conclusions={state.conclusions ?? []}
                 forecastBacktests={state.forecastBacktests ?? []}
+                investigations={state.investigations ?? []}
+                selectedInvestigationId={selectedInvestigationId}
+                onSelectInvestigation={setSelectedInvestigationId}
+                onSaveInvestigation={handleSaveInvestigation}
+                onDeleteInvestigation={handleDeleteInvestigation}
+                onPromoteIndicatorToAlert={handlePromoteIndicatorToAlert}
+                onSyncCausalToGraph={handleSyncCausalToGraph}
+                onOpenReportForInvestigation={handleOpenReportForInvestigation}
                 onUpdateSwot={handleUpdateSwot}
                 onUpdatePestle={handleUpdatePestle}
                 onAddRisk={handleAddRisk}
@@ -2982,7 +3396,10 @@ export default function App() {
 
             {activeSection === 'reports' && (
               <ReportStudioView
+                key={reportFocusRequest?.nonce ?? 0}
                 state={state}
+                initialReportType={reportFocusRequest?.reportType}
+                initialInvestigationId={reportFocusRequest?.investigationId}
                 onOpenComms={handleOpenComms}
                 onNotify={notify}
                 onSaveVersion={handleSaveReportVersion}
@@ -3013,6 +3430,30 @@ export default function App() {
                 state={state}
                 onSaveRun={handleSaveDirectorateRun}
                 onDeleteRun={handleDeleteDirectorateRun}
+                onFeedOutputToInvestigation={(run) =>
+                  handleSendEvidenceToInvestigation({
+                    id: `ev-dir-${run.id}`,
+                    sourceOriginId: run.id,
+                    originModule: 'Custom Public Source',
+                    title: `${run.roleLabel}: ${run.question.slice(0, 65)}`,
+                    summary: run.summary,
+                    classification: 'Analytical inference',
+                    source: `AI Directorate (${run.roleLabel})`,
+                    dateStr: nowIstDate(),
+                    author: `${run.roleLabel} AI Draft (Pending Human Verification)`,
+                    reliability: 'D',
+                    credibility: '4',
+                    independentGroup: `AI-Directorate-${run.roleId}`,
+                    missingProvenance: ['source', 'reliability'],
+                    stance: 'Diagnostic / Neutral',
+                    aiDraftMeta: {
+                      isAiDraft: true,
+                      aiModel: 'gemini-helium',
+                      generatedAt: run.createdAt,
+                      reviewStatus: 'Pending Human Review',
+                    },
+                  })
+                }
                 onNotify={notify}
               />
             )}
@@ -3021,6 +3462,31 @@ export default function App() {
               <IntelsHubView
                 state={state}
                 onNavigate={(sec) => handleNavigate(sec)}
+                onOpenAnalysisEngine={() => handleNavigate('analysis', { labTab: 'engine' })}
+                onFeedDispatchToInvestigation={(dispatch) =>
+                  handleSendEvidenceToInvestigation({
+                    id: `ev-intl-${dispatch.date}`,
+                    sourceOriginId: `intels-${dispatch.date}`,
+                    originModule: 'Live News',
+                    title: `Daily Fusion (${dispatch.date}): ${dispatch.headline}`,
+                    summary: dispatch.executiveSummary,
+                    classification: 'Analytical inference',
+                    source: dispatch.liveFeedsUsed?.join(', ') || 'Intels Hub Fusion',
+                    dateStr: dispatch.date,
+                    author: 'Intels Hub AI Fusion Draft',
+                    reliability: 'D',
+                    credibility: '4',
+                    independentGroup: `IntelsHub-${dispatch.date}`,
+                    missingProvenance: ['author', 'reliability'],
+                    stance: 'Diagnostic / Neutral',
+                    aiDraftMeta: {
+                      isAiDraft: true,
+                      aiModel: 'gemini-helium',
+                      generatedAt: dispatch.generatedAt,
+                      reviewStatus: 'Pending Human Review',
+                    },
+                  })
+                }
                 onNotify={notify}
               />
             )}
@@ -3032,6 +3498,9 @@ export default function App() {
                 dispatches={state.newsDispatches}
                 onSaveDispatch={handleSaveDispatch}
                 onDeleteDispatch={handleDeleteDispatch}
+                onSendDispatchToInvestigation={(dispatch) =>
+                  handleSendEvidenceToInvestigation(normalizeNewsToEvidence(dispatch))
+                }
                 onOpenComms={handleOpenComms}
                 onNotify={notify}
               />
@@ -3055,6 +3524,9 @@ export default function App() {
                 onDeleteLink={handleDeleteLink}
                 onSaveAnalysisToCase={(caseId, text) =>
                   handleAddCaseNote(caseId, 'OSINT Find', text)
+                }
+                onSendSourceToInvestigation={(src) =>
+                  handleSendEvidenceToInvestigation(normalizeHumintToEvidence(src))
                 }
                 onOpenComms={handleOpenComms}
                 onNotify={notify}

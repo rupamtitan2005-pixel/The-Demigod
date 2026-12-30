@@ -723,4 +723,180 @@ export async function generateTopicImageAi(payload: TopicImagePayload): Promise<
   return reqPromise;
 }
 
+export function createAiDraftMeta(
+  generatedAt?: string,
+  aiModel = 'gemini-helium'
+): import('../types/intel').AiProvenanceMetadata {
+  return {
+    isAiDraft: true,
+    reviewStatus: 'Pending Human Review',
+    aiModel,
+    generatedAt,
+  };
+}
+
+export type InvestigationAssistMode =
+  | 'requirements'
+  | 'causal'
+  | 'contradictions_gaps'
+  | 'indicators'
+  | 'executive_brief';
+
+export interface InvestigationAssistResponse {
+  mode: InvestigationAssistMode;
+  result: Record<string, unknown>;
+  aiDraft: boolean;
+  reviewStatus: 'Pending Human Review';
+  aiModel: string;
+  generatedAt: string;
+}
+
+export async function runInvestigationAssistAi(payload: {
+  mode: InvestigationAssistMode;
+  intelligenceQuestion: string;
+  scopeNote?: string;
+  evidenceSummary?: string;
+}): Promise<InvestigationAssistResponse> {
+  return postJson<InvestigationAssistResponse>('/api/ai/investigation-assist', payload);
+}
+
+export interface DiscoveredOsintHit {
+  title: string;
+  sourceUrl: string;
+  canonicalUrl: string;
+  sourceName: string;
+  sourceType: import('../types/intel').PublicOsintSourceType;
+  sourceLayer: import('../types/intel').SourceOriginLayer;
+  publishedAt: string;
+  snippet: string;
+  language: string;
+  providerId: string;
+  complianceNote: string;
+}
+
+export interface DiscoverOsintResponse {
+  query: string;
+  providerId: string;
+  hits: DiscoveredOsintHit[];
+  warnings: string[];
+  collectedAt: string;
+}
+
+export async function discoverPublicOsintApi(payload: {
+  query: string;
+  providerId: string;
+  countryName?: string;
+  limit?: number;
+}): Promise<DiscoverOsintResponse> {
+  return postJson<DiscoverOsintResponse>('/api/osint/discover', payload);
+}
+
+export interface FetchOsintUrlResponse {
+  kind: 'document' | 'feed';
+  sourceUrl: string;
+  canonicalUrl: string;
+  robotsStatus: import('../types/intel').RobotsPolicyStatus;
+  complianceNote: string;
+  collectedAt: string;
+  title?: string;
+  author?: string;
+  publishedAt?: string;
+  language?: string;
+  originalText?: string;
+  contentHash?: string;
+  feedTitle?: string;
+  feedType?: 'rss' | 'atom';
+  items?: Array<{
+    title: string;
+    url: string;
+    publishedAt: string;
+    author: string;
+    summary: string;
+  }>;
+}
+
+export async function fetchPublicOsintUrlApi(payload: {
+  url: string;
+  respectRobots?: boolean;
+}): Promise<FetchOsintUrlResponse> {
+  return postJson<FetchOsintUrlResponse>('/api/osint/fetch', payload);
+}
+
+export interface ExtractOsintResponse {
+  detectedLanguage: string;
+  entities: Array<{
+    name: string;
+    type: import('../types/intel').EntityType;
+    role: string;
+  }>;
+  events: Array<{
+    date: string;
+    title: string;
+    category: import('../types/intel').TimelineCategory;
+    description: string;
+    location?: string;
+  }>;
+  analystDraftInterpretation: string;
+  aiDraft: boolean;
+  reviewStatus: 'Pending Human Review';
+  aiModel: string;
+  generatedAt: string;
+}
+
+export async function extractOsintEntitiesEventsAi(payload: {
+  title: string;
+  originalText: string;
+  sourceUrl?: string;
+  publishedAt?: string;
+}): Promise<ExtractOsintResponse> {
+  return postJson<ExtractOsintResponse>('/api/osint/extract', payload);
+}
+
+export interface TranslateOsintResponse {
+  detectedLanguage: string;
+  translatedTitle: string;
+  translatedText: string;
+  targetLanguage: string;
+  aiDraft: boolean;
+  reviewStatus: 'Pending Human Review';
+  aiModel: string;
+  generatedAt: string;
+}
+
+export async function translateOsintRecordAi(payload: {
+  title: string;
+  originalText: string;
+  targetLanguage: string;
+}): Promise<TranslateOsintResponse> {
+  return postJson<TranslateOsintResponse>('/api/osint/translate', payload);
+}
+
+export interface CompareOsintResponse {
+  convergenceSummary: string;
+  agreements: string[];
+  divergences: Array<{
+    topic: string;
+    primaryClaim: string;
+    secondaryClaim: string;
+    severity: 'High' | 'Moderate';
+  }>;
+  corroborationGap: string;
+  aiDraft: boolean;
+  reviewStatus: 'Pending Human Review';
+  aiModel: string;
+  generatedAt: string;
+}
+
+export async function compareOsintSourcesAi(
+  records: Array<{
+    id: string;
+    title: string;
+    sourceName: string;
+    sourceLayer: string;
+    publishedAt: string;
+    originalText: string;
+  }>
+): Promise<CompareOsintResponse> {
+  return postJson<CompareOsintResponse>('/api/osint/compare', { records });
+}
 

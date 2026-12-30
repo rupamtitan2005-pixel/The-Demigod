@@ -99,6 +99,78 @@ async function startServer() {
     });
   });
 
+  const railTileCache = new Map<string, { buf: Buffer; expiresAt: number }>();
+  const RAIL_TILE_ALLOWED_STYLES = new Set(['standard', 'maxspeed', 'signals', 'electrification', 'gauge']);
+  const RAIL_TILE_MAX_CACHE = 600;
+  const RAIL_TILE_TTL_MS = 12 * 60 * 60 * 1000;
+  let railSubIdx = 0;
+
+  app.get('/api/geoint/rail-tiles/:style/:z/:x/:y.png', async (req: Request, res: Response) => {
+    const style = String(req.params.style || '').toLowerCase();
+    const z = Number.parseInt(String(req.params.z), 10);
+    const x = Number.parseInt(String(req.params.x), 10);
+    const y = Number.parseInt(String(req.params.y), 10);
+
+    if (
+      !RAIL_TILE_ALLOWED_STYLES.has(style) ||
+      !Number.isInteger(z) ||
+      z < 0 ||
+      z > 19 ||
+      !Number.isInteger(x) ||
+      !Number.isInteger(y)
+    ) {
+      res.status(400).end();
+      return;
+    }
+
+    const maxCoord = (1 << z) - 1;
+    if (y < 0 || y > maxCoord) {
+      res.status(204).end();
+      return;
+    }
+    const wrappedX = ((x % (maxCoord + 1)) + (maxCoord + 1)) % (maxCoord + 1);
+    const cacheKey = `${style}/${z}/${wrappedX}/${y}`;
+    const now = Date.now();
+    const hit = railTileCache.get(cacheKey);
+    if (hit && hit.expiresAt > now) {
+      railTileCache.delete(cacheKey);
+      railTileCache.set(cacheKey, hit);
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=43200');
+      res.status(200).send(hit.buf);
+      return;
+    }
+
+    const sub = ['a', 'b', 'c'][railSubIdx++ % 3];
+    const upstreamUrl = `https://${sub}.tiles.openrailwaymap.org/${style}/${z}/${wrappedX}/${y}.png`;
+    try {
+      const upstream = await fetch(upstreamUrl, {
+        headers: {
+          'User-Agent': 'MeridianDesk-GeoResearch/2.0 (public geographic research)',
+          Accept: 'image/png',
+        },
+        signal: AbortSignal.timeout(9000),
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status === 404 ? 204 : 502).end();
+        return;
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (buf.length > 0 && buf.length < 2 * 1024 * 1024) {
+        railTileCache.set(cacheKey, { buf, expiresAt: now + RAIL_TILE_TTL_MS });
+        if (railTileCache.size > RAIL_TILE_MAX_CACHE) {
+          const oldestKey = railTileCache.keys().next().value;
+          if (oldestKey) railTileCache.delete(oldestKey);
+        }
+      }
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=43200');
+      res.status(200).send(buf);
+    } catch {
+      res.status(502).end();
+    }
+  });
+
   app.all('/api/*', async (req: Request, res: Response) => {
     let parsedBody: Record<string, unknown> = {};
     if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {

@@ -39,6 +39,7 @@ import {
 } from '../utils/ai';
 import { InlineTranslateButton } from './InlineTranslateButton';
 import { AiAutofillBar } from './AiAutofillBar';
+import { AiDraftNotice } from './AiDraftNotice';
 import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
 import type { CommsHubContext } from './LiveCommsModal';
 import {
@@ -79,6 +80,7 @@ interface CountryProfilesViewProps {
   onDeleteIndicator: (countryId: string, indId: string) => void;
   onDeleteCountry: (countryId: string) => void;
   onJumpToMap: (lat: number, lng: number, label: string) => void;
+  onLaunchInvestigation?: (countryId: string) => void;
   onOpenComms: (ctx: CommsHubContext) => void;
   onNotify: (msg: string) => void;
 }
@@ -110,6 +112,7 @@ export function CountryProfilesView({
   onDeleteIndicator,
   onDeleteCountry,
   onJumpToMap,
+  onLaunchInvestigation,
   onOpenComms,
   onNotify,
 }: CountryProfilesViewProps) {
@@ -132,6 +135,7 @@ export function CountryProfilesView({
   const [synthesizingAll, setSynthesizingAll] = useState(false);
   const [synthProgress, setSynthProgress] = useState<{ done: number; total: number } | null>(null);
   const [synthError, setSynthError] = useState<string | null>(null);
+  const [lastSynthParam, setLastSynthParam] = useState<string | null>(null);
 
   const [newName, setNewName] = useState('');
   const [newIso, setNewIso] = useState('');
@@ -269,8 +273,9 @@ export function CountryProfilesView({
         evidenceClass: res.evidenceClass,
         sources: res.sources,
       });
+      setLastSynthParam(`${selected.name} — ${label}`);
       if (!opts?.silent) {
-        onNotify(`AI synthesized "${label}" for ${selected.name}.`);
+        onNotify(`AI drafted "${label}" for ${selected.name} (Pending Human Review).`);
       }
       return true;
     } catch (err) {
@@ -720,6 +725,17 @@ export function CountryProfilesView({
                     Open in Atlas
                   </button>
 
+                  {onLaunchInvestigation && (
+                    <button
+                      type="button"
+                      onClick={() => onLaunchInvestigation(selected.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#0F4C5C] bg-[#0F4C5C] hover:bg-[#0A3642] text-xs font-medium text-white whitespace-nowrap"
+                    >
+                      <Globe className="h-3.5 w-3.5" />
+                      Launch Investigation
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={handleExportCountryPdf}
@@ -945,6 +961,16 @@ export function CountryProfilesView({
                     </button>
                   </div>
                 </div>
+
+                {lastSynthParam && (
+                  <div className="mx-5 my-3">
+                    <AiDraftNotice
+                      compact
+                      isAiGeneratedFallback
+                      onAcceptReview={() => setLastSynthParam(null)}
+                    />
+                  </div>
+                )}
 
                 {synthError && (
                   <div
@@ -1604,6 +1630,7 @@ export function CountryProfilesView({
 
                 {briefResult && (
                   <div className="p-4 rounded-xl border border-teal-200 bg-teal-50/40 space-y-3 text-xs">
+                    <AiDraftNotice compact isAiGeneratedFallback />
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-[#0F4C5C] uppercase tracking-wide text-[10px] bg-teal-100 px-2 py-0.5 rounded">

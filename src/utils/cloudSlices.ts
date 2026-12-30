@@ -82,9 +82,11 @@ export function partitionWorkspaceSlices(
       achMatrices: (state.achMatrices ?? []).slice(0, 20),
       conclusions: (state.conclusions ?? []).slice(0, 24),
       forecastBacktests: (state.forecastBacktests ?? []).slice(0, 40),
+      investigations: (state.investigations ?? []).slice(0, 16),
     }),
     intel: stripUndefinedDeep({
       humintSources: state.humintSources,
+      osintRecords: (state.osintRecords ?? []).slice(0, 40),
       entities: state.entities,
       links: state.links,
       newsDispatches: state.newsDispatches.slice(0, 40),
@@ -175,12 +177,18 @@ export function mergeSlicesIntoWorkspace(
     if (Array.isArray(a.forecastBacktests)) {
       next.forecastBacktests = a.forecastBacktests as WorkspaceState['forecastBacktests'];
     }
+    if (Array.isArray(a.investigations)) {
+      next.investigations = a.investigations as WorkspaceState['investigations'];
+    }
   }
 
   if (slices.intel) {
     const i = slices.intel;
     if (Array.isArray(i.humintSources)) {
       next.humintSources = i.humintSources as WorkspaceState['humintSources'];
+    }
+    if (Array.isArray(i.osintRecords)) {
+      next.osintRecords = i.osintRecords as WorkspaceState['osintRecords'];
     }
     if (Array.isArray(i.entities)) next.entities = i.entities as WorkspaceState['entities'];
     if (Array.isArray(i.links)) next.links = i.links as WorkspaceState['links'];

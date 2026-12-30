@@ -86,6 +86,8 @@ import {
 import { buildMaritimeAndInfraSummary } from '../utils/analytics';
 import { downloadTextFile } from '../utils/storage';
 import { downloadReportPdf } from '../utils/pdf';
+import { GeointAtlasPanel } from './GeointAtlasPanel';
+import { exportMapToGeoJson } from '../utils/geointAtlas';
 import { useAutocompleteSuggestions } from './useAutocompleteSuggestions';
 import type { CommsHubContext } from './LiveCommsModal';
 import { formatIstShortTime, nowIstDate } from '../utils/time';
@@ -106,6 +108,65 @@ import {
 } from '../utils/telemetry';
 import { GLOBAL_RAIL_CORRIDORS, type GlobalRailCorridor } from '../data/globalRailCatalog';
 import { Eye, EyeOff } from 'lucide-react';
+import {
+  GIS_LAYER_DEFINITIONS,
+  GLOBAL_STRATEGIC_RIVERS,
+  GLOBAL_MAJOR_LAKES,
+  GLOBAL_STRATEGIC_AIRPORTS,
+  GLOBAL_STRATEGIC_SEAPORTS,
+  GLOBAL_ENERGY_SITES,
+  GLOBAL_STRATEGIC_PIPELINES,
+  GLOBAL_STRATEGIC_DAMS,
+  GLOBAL_HIGHWAY_CORRIDORS,
+  GLOBAL_TERRAIN_FEATURES,
+  GLOBAL_ADMIN_POINTS,
+  GLOBAL_RAIL_HUBS,
+  GLOBAL_MARITIME_CHOKEPOINTS,
+  GLOBAL_CRITICAL_INFRA,
+  GLOBAL_SUBMARINE_CABLES,
+  GLOBAL_DIPLOMATIC_SITES,
+  GLOBAL_INDUSTRIAL_SITES,
+  GLOBAL_CHANGE_DETECTION_SITES,
+  type StrategicRiver,
+  type UnifiedGisSearchItem,
+} from '../data/gisFeatureCatalog';
+import {
+  getDefaultActiveGisLayers,
+  getDefaultActiveSubLayers,
+  isSubLayerVisible,
+  toggleParentLayerState,
+  toggleSubLayerState,
+} from '../utils/gisLayerHelpers';
+import {
+  WORLD_COUNTRIES,
+  getWorldCountryByIso3,
+  type WorldCountryRecord,
+} from '../data/worldCountries';
+import { WorldCountryDetailPanel } from './WorldCountryDetailPanel';
+import { WorldRailExplorerPanel } from './WorldRailExplorerPanel';
+import { WorldAirlineExplorerPanel } from './WorldAirlineExplorerPanel';
+import {
+  WORLD_RAIL_STATIONS,
+  RAIL_TYPE_BY_ID,
+  type WorldRailStation,
+} from '../data/globalAllRailTypes';
+import {
+  WORLD_AIRLINE_HUBS,
+  AIRLINE_TYPE_BY_ID,
+  type WorldAirlineHub,
+} from '../data/globalAllAirlineTypes';
+
+export interface SelectedGisFeatureInfo {
+  id: string;
+  category: string;
+  name: string;
+  secondaryLabel?: string;
+  lat: number;
+  lng: number;
+  attributes: Array<{ label: string; value: string }>;
+  source: string;
+  significance?: string;
+}
 
 interface MapWorkspaceProps {
   cases: IntelCase[];
@@ -333,64 +394,135 @@ function RealTimeSatelliteTileLayer({
   return null;
 }
 
-const GIS_TILE_LAYER_URLS: Record<string, { url: (z: number, x: number, y: number) => string; opacity: number; maxZoom: number }> = {
-  terrain_elev: {
+const GIS_TILE_LAYER_URLS: Array<{
+  parentId: string;
+  subId: string;
+  key: string;
+  url: (z: number, x: number, y: number) => string;
+  opacity: number;
+  maxZoom: number;
+}> = [
+  {
+    key: 'terrain_hillshade',
+    parentId: 'terrain_elev',
+    subId: 'terrain_hillshade',
     url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/${z}/${y}/${x}`,
-    opacity: 0.42,
+    opacity: 0.36,
     maxZoom: 15,
   },
-  admin_country: {
+  {
+    key: 'admin_country_tiles',
+    parentId: 'admin_country',
+    subId: 'admin_country_tiles',
     url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/${z}/${y}/${x}`,
     opacity: 0.9,
     maxZoom: 16,
   },
-  admin_state: {
-    url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/${z}/${y}/${x}`,
-    opacity: 0.75,
+  {
+    key: 'admin_state_tiles',
+    parentId: 'admin_state',
+    subId: 'admin_state_tiles',
+    url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places_Alternate/MapServer/tile/${z}/${y}/${x}`,
+    opacity: 0.82,
     maxZoom: 16,
   },
-  roads_net: {
+  {
+    key: 'roads_tiles',
+    parentId: 'roads_net',
+    subId: 'roads_tiles',
     url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/${z}/${y}/${x}`,
     opacity: 0.85,
     maxZoom: 17,
   },
-  rail_net: {
-    url: (z, x, y) => `https://a.tiles.openrailwaymap.org/standard/${z}/${x}/${y}.png`,
+  {
+    key: 'rail_orm_standard',
+    parentId: 'rail_net',
+    subId: 'rail_orm_standard',
+    url: (z, x, y) => `/api/geoint/rail-tiles/standard/${z}/${x}/${y}.png`,
+    opacity: 0.92,
+    maxZoom: 18,
+  },
+  {
+    key: 'rail_orm_maxspeed',
+    parentId: 'rail_net',
+    subId: 'rail_orm_maxspeed',
+    url: (z, x, y) => `/api/geoint/rail-tiles/maxspeed/${z}/${x}/${y}.png`,
     opacity: 0.88,
-    maxZoom: 16,
+    maxZoom: 18,
   },
-  rivers_water: {
-    url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Reference/MapServer/tile/${z}/${y}/${x}`,
-    opacity: 0.82,
-    maxZoom: 15,
+  {
+    key: 'rail_orm_electrification',
+    parentId: 'rail_net',
+    subId: 'rail_orm_electrification',
+    url: (z, x, y) => `/api/geoint/rail-tiles/electrification/${z}/${x}/${y}.png`,
+    opacity: 0.88,
+    maxZoom: 18,
   },
-  maritime_ports: {
+  {
+    key: 'rail_orm_gauge',
+    parentId: 'rail_net',
+    subId: 'rail_orm_gauge',
+    url: (z, x, y) => `/api/geoint/rail-tiles/gauge/${z}/${x}/${y}.png`,
+    opacity: 0.88,
+    maxZoom: 18,
+  },
+  {
+    key: 'rail_orm_signals',
+    parentId: 'rail_net',
+    subId: 'rail_orm_signals',
+    url: (z, x, y) => `/api/geoint/rail-tiles/signals/${z}/${x}/${y}.png`,
+    opacity: 0.92,
+    maxZoom: 18,
+  },
+  {
+    key: 'port_seamarks',
+    parentId: 'maritime_ports',
+    subId: 'port_seamarks',
     url: (z, x, y) => `https://tiles.openseamap.org/seamark/${z}/${x}/${y}.png`,
     opacity: 0.95,
     maxZoom: 17,
   },
-};
+  {
+    key: 'ship_ocean_labels',
+    parentId: 'shipping_lanes',
+    subId: 'ship_ocean_labels',
+    url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Reference/MapServer/tile/${z}/${y}/${x}`,
+    opacity: 0.72,
+    maxZoom: 13,
+  },
+];
 
-function GisTileOverlaysLayer({ activeGisLayers }: { activeGisLayers: string[] }) {
+function GisTileOverlaysLayer({
+  activeGisLayers,
+  activeSubLayers,
+}: {
+  activeGisLayers: string[];
+  activeSubLayers: string[];
+}) {
   const map = useMap();
   const mountedRef = useRef<Map<string, google.maps.ImageMapType>>(new Map());
 
   useEffect(() => {
     if (!map) return;
 
+    const wantedKeys = new Set(
+      GIS_TILE_LAYER_URLS.filter((d) =>
+        isSubLayerVisible(activeGisLayers, activeSubLayers, d.parentId, d.subId)
+      ).map((d) => d.key)
+    );
+
     // Remove disabled overlays
-    mountedRef.current.forEach((layer, id) => {
-      if (!activeGisLayers.includes(id)) {
+    mountedRef.current.forEach((layer, key) => {
+      if (!wantedKeys.has(key)) {
         const idx = map.overlayMapTypes.getArray().indexOf(layer);
         if (idx !== -1) map.overlayMapTypes.removeAt(idx);
-        mountedRef.current.delete(id);
+        mountedRef.current.delete(key);
       }
     });
 
     // Mount newly enabled overlays
-    activeGisLayers.forEach((id) => {
-      const def = GIS_TILE_LAYER_URLS[id];
-      if (!def || mountedRef.current.has(id)) return;
+    GIS_TILE_LAYER_URLS.forEach((def) => {
+      if (!wantedKeys.has(def.key) || mountedRef.current.has(def.key)) return;
       const layer = new google.maps.ImageMapType({
         getTileUrl: (coord, zoom) => {
           if (zoom > def.maxZoom || coord.y < 0 || coord.y >= Math.pow(2, zoom)) return '';
@@ -399,13 +531,13 @@ function GisTileOverlaysLayer({ activeGisLayers }: { activeGisLayers: string[] }
         },
         tileSize: new google.maps.Size(256, 256),
         opacity: def.opacity,
-        name: `gis-${id}`,
+        name: `gis-${def.key}`,
         maxZoom: def.maxZoom,
       });
       map.overlayMapTypes.push(layer);
-      mountedRef.current.set(id, layer);
+      mountedRef.current.set(def.key, layer);
     });
-  }, [map, activeGisLayers]);
+  }, [map, activeGisLayers, activeSubLayers]);
 
   useEffect(() => {
     return () => {
@@ -510,6 +642,100 @@ function StrategicCorridorsLayer({ enabled }: { enabled: boolean }) {
 
   return null;
 }
+
+function StrategicRiversLayer({
+  showRivers,
+  showCanals,
+  onSelectRiver,
+}: {
+  showRivers: boolean;
+  showCanals: boolean;
+  onSelectRiver: (river: StrategicRiver, midPoint: { lat: number; lng: number }) => void;
+}) {
+  const map = useMap();
+  const polylinesRef = useRef<google.maps.Polyline[]>([]);
+
+  useEffect(() => {
+    if (!map) return;
+    polylinesRef.current.forEach((p) => p.setMap(null));
+    polylinesRef.current = [];
+    if (!showRivers && !showCanals) return;
+
+    GLOBAL_STRATEGIC_RIVERS.forEach((river) => {
+      if (river.kind === 'river' && !showRivers) return;
+      if (river.kind === 'canal' && !showCanals) return;
+      const midIdx = Math.floor(river.path.length / 2);
+      const midPoint = river.path[midIdx] || river.path[0];
+      const poly = new google.maps.Polyline({
+        map,
+        path: river.path,
+        strokeColor: river.kind === 'canal' ? '#06B6D4' : '#0284C7',
+        strokeOpacity: 0.9,
+        strokeWeight: river.kind === 'canal' ? 3.5 : 3,
+        geodesic: true,
+        clickable: true,
+      });
+
+      poly.addListener('click', () => {
+        onSelectRiver(river, midPoint);
+      });
+
+      polylinesRef.current.push(poly);
+    });
+
+    return () => {
+      polylinesRef.current.forEach((p) => p.setMap(null));
+      polylinesRef.current = [];
+    };
+  }, [map, showRivers, showCanals, onSelectRiver]);
+
+  return null;
+}
+
+function GenericCorridorsLayer({
+  items,
+  enabled,
+  onSelect,
+}: {
+  items: Array<{ id: string; path: Array<{ lat: number; lng: number }>; color: string; weight: number; opacity: number; dashed?: boolean; info: SelectedGisFeatureInfo }>;
+  enabled: boolean;
+  onSelect: (info: SelectedGisFeatureInfo) => void;
+}) {
+  const map = useMap();
+  const linesRef = useRef<google.maps.Polyline[]>([]);
+
+  useEffect(() => {
+    if (!map) return;
+    linesRef.current.forEach((l) => l.setMap(null));
+    linesRef.current = [];
+    if (!enabled) return;
+
+    items.forEach((it) => {
+      const poly = new google.maps.Polyline({
+        map,
+        path: it.path,
+        strokeColor: it.color,
+        strokeOpacity: it.dashed ? 0 : it.opacity,
+        strokeWeight: it.weight,
+        geodesic: true,
+        clickable: true,
+        icons: it.dashed
+          ? [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: it.opacity, scale: 2.2 }, offset: '0', repeat: '10px' }]
+          : undefined,
+      });
+      poly.addListener('click', () => onSelect(it.info));
+      linesRef.current.push(poly);
+    });
+
+    return () => {
+      linesRef.current.forEach((l) => l.setMap(null));
+      linesRef.current = [];
+    };
+  }, [map, items, enabled, onSelect]);
+
+  return null;
+}
+
 
 function LiveEarthquakesLayer({
   earthquakes,
@@ -943,16 +1169,43 @@ export function MapWorkspace({
   const [mapType, setMapType] = useState<MapTypeId>('hybrid');
   const [caseFilter, setCaseFilter] = useState<string>('all');
   const [layerFilter, setLayerFilter] = useState<string>('all');
-  const [activeGisLayers, setActiveGisLayers] = useState<string[]>([
-    'sat_base',
-    'admin_country',
-    'rail_net',
-    'maritime_ports',
-    'shipping_lanes',
-    'infra_public',
-    'energy_grid',
-    'change_detect',
-  ]);
+  const [activeGisLayers, setActiveGisLayers] = useState<string[]>(() =>
+    getDefaultActiveGisLayers()
+  );
+  const [activeSubLayers, setActiveSubLayers] = useState<string[]>(() =>
+    getDefaultActiveSubLayers()
+  );
+  const [selectedGisFeature, setSelectedGisFeature] = useState<SelectedGisFeatureInfo | null>(null);
+  const [selectedWorldCountry, setSelectedWorldCountry] = useState<WorldCountryRecord | null>(null);
+  const [railExplorerOpen, setRailExplorerOpen] = useState(false);
+  const [selectedRailStation, setSelectedRailStation] = useState<WorldRailStation | null>(null);
+  const [airlineExplorerOpen, setAirlineExplorerOpen] = useState(false);
+  const [selectedAirlineHub, setSelectedAirlineHub] = useState<WorldAirlineHub | null>(null);
+
+  const handleSelectRiver = useCallback(
+    (river: StrategicRiver, midPoint: { lat: number; lng: number }) => {
+      setSelectedWorldCountry(null);
+      setSelectedGisFeature({
+        id: river.id,
+        category: river.kind === 'canal' ? 'Strategic Canal' : 'River',
+        name: river.name,
+        secondaryLabel: river.basin,
+        lat: midPoint.lat,
+        lng: midPoint.lng,
+        attributes: [
+          { label: 'Length', value: `${river.lengthKm.toLocaleString()} km` },
+          { label: 'Drainage Basin', value: river.basin },
+          { label: 'Riparian States', value: river.countries.join(', ') },
+          { label: 'Strategic Significance', value: river.significance },
+        ],
+        source: river.source,
+        significance: river.significance,
+      });
+      setSelectedAssetId(null);
+      setSelectedPinId(null);
+    },
+    []
+  );
   const [showLayerMatrix, setShowLayerMatrix] = useState(false);
   const [showChangeDrawer, setShowChangeDrawer] = useState(false);
   const [obsTitle, setObsTitle] = useState('');
@@ -1461,16 +1714,95 @@ export function MapWorkspace({
     setCameraZoom(11);
   }, [focusRequest]);
 
+  const syncMapTypeForLayers = (nextLayers: string[], nextSubs: string[]) => {
+    const satOn = nextLayers.includes('sat_base');
+    const labelsOn = nextSubs.includes('sat_hybrid_labels');
+    const terrainOn = nextLayers.includes('terrain_elev');
+    if (satOn) {
+      setMapType(labelsOn ? 'hybrid' : 'satellite');
+    } else if (terrainOn) {
+      setMapType('terrain');
+    } else {
+      setMapType('roadmap');
+    }
+  };
+
   const toggleGisLayer = (id: string) => {
-    setActiveGisLayers((prev) => {
-      const turningOn = !prev.includes(id);
-      const next = turningOn ? [...prev, id] : prev.filter((x) => x !== id);
-      if (id === 'sat_base') {
-        setMapType(turningOn ? 'hybrid' : 'roadmap');
-      } else if (id === 'terrain_elev') {
-        setMapType(turningOn ? 'terrain' : prev.includes('sat_base') ? 'hybrid' : 'roadmap');
+    const res = toggleParentLayerState(activeGisLayers, activeSubLayers, id);
+    setActiveGisLayers(res.activeGisLayers);
+    setActiveSubLayers(res.activeSubLayers);
+    syncMapTypeForLayers(res.activeGisLayers, res.activeSubLayers);
+  };
+
+  const toggleSubLayer = (subId: string) => {
+    const res = toggleSubLayerState(activeGisLayers, activeSubLayers, subId);
+    setActiveGisLayers(res.activeGisLayers);
+    setActiveSubLayers(res.activeSubLayers);
+    syncMapTypeForLayers(res.activeGisLayers, res.activeSubLayers);
+  };
+
+  const handleToggleAllGisLayers = (enable: boolean) => {
+    const nextLayers = enable ? GIS_LAYER_DEFINITIONS.map((l) => l.id) : [];
+    const nextSubs = enable ? getDefaultActiveSubLayers() : [];
+    setActiveGisLayers(nextLayers);
+    setActiveSubLayers(nextSubs);
+    syncMapTypeForLayers(nextLayers, nextSubs);
+  };
+
+  const handleFocusGisFeature = (item: UnifiedGisSearchItem) => {
+    if (!activeGisLayers.includes(item.layerId)) {
+      setActiveGisLayers((prev) => (prev.includes(item.layerId) ? prev : [...prev, item.layerId]));
+    }
+    if (!activeSubLayers.includes(item.subLayerId)) {
+      setActiveSubLayers((prev) => (prev.includes(item.subLayerId) ? prev : [...prev, item.subLayerId]));
+    }
+    setCameraCenter({ lat: item.lat, lng: item.lng });
+    setCameraZoom(item.layerId === 'admin_country' ? 5 : 6);
+    setSelectedAssetId(null);
+    setSelectedPinId(null);
+    if (item.id.startsWith('country-') || item.id.startsWith('cap-')) {
+      const iso3 = item.id.replace(/^(country-|cap-)/, '');
+      const rec = getWorldCountryByIso3(iso3);
+      if (rec) {
+        setSelectedGisFeature(null);
+        setSelectedWorldCountry(rec);
+        return;
       }
-      return next;
+    }
+    if (item.id.startsWith('wrs-')) {
+      const stId = item.id.slice(4);
+      const st = WORLD_RAIL_STATIONS.find((x) => x.id === stId);
+      if (st) {
+        setSelectedWorldCountry(null);
+        setSelectedGisFeature(null);
+        setAirlineExplorerOpen(false);
+        setSelectedRailStation(st);
+        setRailExplorerOpen(true);
+        return;
+      }
+    }
+    if (item.id.startsWith('wah-')) {
+      const hubId = item.id.slice(4);
+      const hub = WORLD_AIRLINE_HUBS.find((x) => x.id === hubId);
+      if (hub) {
+        setSelectedWorldCountry(null);
+        setSelectedGisFeature(null);
+        setRailExplorerOpen(false);
+        setSelectedAirlineHub(hub);
+        setAirlineExplorerOpen(true);
+        return;
+      }
+    }
+    setSelectedWorldCountry(null);
+    setSelectedGisFeature({
+      id: item.id,
+      category: item.category,
+      name: item.name,
+      secondaryLabel: item.secondaryLabel,
+      lat: item.lat,
+      lng: item.lng,
+      attributes: item.attributes,
+      source: item.source,
     });
   };
 
@@ -1490,7 +1822,16 @@ export function MapWorkspace({
     caseFilter === 'all' ? overlays : overlays.filter((o) => o.caseId === caseFilter);
 
   const selectedPin = visiblePins.find((p) => p.id === selectedPinId) ?? null;
-  const showRailLines = activeGisLayers.includes('rail_net');
+  const showRailLines =
+    activeGisLayers.includes('rail_net') &&
+    (activeSubLayers.includes('rail_orm_standard') ||
+      activeSubLayers.includes('rail_orm_maxspeed') ||
+      activeSubLayers.includes('rail_orm_electrification') ||
+      activeSubLayers.includes('rail_orm_gauge') ||
+      activeSubLayers.includes('rail_orm_signals') ||
+      activeSubLayers.includes('rail_stations_all_types') ||
+      activeSubLayers.includes('rail_intl') ||
+      activeSubLayers.includes('rail_domestic'));
   const toggleRailLines = useCallback(() => {
     setActiveGisLayers((prev) =>
       prev.includes('rail_net') ? prev.filter((id) => id !== 'rail_net') : [...prev, 'rail_net']
@@ -1498,6 +1839,8 @@ export function MapWorkspace({
   }, []);
 
   const visibleRailCorridors = GLOBAL_RAIL_CORRIDORS.filter((c) => {
+    if (c.scope === 'international' && !activeSubLayers.includes('rail_intl')) return false;
+    if (c.scope === 'domestic' && !activeSubLayers.includes('rail_domestic')) return false;
     if (scopeFilter === 'DOMESTIC' && c.scope !== 'domestic') return false;
     if (scopeFilter === 'INTERNATIONAL' && c.scope !== 'international') return false;
     const cf = telemetryFilters.country.trim().toLowerCase();
@@ -2508,6 +2851,44 @@ export function MapWorkspace({
               <span>Rail</span>
             </button>
 
+            {/* Compact World Rail Station Boards Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setAirlineExplorerOpen(false);
+                setRailExplorerOpen((v) => !v);
+              }}
+              title="All 10 rail types & live worldwide departure/arrival station boards"
+              aria-label="Open World Rail Station Boards"
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold border shadow-sm transition-colors whitespace-nowrap ${
+                railExplorerOpen
+                  ? 'bg-emerald-900 text-emerald-100 border-emerald-400'
+                  : 'bg-[#0B1220]/90 text-emerald-300 border-emerald-500/40 hover:bg-emerald-950/70'
+              }`}
+            >
+              <TrainFront className="h-3 w-3 shrink-0" />
+              <span>Rail Boards</span>
+            </button>
+
+            {/* Compact World Airline & Airport Boards Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setRailExplorerOpen(false);
+                setAirlineExplorerOpen((v) => !v);
+              }}
+              title="All 10 airline types & live ADS-B airport departure/arrival boards + METAR"
+              aria-label="Open World Airline & Airport Boards"
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] leading-none font-semibold border shadow-sm transition-colors whitespace-nowrap ${
+                airlineExplorerOpen
+                  ? 'bg-sky-900 text-sky-100 border-sky-400'
+                  : 'bg-[#0B1220]/90 text-sky-300 border-sky-500/40 hover:bg-sky-950/70'
+              }`}
+            >
+              <Plane className="h-3 w-3 shrink-0" />
+              <span>Air Boards</span>
+            </button>
+
             {/* Local / Domestic vs International Flights & Trains Toggle */}
             <div
               className="inline-flex items-center rounded-md bg-[#0B1220]/90 border border-slate-700 p-[2px] shadow-sm shrink-0"
@@ -3064,6 +3445,7 @@ export function MapWorkspace({
               >
                 <Layers className="h-3 w-3 text-teal-400 shrink-0" />
                 <span>GIS</span>
+                <span className="font-mono text-[9px] font-semibold opacity-90">({activeGisLayers.length})</span>
                 <ChevronDown className="h-2.5 w-2.5 opacity-70 shrink-0" />
               </button>
 
@@ -3270,63 +3652,7 @@ export function MapWorkspace({
           </div>
         </div>
 
-        {/* 16-Layer Multi-Layer GIS Matrix Panel */}
-        {showLayerMatrix && (
-          <>
-            <div
-              className="fixed inset-0 z-40 bg-slate-950/30 backdrop-blur-[1px]"
-              onClick={() => setShowLayerMatrix(false)}
-            />
-            <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-[min(400px,94vw)] max-h-[82dvh] overflow-y-auto desk-scroll bg-white border border-[#DFE4EA] rounded-2xl shadow-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between border-b border-[#E2E6EA] pb-2">
-                <div>
-                  <h3 className="text-xs font-semibold text-slate-900">
-                    Multi-Layer GIS Stack ({activeGisLayers.length}/{GIS_LAYERS.length} active)
-                  </h3>
-                  <p className="text-[10px] text-slate-500">
-                    Toggle analytical datasets independently for QGIS / GeoJSON work.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowLayerMatrix(false)}
-                  aria-label="Close GIS layers panel"
-                  className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="grid grid-cols-1 gap-1.5">
-                {GIS_LAYERS.map((layer) => {
-                  const enabled = activeGisLayers.includes(layer.id);
-                  return (
-                    <label
-                      key={layer.id}
-                      className={`flex items-start gap-2.5 p-2 rounded-lg border cursor-pointer text-xs transition-colors ${
-                        enabled
-                          ? 'border-[#0F4C5C]/40 bg-[#0F4C5C]/[0.06]'
-                          : 'border-[#E2E6EA] bg-white hover:bg-slate-50'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={enabled}
-                        onChange={() => toggleGisLayer(layer.id)}
-                        className="mt-0.5 accent-[#0F4C5C]"
-                      />
-                      <span className="min-w-0">
-                        <span className="block font-medium text-slate-900 leading-tight">
-                          {layer.label}
-                        </span>
-                        <span className="block text-[10px] text-slate-500">{layer.description}</span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          </>
-        )}
+        {/* 16-Layer Multi-Layer GIS Workstation handled by GeointAtlasPanel */}
 
         {/* Historical Imagery Comparison & Change Detection Drawer */}
         {showChangeDrawer && (
@@ -3508,6 +3834,56 @@ export function MapWorkspace({
           </>
         )}
 
+        <GeointAtlasPanel
+          currentFeed={satelliteFeed}
+          onSelectFeed={setSatelliteFeed}
+          onExportGeoJson={() => {
+            const geoJsonStr = exportMapToGeoJson(visiblePins, visibleOverlays);
+            const blob = new Blob([geoJsonStr], { type: 'application/geo+json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `meridian-geoint-export-${Date.now()}.geojson`;
+            a.click();
+            URL.revokeObjectURL(url);
+            onNotify('Exported map pins and overlays to GeoJSON.');
+          }}
+          onExportKml={() => {
+            const kmlStr = pinsAndOverlaysToKml(visiblePins, visibleOverlays);
+            downloadTextFile(kmlStr, `meridian-geoint-export-${Date.now()}.kml`, 'application/vnd.google-earth.kml+xml');
+            onNotify('Exported map overlays to KML format.');
+          }}
+          onImportGeoJsonText={(text) => {
+            const result = parseGeoJsonToPins(text, activeCaseId);
+            if (result.error) {
+              onNotify(`Import error: ${result.error}`);
+            } else if (result.pins.length > 0) {
+              onNotify(`Successfully parsed ${result.pins.length} geographic features from GeoJSON file.`);
+            } else {
+              onNotify('GeoJSON parsed, but no valid Point feature geometries were found.');
+            }
+          }}
+          onPrintLayout={() => {
+            window.print();
+            onNotify('Opening printable map layout view.');
+          }}
+          onNotify={onNotify}
+          zoomLevel={cameraZoom}
+          centerCoords={cameraCenter}
+          activeGisLayers={activeGisLayers}
+          activeSubLayers={activeSubLayers}
+          onToggleGisLayer={(id) => toggleGisLayer(id)}
+          onToggleSubLayer={(subId) => toggleSubLayer(subId)}
+          onToggleAllGisLayers={handleToggleAllGisLayers}
+          onFocusFeature={handleFocusGisFeature}
+          onCenterCoords={(lat, lng) => {
+            setCameraCenter({ lat, lng });
+            setCameraZoom(12);
+          }}
+          externalOpen={showLayerMatrix}
+          onCloseExternal={() => setShowLayerMatrix(false)}
+        />
+
         {/* Map Component or Interactive Tactical Radar Fallback */}
         {showTacticalRadar ? (
           <TacticalRadarFallback
@@ -3519,6 +3895,72 @@ export function MapWorkspace({
             showRailLines={showRailLines}
             railCorridors={visibleRailCorridors}
             onToggleRailLines={toggleRailLines}
+            activeGisLayers={activeGisLayers}
+            activeSubLayers={activeSubLayers}
+            selectedGisFeature={selectedGisFeature}
+            onSelectGisFeature={(f) => {
+              setSelectedWorldCountry(null);
+              setSelectedGisFeature(f);
+            }}
+            onSelectWorldCountry={(c) => {
+              setSelectedGisFeature(null);
+              setSelectedWorldCountry(c);
+            }}
+            onSelectRailStation={(st) => {
+              setSelectedWorldCountry(null);
+              setSelectedGisFeature(null);
+              setAirlineExplorerOpen(false);
+              setSelectedRailStation(st);
+              setRailExplorerOpen(true);
+            }}
+            onSelectAirlineHub={(hub) => {
+              setSelectedWorldCountry(null);
+              setSelectedGisFeature(null);
+              setRailExplorerOpen(false);
+              setSelectedAirlineHub(hub);
+              setAirlineExplorerOpen(true);
+            }}
+            onCloseGisFeature={() => setSelectedGisFeature(null)}
+            onAddGisFeatureToPins={(feature) => {
+              const catMap: Record<string, MapPinCategory> = {
+                River: 'Environment',
+                'Strategic Canal': 'Maritime',
+                Lake: 'Environment',
+                'Inland Sea': 'Environment',
+                Airport: 'Aviation',
+                Seaport: 'Maritime',
+                'Maritime Chokepoint': 'Maritime',
+                'Energy Site': 'Energy',
+                'Strategic Pipeline': 'Energy',
+                'Dam & Reservoir': 'Environment',
+                'Storm Barrier': 'Infrastructure',
+                'Highway Corridor': 'Infrastructure',
+                'Rail Hub': 'Infrastructure',
+                'Subsea Cable CLS': 'Infrastructure',
+                'Subsea Fiber Cable': 'Infrastructure',
+                Spaceport: 'Infrastructure',
+                'Bridge / Tunnel': 'Infrastructure',
+                'IXP / Desalination': 'Infrastructure',
+                'Diplomatic HQ': 'Diplomatic',
+                'Semiconductor Hub': 'Facility',
+                'Aerospace Plant': 'Facility',
+                'Tech / Logistics': 'Facility',
+                'Change Benchmark': 'Observation',
+                'Border Tri-Point': 'Observation',
+                'State Capital': 'Diplomatic',
+              };
+              onAddPin({
+                caseId: caseFilter === 'all' ? activeCaseId : caseFilter,
+                title: feature.name,
+                category: catMap[feature.category] || 'Observation',
+                lat: feature.lat,
+                lng: feature.lng,
+                notes: `${feature.category} · ${feature.secondaryLabel || ''}. Source: ${feature.source}`,
+                confidence: 'Verified',
+              });
+              onNotify(`Saved ${feature.name} as Case Pin`);
+              setSelectedGisFeature(null);
+            }}
             selectedAssetId={selectedAssetId}
             selectedPinId={selectedPinId}
             routeMode={routeMode}
@@ -3595,9 +4037,102 @@ export function MapWorkspace({
                 radarTileTemplate={radarTileTemplate}
                 opacity={satelliteOpacity}
               />
-              <GisTileOverlaysLayer activeGisLayers={activeGisLayers} />
+              <GisTileOverlaysLayer activeGisLayers={activeGisLayers} activeSubLayers={activeSubLayers} />
+              <StrategicRiversLayer
+                showRivers={isSubLayerVisible(activeGisLayers, activeSubLayers, 'rivers_water', 'water_rivers')}
+                showCanals={isSubLayerVisible(activeGisLayers, activeSubLayers, 'rivers_water', 'water_canals')}
+                onSelectRiver={handleSelectRiver}
+              />
+              <GenericCorridorsLayer
+                enabled={isSubLayerVisible(activeGisLayers, activeSubLayers, 'roads_net', 'roads_corridors')}
+                items={GLOBAL_HIGHWAY_CORRIDORS.map((h) => ({
+                  id: h.id,
+                  path: h.path,
+                  color: '#F97316',
+                  weight: 2.2,
+                  opacity: 0.72,
+                  info: {
+                    id: h.id,
+                    category: 'Highway Corridor',
+                    name: h.name,
+                    secondaryLabel: `${h.region} · ${h.lengthKm.toLocaleString()} km`,
+                    lat: h.path[Math.floor(h.path.length / 2)].lat,
+                    lng: h.path[Math.floor(h.path.length / 2)].lng,
+                    attributes: [
+                      { label: 'Region', value: h.region },
+                      { label: 'Length', value: `${h.lengthKm.toLocaleString()} km` },
+                      { label: 'Countries', value: h.countries.join(', ') },
+                    ],
+                    source: h.source,
+                  },
+                }))}
+                onSelect={(info) => {
+                  setSelectedWorldCountry(null);
+                  setSelectedGisFeature(info);
+                }}
+              />
+              <GenericCorridorsLayer
+                enabled={isSubLayerVisible(activeGisLayers, activeSubLayers, 'energy_grid', 'energy_pipelines')}
+                items={GLOBAL_STRATEGIC_PIPELINES.map((pl) => ({
+                  id: pl.id,
+                  path: pl.path,
+                  color: pl.commodity === 'Crude Oil' ? '#F59E0B' : '#FB923C',
+                  weight: 2.5,
+                  opacity: 0.85,
+                  dashed: true,
+                  info: {
+                    id: pl.id,
+                    category: 'Strategic Pipeline',
+                    name: pl.name,
+                    secondaryLabel: `${pl.commodity} · ${pl.lengthKm.toLocaleString()} km`,
+                    lat: pl.path[Math.floor(pl.path.length / 2)].lat,
+                    lng: pl.path[Math.floor(pl.path.length / 2)].lng,
+                    attributes: [
+                      { label: 'Commodity', value: pl.commodity },
+                      { label: 'Length', value: `${pl.lengthKm.toLocaleString()} km` },
+                      { label: 'Capacity', value: pl.capacity },
+                      { label: 'Countries', value: pl.countries.join(', ') },
+                    ],
+                    source: pl.source,
+                  },
+                }))}
+                onSelect={(info) => {
+                  setSelectedWorldCountry(null);
+                  setSelectedGisFeature(info);
+                }}
+              />
+              <GenericCorridorsLayer
+                enabled={isSubLayerVisible(activeGisLayers, activeSubLayers, 'infra_public', 'infra_cables')}
+                items={GLOBAL_SUBMARINE_CABLES.map((cab) => ({
+                  id: cab.id,
+                  path: cab.path,
+                  color: '#22D3EE',
+                  weight: 1.8,
+                  opacity: 0.72,
+                  dashed: true,
+                  info: {
+                    id: cab.id,
+                    category: 'Subsea Fiber Cable',
+                    name: cab.name,
+                    secondaryLabel: `${cab.lengthKm.toLocaleString()} km · ${cab.capacityTbps}`,
+                    lat: cab.path[Math.floor(cab.path.length / 2)].lat,
+                    lng: cab.path[Math.floor(cab.path.length / 2)].lng,
+                    attributes: [
+                      { label: 'Length', value: `${cab.lengthKm.toLocaleString()} km` },
+                      { label: 'Capacity', value: cab.capacityTbps },
+                    ],
+                    source: cab.source,
+                  },
+                }))}
+                onSelect={(info) => {
+                  setSelectedWorldCountry(null);
+                  setSelectedGisFeature(info);
+                }}
+              />
               <GlobalRailLinesLayer corridors={visibleRailCorridors} enabled={showRailLines} />
-              <StrategicCorridorsLayer enabled={activeGisLayers.includes('shipping_lanes')} />
+              <StrategicCorridorsLayer
+                enabled={isSubLayerVisible(activeGisLayers, activeSubLayers, 'shipping_lanes', 'ship_trunks')}
+              />
               <LiveEarthquakesLayer earthquakes={liveEarthquakes} enabled={showEarthquakesLayer} />
               <RealTimeGpsCircle position={gpsPosition} accuracy={gpsPosition?.accuracy ?? null} />
               <GpsTrailLayer trail={gpsTrail} />
@@ -3839,6 +4374,830 @@ export function MapWorkspace({
                 </InfoWindow>
               )}
 
+              {/* GIS Layer: ALL 250 World Countries & Territories (live World Bank dossier on click) */}
+              {isSubLayerVisible(activeGisLayers, activeSubLayers, 'admin_country', 'admin_country_all_nations') &&
+                WORLD_COUNTRIES.map((country) => {
+                  const isSelected = selectedWorldCountry?.iso3 === country.iso3;
+                  return (
+                    <AdvancedMarker
+                      key={`cty-${country.iso3}`}
+                      position={{ lat: country.lat, lng: country.lng }}
+                      title={`${country.name} (${country.iso3}) — Click for full country dossier`}
+                      zIndex={isSelected ? 52 : 9}
+                      onClick={() => {
+                        setSelectedGisFeature(null);
+                        setSelectedAssetId(null);
+                        setSelectedPinId(null);
+                        setSelectedWorldCountry(country);
+                      }}
+                    >
+                      <div
+                        className={`cursor-pointer inline-flex items-center gap-0.5 rounded-sm leading-none font-mono border shadow-sm whitespace-nowrap ${
+                          cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[8px]' : 'px-1 py-0.5 text-[7.5px]'
+                        } ${
+                          isSelected
+                            ? 'bg-sky-700 text-white border-sky-300'
+                            : cameraZoom <= 3
+                            ? 'bg-slate-950/60 hover:bg-sky-900/90 text-slate-100 border-slate-400/35'
+                            : 'bg-slate-950/80 hover:bg-sky-900/90 text-slate-100 border-slate-400/55'
+                        }`}
+                      >
+                        {country.flag ? (
+                          <span className={cameraZoom <= 3 ? 'text-[9px] leading-none' : 'text-[9.5px] leading-none'}>
+                            {country.flag}
+                          </span>
+                        ) : (
+                          <span className="text-[7px] font-bold">{country.iso2}</span>
+                        )}
+                        {cameraZoom >= 4 && (
+                          <span className="font-semibold tracking-tight">
+                            {cameraZoom >= 6 ? country.name : country.iso2}
+                          </span>
+                        )}
+                      </div>
+                    </AdvancedMarker>
+                  );
+                })}
+
+              {/* GIS Layer: All National Capitals */}
+              {isSubLayerVisible(activeGisLayers, activeSubLayers, 'admin_country', 'admin_country_capitals') &&
+                cameraZoom >= 4 &&
+                WORLD_COUNTRIES.filter((c) => c.capital && c.capitalLat !== null && c.capitalLng !== null).map(
+                  (c) => (
+                    <AdvancedMarker
+                      key={`cap-${c.iso3}`}
+                      position={{ lat: c.capitalLat!, lng: c.capitalLng! }}
+                      title={`Capital: ${c.capital}, ${c.name}`}
+                      zIndex={11}
+                      onClick={() => {
+                        setSelectedGisFeature(null);
+                        setSelectedAssetId(null);
+                        setSelectedPinId(null);
+                        setSelectedWorldCountry(c);
+                      }}
+                    >
+                      <div className="cursor-pointer inline-flex items-center gap-0.5 bg-teal-950/90 hover:bg-teal-800 text-teal-200 text-[7.5px] leading-none font-mono px-1 py-0.5 rounded border border-teal-400/60 shadow whitespace-nowrap">
+                        <span className="text-teal-300">★</span>
+                        {cameraZoom >= 5 && <span>{c.capital}</span>}
+                      </div>
+                    </AdvancedMarker>
+                  )
+                )}
+
+              {/* GIS Layer: Border Tri-Points & Sub-National State Capitals */}
+              {GLOBAL_ADMIN_POINTS.filter((p) =>
+                p.kind === 'tripoint'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'admin_country', 'admin_country_tripoints')
+                  : isSubLayerVisible(activeGisLayers, activeSubLayers, 'admin_state', 'admin_state_capitals')
+              ).map((pt) => (
+                <AdvancedMarker
+                  key={pt.id}
+                  position={{ lat: pt.lat, lng: pt.lng }}
+                  title={`${pt.name} (${pt.countries.join(', ')})`}
+                  zIndex={13}
+                  onClick={() => {
+                    setSelectedWorldCountry(null);
+                    setSelectedAssetId(null);
+                    setSelectedPinId(null);
+                    setSelectedGisFeature({
+                      id: pt.id,
+                      category: pt.kind === 'tripoint' ? 'Border Tri-Point' : 'State Capital',
+                      name: pt.name,
+                      secondaryLabel: `${pt.region} · ${pt.countries.join(', ')}`,
+                      lat: pt.lat,
+                      lng: pt.lng,
+                      attributes: [
+                        { label: 'Region', value: pt.region },
+                        { label: 'Countries', value: pt.countries.join(', ') },
+                        { label: 'Significance', value: pt.significance },
+                      ],
+                      source: pt.source,
+                    });
+                  }}
+                >
+                  <div
+                    className={`cursor-pointer inline-flex items-center gap-0.5 leading-none font-mono rounded border shadow-sm whitespace-nowrap ${
+                      cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[7.5px]'
+                    } ${
+                      pt.kind === 'tripoint'
+                        ? 'bg-amber-950/90 text-amber-200 border-amber-400/70'
+                        : 'bg-slate-800/90 text-slate-200 border-slate-400/70'
+                    }`}
+                  >
+                    <span>{pt.kind === 'tripoint' ? '◈' : '◎'}</span>
+                    {cameraZoom >= 4 && <span className="font-semibold">{pt.name.split(' (')[0]}</span>}
+                  </div>
+                </AdvancedMarker>
+              ))}
+
+              {/* GIS Layer: Terrain Peaks, Passes & Ocean Trenches */}
+              {GLOBAL_TERRAIN_FEATURES.filter((t) =>
+                t.kind === 'peak'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'terrain_elev', 'terrain_peaks')
+                  : t.kind === 'pass'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'terrain_elev', 'terrain_passes')
+                  : isSubLayerVisible(activeGisLayers, activeSubLayers, 'terrain_elev', 'terrain_trenches')
+              ).map((t) => (
+                <AdvancedMarker
+                  key={t.id}
+                  position={{ lat: t.lat, lng: t.lng }}
+                  title={`${t.name} (${t.elevationM} m)`}
+                  zIndex={13}
+                  onClick={() => {
+                    setSelectedWorldCountry(null);
+                    setSelectedAssetId(null);
+                    setSelectedPinId(null);
+                    setSelectedGisFeature({
+                      id: t.id,
+                      category: t.kind === 'peak' ? 'Mountain Peak' : t.kind === 'pass' ? 'Mountain Pass' : 'Ocean Trench',
+                      name: t.name,
+                      secondaryLabel: `${t.range} · ${t.elevationM.toLocaleString()} m`,
+                      lat: t.lat,
+                      lng: t.lng,
+                      attributes: [
+                        { label: 'Elevation / Depth', value: `${t.elevationM.toLocaleString()} m` },
+                        { label: 'Range / Basin', value: t.range },
+                        { label: 'Location', value: t.country },
+                        { label: 'Significance', value: t.significance },
+                      ],
+                      source: t.source,
+                    });
+                  }}
+                >
+                  <div
+                    className={`cursor-pointer inline-flex items-center gap-0.5 leading-none font-mono rounded border shadow-sm whitespace-nowrap ${
+                      cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[7.5px]'
+                    } ${
+                      t.kind === 'trench'
+                        ? 'bg-sky-950/92 text-sky-200 border-sky-400/70'
+                        : t.kind === 'pass'
+                        ? 'bg-yellow-950/92 text-yellow-200 border-yellow-400/70'
+                        : 'bg-lime-950/92 text-lime-200 border-lime-400/70'
+                    }`}
+                  >
+                    <span>{t.kind === 'trench' ? '▼' : '▲'}</span>
+                    {cameraZoom >= 4 && <span className="font-semibold">{t.name.split(' (')[0]}</span>}
+                  </div>
+                </AdvancedMarker>
+              ))}
+
+              {/* GIS Layer: Intermodal Rail Hubs */}
+              {isSubLayerVisible(activeGisLayers, activeSubLayers, 'rail_net', 'rail_hubs') &&
+                GLOBAL_RAIL_HUBS.map((rh) => (
+                  <AdvancedMarker
+                    key={rh.id}
+                    position={{ lat: rh.lat, lng: rh.lng }}
+                    title={`${rh.name} (${rh.city})`}
+                    zIndex={14}
+                    onClick={() => {
+                      setSelectedWorldCountry(null);
+                      setSelectedAssetId(null);
+                      setSelectedPinId(null);
+                      setSelectedGisFeature({
+                        id: rh.id,
+                        category: 'Rail Hub',
+                        name: rh.name,
+                        secondaryLabel: `${rh.city}, ${rh.country}`,
+                        lat: rh.lat,
+                        lng: rh.lng,
+                        attributes: [
+                          { label: 'Location', value: `${rh.city}, ${rh.country}` },
+                          { label: 'Role', value: rh.role },
+                        ],
+                        source: rh.source,
+                      });
+                    }}
+                  >
+                    <div
+                      className={`cursor-pointer inline-flex items-center gap-0.5 bg-emerald-950/92 text-emerald-200 leading-none font-mono rounded border border-emerald-400/70 shadow-sm whitespace-nowrap ${
+                        cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[7.5px]'
+                      }`}
+                    >
+                      <span>⊞</span>
+                      {cameraZoom >= 5 && <span className="font-semibold">{rh.city}</span>}
+                    </div>
+                  </AdvancedMarker>
+                ))}
+
+              {/* GIS Layer: World Rail Stations (All 10 Types — Live Boards + Ref Timetables) */}
+              {isSubLayerVisible(activeGisLayers, activeSubLayers, 'rail_net', 'rail_stations_all_types') &&
+                WORLD_RAIL_STATIONS.map((st) => {
+                  const cat = RAIL_TYPE_BY_ID[st.primaryType];
+                  const isSel = selectedRailStation?.id === st.id && railExplorerOpen;
+                  return (
+                    <AdvancedMarker
+                      key={`wrs-m-${st.id}`}
+                      position={{ lat: st.lat, lng: st.lng }}
+                      title={`${st.name} (${st.code}) — ${cat?.label || st.primaryType}${st.liveFeed ? ' [LIVE BOARD]' : ' [REF SCHEDULE]'}`}
+                      zIndex={isSel ? 45 : 18}
+                      onClick={() => {
+                        setSelectedWorldCountry(null);
+                        setSelectedGisFeature(null);
+                        setSelectedAssetId(null);
+                        setSelectedPinId(null);
+                        setAirlineExplorerOpen(false);
+                        setSelectedRailStation(st);
+                        setRailExplorerOpen(true);
+                      }}
+                    >
+                      <div
+                        className={`cursor-pointer inline-flex items-center gap-0.5 rounded border shadow-sm whitespace-nowrap leading-none font-mono ${
+                          isSel
+                            ? 'bg-emerald-900 text-white border-white px-1.5 py-0.5 text-[8.5px]'
+                            : cameraZoom <= 3
+                            ? 'bg-[#081221]/92 text-slate-100 border-emerald-400/70 px-[2px] py-[1px] text-[7px]'
+                            : 'bg-[#081221]/92 text-slate-100 border-slate-600/90 px-1 py-0.5 text-[7.5px]'
+                        }`}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: cat?.color || '#10B981' }}
+                        />
+                        {cameraZoom >= 4 && <span className="font-bold">{st.code}</span>}
+                        {cameraZoom >= 6 && <span className="text-slate-300 font-sans">{st.name.split(' ')[0]}</span>}
+                        {st.liveFeed && cameraZoom >= 5 && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" title="Live departure API" />
+                        )}
+                      </div>
+                    </AdvancedMarker>
+                  );
+                })}
+
+              {/* GIS Layer: World Airline Hubs (All 10 Types — Live ADS-B + METAR + Ref Schedules) */}
+              {activeGisLayers.includes('airports') &&
+                WORLD_AIRLINE_HUBS.map((hub) => {
+                  const cat = AIRLINE_TYPE_BY_ID[hub.primaryType];
+                  const isSel = selectedAirlineHub?.id === hub.id && airlineExplorerOpen;
+                  return (
+                    <AdvancedMarker
+                      key={`wah-m-${hub.id}`}
+                      position={{ lat: hub.lat, lng: hub.lng }}
+                      title={`${hub.name} (${hub.iata !== '—' ? `${hub.iata}/` : ''}${hub.icao}) — ${cat?.label || hub.primaryType}`}
+                      zIndex={isSel ? 45 : 17}
+                      onClick={() => {
+                        setSelectedWorldCountry(null);
+                        setSelectedGisFeature(null);
+                        setSelectedAssetId(null);
+                        setSelectedPinId(null);
+                        setRailExplorerOpen(false);
+                        setSelectedAirlineHub(hub);
+                        setAirlineExplorerOpen(true);
+                      }}
+                    >
+                      <div
+                        className={`cursor-pointer inline-flex items-center gap-0.5 rounded border shadow-sm whitespace-nowrap leading-none font-mono ${
+                          isSel
+                            ? 'bg-sky-900 text-white border-white px-1.5 py-0.5 text-[8.5px]'
+                            : cameraZoom <= 3
+                            ? 'bg-[#081221]/92 text-sky-200 border-sky-400/70 px-[2px] py-[1px] text-[7px]'
+                            : 'bg-[#081221]/92 text-sky-100 border-sky-500/60 px-1 py-0.5 text-[7.5px]'
+                        }`}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: cat?.color || '#38BDF8' }}
+                        />
+                        {cameraZoom >= 4 && <span className="font-bold">{hub.iata !== '—' ? hub.iata : hub.icao}</span>}
+                        {cameraZoom >= 7 && <span className="text-slate-300 font-sans">{hub.city}</span>}
+                      </div>
+                    </AdvancedMarker>
+                  );
+                })}
+
+              {/* GIS Layer: Strategic World Rivers & Canals */}
+              {GLOBAL_STRATEGIC_RIVERS.filter((r) =>
+                r.kind === 'canal'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'rivers_water', 'water_canals')
+                  : isSubLayerVisible(activeGisLayers, activeSubLayers, 'rivers_water', 'water_rivers')
+              ).map((river) => {
+                const midIdx = Math.floor(river.path.length / 2);
+                const midPoint = river.path[midIdx] || river.path[0];
+                const isSelected = selectedGisFeature?.id === river.id;
+                const shortName = river.name.split(' (')[0].split(' – ')[0].replace(/ River| Transit Channel| Maritime Waterway/g, '');
+                return (
+                  <AdvancedMarker
+                    key={river.id}
+                    position={midPoint}
+                    title={`${river.name} (${river.basin})`}
+                    zIndex={isSelected ? 45 : 12}
+                    onClick={() => handleSelectRiver(river, midPoint)}
+                  >
+                    <div
+                      className={`cursor-pointer inline-flex items-center gap-0.5 text-white leading-none font-mono rounded-full border shadow-sm whitespace-nowrap ${
+                        cameraZoom <= 3 ? 'text-[6.5px] px-1 py-[1px]' : 'text-[8px] px-1.5 py-0.5'
+                      } ${
+                        river.kind === 'canal'
+                          ? 'bg-cyan-700/88 hover:bg-cyan-600 border-cyan-300/75'
+                          : 'bg-[#0369A1]/88 hover:bg-[#0284C7] border-sky-300/75'
+                      }`}
+                    >
+                      <span className="font-semibold">{cameraZoom >= 5 ? river.name.split(' (')[0] : shortName}</span>
+                    </div>
+                  </AdvancedMarker>
+                );
+              })}
+
+              {/* GIS Layer: Major Lakes & Inland Seas */}
+              {isSubLayerVisible(activeGisLayers, activeSubLayers, 'rivers_water', 'water_lakes') &&
+                GLOBAL_MAJOR_LAKES.map((lake) => (
+                  <AdvancedMarker
+                    key={lake.id}
+                    position={{ lat: lake.lat, lng: lake.lng }}
+                    title={`${lake.name} (${lake.areaKm2.toLocaleString()} km²)`}
+                    zIndex={11}
+                    onClick={() => {
+                      setSelectedWorldCountry(null);
+                      setSelectedAssetId(null);
+                      setSelectedPinId(null);
+                      setSelectedGisFeature({
+                        id: lake.id,
+                        category: lake.kind === 'inland_sea' ? 'Inland Sea' : 'Lake',
+                        name: lake.name,
+                        secondaryLabel: `${lake.areaKm2.toLocaleString()} km² · ${lake.countries.join(', ')}`,
+                        lat: lake.lat,
+                        lng: lake.lng,
+                        attributes: [
+                          { label: 'Surface Area', value: `${lake.areaKm2.toLocaleString()} km²` },
+                          { label: 'Max Depth', value: `${lake.maxDepthM.toLocaleString()} m` },
+                          { label: 'Countries', value: lake.countries.join(', ') },
+                          { label: 'Significance', value: lake.significance },
+                        ],
+                        source: lake.source,
+                      });
+                    }}
+                  >
+                    <div
+                      className={`cursor-pointer inline-flex items-center gap-0.5 bg-sky-950/88 text-sky-200 leading-none font-mono rounded-full border border-sky-400/70 shadow-sm whitespace-nowrap ${
+                        cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[7.5px]'
+                      }`}
+                    >
+                      <span>≈</span>
+                      {cameraZoom >= 4 && <span>{lake.name.split(' (')[0]}</span>}
+                    </div>
+                  </AdvancedMarker>
+                ))}
+
+              {/* GIS Layer: Maritime Chokepoints */}
+              {isSubLayerVisible(activeGisLayers, activeSubLayers, 'shipping_lanes', 'ship_chokepoints') &&
+                GLOBAL_MARITIME_CHOKEPOINTS.map((chk) => (
+                  <AdvancedMarker
+                    key={chk.id}
+                    position={{ lat: chk.lat, lng: chk.lng }}
+                    title={`${chk.name} (${chk.dailyFlow})`}
+                    zIndex={16}
+                    onClick={() => {
+                      setSelectedWorldCountry(null);
+                      setSelectedAssetId(null);
+                      setSelectedPinId(null);
+                      setSelectedGisFeature({
+                        id: chk.id,
+                        category: 'Maritime Chokepoint',
+                        name: chk.name,
+                        secondaryLabel: `${chk.region} · ${chk.widthKm}`,
+                        lat: chk.lat,
+                        lng: chk.lng,
+                        attributes: [
+                          { label: 'Region', value: chk.region },
+                          { label: 'Width', value: chk.widthKm },
+                          { label: 'Daily Flow', value: chk.dailyFlow },
+                          { label: 'Significance', value: chk.significance },
+                        ],
+                        source: chk.source,
+                      });
+                    }}
+                  >
+                    <div
+                      className={`cursor-pointer inline-flex items-center gap-0.5 bg-amber-900/92 hover:bg-amber-800 text-amber-100 leading-none font-mono rounded border border-amber-400/80 shadow-sm whitespace-nowrap ${
+                        cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[7.5px]'
+                      }`}
+                    >
+                      <span>◆</span>
+                      {cameraZoom >= 4 && <span className="font-bold">{chk.name.replace(/Strait of | Route| Chokepoint/g, '')}</span>}
+                    </div>
+                  </AdvancedMarker>
+                ))}
+
+              {/* GIS Layer: Strategic World Airports */}
+              {GLOBAL_STRATEGIC_AIRPORTS.filter((apt) =>
+                apt.type === 'Cargo Super-Hub'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'airports', 'air_cargo')
+                  : apt.type === 'Strategic Gateway'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'airports', 'air_gateway')
+                  : isSubLayerVisible(activeGisLayers, activeSubLayers, 'airports', 'air_major')
+              ).map((apt) => {
+                const isSelected = selectedGisFeature?.id === apt.id;
+                return (
+                  <AdvancedMarker
+                    key={apt.id}
+                    position={{ lat: apt.lat, lng: apt.lng }}
+                    title={`${apt.name} (${apt.icao}/${apt.iata})`}
+                    zIndex={isSelected ? 48 : 16}
+                    onClick={() => {
+                      setSelectedWorldCountry(null);
+                      setSelectedGisFeature({
+                        id: apt.id,
+                        category: 'Airport',
+                        name: apt.name,
+                        secondaryLabel: `${apt.iata} / ${apt.icao} · ${apt.city}, ${apt.country}`,
+                        lat: apt.lat,
+                        lng: apt.lng,
+                        attributes: [
+                          { label: 'IATA / ICAO', value: `${apt.iata} / ${apt.icao}` },
+                          { label: 'City & Country', value: `${apt.city}, ${apt.country}` },
+                          { label: 'Elevation', value: `${apt.elevationFt} ft (${Math.round(apt.elevationFt * 0.3048)} m)` },
+                          { label: 'Runways', value: `${apt.runwayCount} operational` },
+                          { label: 'Facility Type', value: apt.type },
+                        ],
+                        source: apt.source,
+                      });
+                      setSelectedAssetId(null);
+                      setSelectedPinId(null);
+                    }}
+                  >
+                    <div
+                      className={`cursor-pointer inline-flex items-center gap-0.5 bg-[#0F172A]/90 hover:bg-sky-950 text-sky-200 hover:text-white leading-none font-mono rounded border border-sky-400/75 shadow-sm whitespace-nowrap ${
+                        cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[8px]'
+                      }`}
+                    >
+                      <span className="text-sky-400 font-bold">✈</span>
+                      {cameraZoom >= 4 && <span className="font-bold tracking-tight">{apt.iata}</span>}
+                      {cameraZoom >= 7 && (
+                        <span className="text-[7.5px] text-slate-300 ml-0.5">{apt.city}</span>
+                      )}
+                    </div>
+                  </AdvancedMarker>
+                );
+              })}
+
+              {/* GIS Layer: Commercial Seaports & Terminals */}
+              {GLOBAL_STRATEGIC_SEAPORTS.filter((port) =>
+                port.category === 'Liquid Bulk / LNG'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'maritime_ports', 'port_bulk_lng')
+                  : port.category === 'Strategic Chokepoint Port'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'maritime_ports', 'port_chokepoint')
+                  : isSubLayerVisible(activeGisLayers, activeSubLayers, 'maritime_ports', 'port_container')
+              ).map((port) => {
+                const isSelected = selectedGisFeature?.id === port.id;
+                return (
+                  <AdvancedMarker
+                    key={port.id}
+                    position={{ lat: port.lat, lng: port.lng }}
+                    title={`${port.name} (${port.unlocode})`}
+                    zIndex={isSelected ? 48 : 15}
+                    onClick={() => {
+                      setSelectedWorldCountry(null);
+                      setSelectedGisFeature({
+                        id: port.id,
+                        category: 'Seaport',
+                        name: port.name,
+                        secondaryLabel: `${port.unlocode} · ${port.city}, ${port.country}`,
+                        lat: port.lat,
+                        lng: port.lng,
+                        attributes: [
+                          { label: 'UN/LOCODE', value: port.unlocode },
+                          { label: 'Annual Volume', value: `${port.annualTeuMillions}M TEU` },
+                          { label: 'Classification', value: port.category },
+                          { label: 'Location', value: `${port.city}, ${port.country}` },
+                        ],
+                        source: port.source,
+                      });
+                      setSelectedAssetId(null);
+                      setSelectedPinId(null);
+                    }}
+                  >
+                    <div
+                      className={`cursor-pointer inline-flex items-center gap-0.5 bg-[#064E3B]/90 hover:bg-[#047857] text-emerald-100 leading-none font-mono rounded border border-emerald-400/75 shadow-sm whitespace-nowrap ${
+                        cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[8px]'
+                      }`}
+                    >
+                      <span className="text-emerald-300">⚓</span>
+                      {cameraZoom >= 4 && (
+                        <span className="font-bold">{cameraZoom >= 7 ? port.unlocode : port.unlocode.slice(2)}</span>
+                      )}
+                    </div>
+                  </AdvancedMarker>
+                );
+              })}
+
+              {/* GIS Layer: Critical Infrastructure (Cables CLS, Spaceports, Bridges, IXP/Desal) */}
+              {GLOBAL_CRITICAL_INFRA.filter((ci) =>
+                ci.kind === 'cable_landing'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'infra_public', 'infra_cables')
+                  : ci.kind === 'spaceport'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'infra_public', 'infra_spaceports')
+                  : ci.kind === 'bridge_tunnel'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'infra_public', 'infra_bridges')
+                  : isSubLayerVisible(activeGisLayers, activeSubLayers, 'infra_public', 'infra_ixp_desal')
+              ).map((ci) => (
+                <AdvancedMarker
+                  key={ci.id}
+                  position={{ lat: ci.lat, lng: ci.lng }}
+                  title={`${ci.name} (${ci.city})`}
+                  zIndex={14}
+                  onClick={() => {
+                    setSelectedWorldCountry(null);
+                    setSelectedAssetId(null);
+                    setSelectedPinId(null);
+                    setSelectedGisFeature({
+                      id: ci.id,
+                      category:
+                        ci.kind === 'cable_landing'
+                          ? 'Subsea Cable CLS'
+                          : ci.kind === 'spaceport'
+                          ? 'Spaceport'
+                          : ci.kind === 'bridge_tunnel'
+                          ? 'Bridge / Tunnel'
+                          : 'IXP / Desalination',
+                      name: ci.name,
+                      secondaryLabel: `${ci.city}, ${ci.country}`,
+                      lat: ci.lat,
+                      lng: ci.lng,
+                      attributes: [
+                        { label: 'Location', value: `${ci.city}, ${ci.country}` },
+                        { label: 'Specification', value: ci.capacityOrSpec },
+                      ],
+                      source: ci.source,
+                    });
+                  }}
+                >
+                  <div
+                    className={`cursor-pointer inline-flex items-center gap-0.5 leading-none font-mono rounded border shadow-sm whitespace-nowrap ${
+                      cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[7.5px]'
+                    } ${
+                      ci.kind === 'spaceport'
+                        ? 'bg-purple-950/90 text-purple-200 border-purple-400/75'
+                        : ci.kind === 'cable_landing'
+                        ? 'bg-cyan-950/90 text-cyan-200 border-cyan-400/75'
+                        : 'bg-slate-800/90 text-cyan-100 border-slate-400/75'
+                    }`}
+                  >
+                    <span>
+                      {ci.kind === 'spaceport'
+                        ? '🚀'
+                        : ci.kind === 'cable_landing'
+                        ? '⌁'
+                        : ci.kind === 'bridge_tunnel'
+                        ? '⌒'
+                        : '⌗'}
+                    </span>
+                    {cameraZoom >= 5 && <span className="font-semibold">{ci.city}</span>}
+                  </div>
+                </AdvancedMarker>
+              ))}
+
+              {/* GIS Layer: Energy & Power Grid Sites */}
+              {GLOBAL_ENERGY_SITES.filter((site) =>
+                site.type === 'Nuclear Generation'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'energy_grid', 'energy_nuclear')
+                  : site.type === 'LNG Liquefaction / Import'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'energy_grid', 'energy_lng')
+                  : site.type === 'Refinery & Petrochemical'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'energy_grid', 'energy_refinery')
+                  : site.type === 'Renewable Mega-Park'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'energy_grid', 'energy_renewables')
+                  : isSubLayerVisible(activeGisLayers, activeSubLayers, 'energy_grid', 'energy_pipelines')
+              ).map((site) => {
+                const isSelected = selectedGisFeature?.id === site.id;
+                const shortSite = site.name.split(' ')[0];
+                return (
+                  <AdvancedMarker
+                    key={site.id}
+                    position={{ lat: site.lat, lng: site.lng }}
+                    title={`${site.name} (${site.type})`}
+                    zIndex={isSelected ? 48 : 14}
+                    onClick={() => {
+                      setSelectedWorldCountry(null);
+                      setSelectedGisFeature({
+                        id: site.id,
+                        category: 'Energy Site',
+                        name: site.name,
+                        secondaryLabel: `${site.type} · ${site.country}`,
+                        lat: site.lat,
+                        lng: site.lng,
+                        attributes: [
+                          { label: 'Facility Type', value: site.type },
+                          { label: 'Capacity / Output', value: site.capacity },
+                          { label: 'Jurisdiction', value: site.country },
+                        ],
+                        source: site.source,
+                      });
+                      setSelectedAssetId(null);
+                      setSelectedPinId(null);
+                    }}
+                  >
+                    <div
+                      className={`cursor-pointer inline-flex items-center gap-0.5 bg-[#78350F]/90 hover:bg-[#B45309] text-amber-100 leading-none font-mono rounded border border-amber-400/75 shadow-sm whitespace-nowrap ${
+                        cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[8px]'
+                      }`}
+                    >
+                      <span className="text-amber-300">
+                        {site.type === 'Nuclear Generation' ? '☢' : site.type === 'Renewable Mega-Park' ? '☀' : '⚡'}
+                      </span>
+                      {cameraZoom >= 5 && <span className="font-bold">{shortSite}</span>}
+                    </div>
+                  </AdvancedMarker>
+                );
+              })}
+
+              {/* GIS Layer: Dams, Reservoirs & Storm Barriers */}
+              {GLOBAL_STRATEGIC_DAMS.filter((dam) =>
+                dam.category === 'mega_hydro'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'dams_reservoirs', 'dam_mega_hydro')
+                  : dam.category === 'coastal_barrier'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'dams_reservoirs', 'dam_barriers')
+                  : isSubLayerVisible(activeGisLayers, activeSubLayers, 'dams_reservoirs', 'dam_water_storage')
+              ).map((dam) => {
+                const isSelected = selectedGisFeature?.id === dam.id;
+                const shortDam = dam.name.includes('GERD')
+                  ? 'GERD'
+                  : dam.name.includes('Three Gorges')
+                  ? '3 Gorges'
+                  : dam.name.includes('Tala')
+                  ? 'Tala'
+                  : dam.name.includes('Afsluitdijk')
+                  ? 'Afsluitdijk'
+                  : dam.name.split(' (')[0].replace(/ Dam| High| Storm Barrier| Storm Enclosure/g, '');
+                return (
+                  <AdvancedMarker
+                    key={dam.id}
+                    position={{ lat: dam.lat, lng: dam.lng }}
+                    title={`${dam.name} (${dam.river})`}
+                    zIndex={isSelected ? 48 : 14}
+                    onClick={() => {
+                      setSelectedWorldCountry(null);
+                      setSelectedGisFeature({
+                        id: dam.id,
+                        category: dam.category === 'coastal_barrier' ? 'Storm Barrier' : 'Dam & Reservoir',
+                        name: dam.name,
+                        secondaryLabel: `${dam.river} · ${dam.country}`,
+                        lat: dam.lat,
+                        lng: dam.lng,
+                        attributes: [
+                          { label: 'River / Sea', value: dam.river },
+                          {
+                            label: 'Installed Capacity',
+                            value:
+                              dam.installedCapacityMw > 0
+                                ? `${dam.installedCapacityMw.toLocaleString()} MW`
+                                : 'Coastal Storm Barrier',
+                          },
+                          { label: 'Reservoir Volume', value: `${dam.reservoirVolumeKm3} km³` },
+                          { label: 'Country', value: dam.country },
+                        ],
+                        source: dam.source,
+                      });
+                      setSelectedAssetId(null);
+                      setSelectedPinId(null);
+                    }}
+                  >
+                    <div
+                      className={`cursor-pointer inline-flex items-center gap-0.5 bg-[#1E1B4B]/90 hover:bg-[#312E81] text-indigo-100 leading-none font-mono rounded border border-indigo-400/75 shadow-sm whitespace-nowrap ${
+                        cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[8px]'
+                      }`}
+                    >
+                      <span className="text-indigo-300">⏣</span>
+                      {cameraZoom >= 4 && (
+                        <span className="font-bold">{cameraZoom >= 6 ? dam.name.split(' (')[0] : shortDam}</span>
+                      )}
+                    </div>
+                  </AdvancedMarker>
+                );
+              })}
+
+              {/* GIS Layer: Diplomatic & Multilateral Headquarters */}
+              {GLOBAL_DIPLOMATIC_SITES.filter((d) =>
+                d.kind === 'un_multilateral'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'diplomatic', 'dip_un_intl')
+                  : isSubLayerVisible(activeGisLayers, activeSubLayers, 'diplomatic', 'dip_regional')
+              ).map((d) => (
+                <AdvancedMarker
+                  key={d.id}
+                  position={{ lat: d.lat, lng: d.lng }}
+                  title={`${d.name} (${d.acronym})`}
+                  zIndex={14}
+                  onClick={() => {
+                    setSelectedWorldCountry(null);
+                    setSelectedAssetId(null);
+                    setSelectedPinId(null);
+                    setSelectedGisFeature({
+                      id: d.id,
+                      category: 'Diplomatic HQ',
+                      name: d.name,
+                      secondaryLabel: `${d.acronym} · ${d.city}, ${d.country}`,
+                      lat: d.lat,
+                      lng: d.lng,
+                      attributes: [
+                        { label: 'Acronym', value: d.acronym },
+                        { label: 'Location', value: `${d.city}, ${d.country}` },
+                        { label: 'Mandate', value: d.mandate },
+                      ],
+                      source: d.source,
+                    });
+                  }}
+                >
+                  <div
+                    className={`cursor-pointer inline-flex items-center gap-0.5 bg-blue-950/90 hover:bg-blue-800 text-blue-100 leading-none font-mono rounded border border-blue-400/75 shadow-sm whitespace-nowrap ${
+                      cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[7.5px]'
+                    }`}
+                  >
+                    <span>🏛</span>
+                    {cameraZoom >= 4 && <span className="font-bold">{d.acronym}</span>}
+                  </div>
+                </AdvancedMarker>
+              ))}
+
+              {/* GIS Layer: Industrial, Semiconductor, Aerospace & Tech Sites */}
+              {GLOBAL_INDUSTRIAL_SITES.filter((f) =>
+                f.kind === 'semiconductor'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'facilities', 'fac_semis')
+                  : f.kind === 'aerospace'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'facilities', 'fac_aero')
+                  : isSubLayerVisible(activeGisLayers, activeSubLayers, 'facilities', 'fac_mfg_logistics')
+              ).map((f) => (
+                <AdvancedMarker
+                  key={f.id}
+                  position={{ lat: f.lat, lng: f.lng }}
+                  title={`${f.name} (${f.city})`}
+                  zIndex={13}
+                  onClick={() => {
+                    setSelectedWorldCountry(null);
+                    setSelectedAssetId(null);
+                    setSelectedPinId(null);
+                    setSelectedGisFeature({
+                      id: f.id,
+                      category:
+                        f.kind === 'semiconductor'
+                          ? 'Semiconductor Hub'
+                          : f.kind === 'aerospace'
+                          ? 'Aerospace Plant'
+                          : 'Tech / Logistics',
+                      name: f.name,
+                      secondaryLabel: `${f.city}, ${f.country}`,
+                      lat: f.lat,
+                      lng: f.lng,
+                      attributes: [
+                        { label: 'Location', value: `${f.city}, ${f.country}` },
+                        { label: 'Specialty', value: f.specialty },
+                      ],
+                      source: f.source,
+                    });
+                  }}
+                >
+                  <div
+                    className={`cursor-pointer inline-flex items-center gap-0.5 bg-fuchsia-950/90 hover:bg-fuchsia-800 text-fuchsia-100 leading-none font-mono rounded border border-fuchsia-400/75 shadow-sm whitespace-nowrap ${
+                      cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[7.5px]'
+                    }`}
+                  >
+                    <span>{f.kind === 'semiconductor' ? '▣' : f.kind === 'aerospace' ? '◇' : '⬢'}</span>
+                    {cameraZoom >= 5 && <span className="font-semibold">{f.name.split(' ')[0]}</span>}
+                  </div>
+                </AdvancedMarker>
+              ))}
+
+              {/* GIS Layer: Change Detection Multi-Date Satellite Benchmarks */}
+              {GLOBAL_CHANGE_DETECTION_SITES.filter((ch) =>
+                ch.kind === 'coastal_reclamation'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'change_detect', 'chg_coastal')
+                  : ch.kind === 'hydro_environmental'
+                  ? isSubLayerVisible(activeGisLayers, activeSubLayers, 'change_detect', 'chg_hydro_env')
+                  : isSubLayerVisible(activeGisLayers, activeSubLayers, 'change_detect', 'chg_urban_mega')
+              ).map((ch) => (
+                <AdvancedMarker
+                  key={ch.id}
+                  position={{ lat: ch.lat, lng: ch.lng }}
+                  title={`${ch.name} (${ch.baselineYear}→${ch.comparisonYear})`}
+                  zIndex={13}
+                  onClick={() => {
+                    setSelectedWorldCountry(null);
+                    setSelectedAssetId(null);
+                    setSelectedPinId(null);
+                    setSelectedGisFeature({
+                      id: ch.id,
+                      category: 'Change Benchmark',
+                      name: ch.name,
+                      secondaryLabel: `${ch.baselineYear}→${ch.comparisonYear} · ${ch.country}`,
+                      lat: ch.lat,
+                      lng: ch.lng,
+                      attributes: [
+                        { label: 'Window', value: `${ch.baselineYear} → ${ch.comparisonYear}` },
+                        { label: 'Country', value: ch.country },
+                        { label: 'Observed Delta', value: ch.observedChange },
+                      ],
+                      source: ch.source,
+                    });
+                  }}
+                >
+                  <div
+                    className={`cursor-pointer inline-flex items-center gap-0.5 bg-rose-950/90 hover:bg-rose-800 text-rose-100 leading-none font-mono rounded border border-rose-400/75 shadow-sm whitespace-nowrap ${
+                      cameraZoom <= 3 ? 'px-[2px] py-[1px] text-[7px]' : 'px-1 py-0.5 text-[7.5px]'
+                    }`}
+                  >
+                    <span>Δ</span>
+                    {cameraZoom >= 5 && <span className="font-semibold">{ch.name.split(' ')[0]}</span>}
+                  </div>
+                </AdvancedMarker>
+              ))}
+
               {visiblePins.map((pin) => (
                 <AdvancedMarker
                   key={pin.id}
@@ -3887,6 +5246,112 @@ export function MapWorkspace({
                       Inspect 3D in Google Earth
                       <ExternalLink className="h-3 w-3" />
                     </a>
+                  </div>
+                </InfoWindow>
+              )}
+
+              {/* InfoWindow for Selected GIS Feature (Rivers, Airports, Seaports, Energy, Dams) */}
+              {selectedGisFeature && (
+                <InfoWindow
+                  position={{ lat: selectedGisFeature.lat, lng: selectedGisFeature.lng }}
+                  pixelOffset={[0, -28]}
+                  onCloseClick={() => setSelectedGisFeature(null)}
+                >
+                  <div className="max-w-[280px] p-1 text-slate-900 space-y-2 font-sans">
+                    <div className="flex items-center justify-between border-b pb-1">
+                      <span className="text-[10px] uppercase font-bold tracking-wider text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded border border-sky-200">
+                        {selectedGisFeature.category}
+                      </span>
+                      <span className="text-[10px] text-slate-500 font-mono">
+                        {formatCoordPair(selectedGisFeature.lat, selectedGisFeature.lng)}
+                      </span>
+                    </div>
+
+                    <div>
+                      <h4 className="font-bold text-xs text-slate-900 leading-snug">
+                        {selectedGisFeature.name}
+                      </h4>
+                      {selectedGisFeature.secondaryLabel && (
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          {selectedGisFeature.secondaryLabel}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="bg-slate-50 border border-slate-200 rounded p-1.5 text-[10px] space-y-1">
+                      {selectedGisFeature.attributes.map((attr, i) => (
+                        <div key={i} className="flex justify-between gap-2">
+                          <span className="text-slate-500 font-medium">{attr.label}:</span>
+                          <span className="text-slate-800 font-semibold text-right">{attr.value}</span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="text-[9px] text-slate-500 border-t pt-1">
+                      <span className="font-semibold text-slate-600">Source: </span>
+                      {selectedGisFeature.source}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const catMap: Record<string, MapPinCategory> = {
+                            River: 'Environment',
+                            'Strategic Canal': 'Maritime',
+                            Lake: 'Environment',
+                            'Inland Sea': 'Environment',
+                            Airport: 'Aviation',
+                            Seaport: 'Maritime',
+                            'Maritime Chokepoint': 'Maritime',
+                            'Energy Site': 'Energy',
+                            'Strategic Pipeline': 'Energy',
+                            'Dam & Reservoir': 'Environment',
+                            'Storm Barrier': 'Infrastructure',
+                            'Highway Corridor': 'Infrastructure',
+                            'Rail Hub': 'Infrastructure',
+                            'Subsea Cable CLS': 'Infrastructure',
+                            'Subsea Fiber Cable': 'Infrastructure',
+                            Spaceport: 'Infrastructure',
+                            'Bridge / Tunnel': 'Infrastructure',
+                            'IXP / Desalination': 'Infrastructure',
+                            'Diplomatic HQ': 'Diplomatic',
+                            'Semiconductor Hub': 'Facility',
+                            'Aerospace Plant': 'Facility',
+                            'Tech / Logistics': 'Facility',
+                            'Change Benchmark': 'Observation',
+                            'Border Tri-Point': 'Observation',
+                            'State Capital': 'Diplomatic',
+                            Peak: 'Observation',
+                            Pass: 'Infrastructure',
+                            Trench: 'Maritime',
+                          };
+                          onAddPin({
+                            caseId: caseFilter === 'all' ? activeCaseId : caseFilter,
+                            title: selectedGisFeature.name,
+                            category: catMap[selectedGisFeature.category] || 'Observation',
+                            lat: selectedGisFeature.lat,
+                            lng: selectedGisFeature.lng,
+                            notes: `${selectedGisFeature.category} · ${
+                              selectedGisFeature.secondaryLabel || ''
+                            }. Source: ${selectedGisFeature.source}`,
+                            confidence: 'Verified',
+                          });
+                          onNotify(`Saved ${selectedGisFeature.name} as Case Pin`);
+                          setSelectedGisFeature(null);
+                        }}
+                        className="flex-1 py-1 px-2 rounded bg-sky-700 hover:bg-sky-800 text-white text-[10px] font-semibold text-center shadow-sm"
+                      >
+                        + Add to Case Pins
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedGisFeature(null)}
+                        className="py-1 px-2 rounded bg-slate-200 hover:bg-slate-300 text-slate-700 text-[10px] font-semibold"
+                      >
+                        Close
+                      </button>
+                    </div>
                   </div>
                 </InfoWindow>
               )}
@@ -4073,6 +5538,61 @@ export function MapWorkspace({
             </>
           )}
         </div>
+
+        {/* Full Live Country Dossier Panel (all 250 countries & territories) */}
+        {selectedWorldCountry && (
+          <WorldCountryDetailPanel
+            country={selectedWorldCountry}
+            onClose={() => setSelectedWorldCountry(null)}
+            onSelectBorderCountry={(nb) => {
+              setSelectedWorldCountry(nb);
+              setCameraCenter({ lat: nb.lat, lng: nb.lng });
+              setCameraZoom(5);
+            }}
+            onAddToPins={(c) => {
+              onAddPin({
+                caseId: caseFilter === 'all' ? activeCaseId : caseFilter,
+                title: `${c.flag ? `${c.flag} ` : ''}${c.name} (${c.iso3})`,
+                category: 'Diplomatic',
+                lat: c.capitalLat ?? c.lat,
+                lng: c.capitalLng ?? c.lng,
+                notes: `${c.officialName}. Capital: ${c.capital || '—'}. Region: ${c.subregion || c.region}. Area: ${c.areaKm2.toLocaleString()} km². Currencies: ${c.currencies.join(', ')}. Sources: mledoze/countries + World Bank Open Data API.`,
+                confidence: 'Verified',
+              });
+              onNotify(`Saved ${c.name} dossier pin to case.`);
+            }}
+          />
+        )}
+
+        {/* World Rail Explorer: All 10 Rail Types, Live Keyless Station Boards & OSM Scanner */}
+        {railExplorerOpen && (
+          <WorldRailExplorerPanel
+            selectedStation={selectedRailStation}
+            mapCenter={cameraCenter}
+            onSelectStation={(st) => setSelectedRailStation(st)}
+            onFocusCoords={(lat, lng, z) => {
+              setCameraCenter({ lat, lng });
+              if (z) setCameraZoom(z);
+            }}
+            onClose={() => setRailExplorerOpen(false)}
+            onNotify={onNotify}
+          />
+        )}
+
+        {/* World Airline Explorer: All 10 Airline Types, Live ADS-B Radar + METAR & OSM Scanner */}
+        {airlineExplorerOpen && (
+          <WorldAirlineExplorerPanel
+            selectedHub={selectedAirlineHub}
+            mapCenter={cameraCenter}
+            onSelectHub={(hub) => setSelectedAirlineHub(hub)}
+            onFocusCoords={(lat, lng, z) => {
+              setCameraCenter({ lat, lng });
+              if (z) setCameraZoom(z);
+            }}
+            onClose={() => setAirlineExplorerOpen(false)}
+            onNotify={onNotify}
+          />
+        )}
       </div>
     </div>
   );

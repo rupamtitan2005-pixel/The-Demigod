@@ -33,10 +33,11 @@ import {
   LIKELIHOOD_EXPONENT,
   mergeAiSuggestedAchRows,
 } from '../utils/stage2Engine';
-import { nowIstDate } from '../utils/time';
-import { buildCountryContext, runAchAssistAi } from '../utils/ai';
+import { nowIstDate, nowIstLabel } from '../utils/time';
+import { buildCountryContext, createAiDraftMeta, runAchAssistAi } from '../utils/ai';
 import { downloadReportPdf, type PdfReportSection } from '../utils/pdf';
 import { AiAutofillBar } from './AiAutofillBar';
+import { AiDraftNotice } from './AiDraftNotice';
 
 interface AchMatrixPanelProps {
   matrices: AchMatrix[];
@@ -161,21 +162,27 @@ export function AchMatrixPanel({
       });
 
       if (mode === 'suggest_rows' && Array.isArray(res.suggestedRows)) {
-        const updated = mergeAiSuggestedAchRows(activeMatrix, res.suggestedRows, todayStr());
+        const updated = {
+          ...mergeAiSuggestedAchRows(activeMatrix, res.suggestedRows, todayStr()),
+          aiDraftMeta: createAiDraftMeta('ach-assist-suggest-rows'),
+        };
         const addedCount = updated.evidenceRows.length - activeMatrix.evidenceRows.length;
         onSaveMatrix(updated);
         onNotify(
           addedCount > 0
-            ? `Added ${addedCount} AI diagnostic evidence rows to "${activeMatrix.title}".`
+            ? `Added ${addedCount} AI diagnostic evidence rows to "${activeMatrix.title}" (Pending Human Review).`
             : 'No new distinct rows added.'
         );
       } else if (mode === 'evaluate_cells' && Array.isArray(res.cellUpdates)) {
-        const updated = applyAiAchCellUpdates(activeMatrix, res.cellUpdates, todayStr());
+        const updated = {
+          ...applyAiAchCellUpdates(activeMatrix, res.cellUpdates, todayStr()),
+          aiDraftMeta: createAiDraftMeta('ach-assist-evaluate-cells'),
+        };
         onSaveMatrix(updated);
         onNotify(
           res.rationale
-            ? `AI evaluated ACH cells: ${res.rationale.slice(0, 120)}`
-            : `Updated ACH cell consistency scores for "${activeMatrix.title}".`
+            ? `AI evaluated ACH cells (Pending Human Review): ${res.rationale.slice(0, 120)}`
+            : `Updated ACH cell consistency scores for "${activeMatrix.title}" (Pending Human Review).`
         );
       }
     } catch (err) {
@@ -206,6 +213,7 @@ export function AchMatrixPanel({
       updatedAt: todayStr(),
       hypotheses: seeded.hypotheses,
       evidenceRows: seeded.evidenceRows,
+      aiDraftMeta: aiMatrixDraft ? createAiDraftMeta('ach-autofill') : undefined,
     };
     onSaveMatrix(created);
     setSelectedId(id);
@@ -547,9 +555,7 @@ export function AchMatrixPanel({
               }}
             />
             {aiMatrixDraft && (
-              <p className="text-[11px] font-mono text-[#0F4C5C]">
-                AI drafted competing hypotheses &amp; diagnostic starter rows — click Create to build full matrix.
-              </p>
+              <AiDraftNotice compact isAiGeneratedFallback />
             )}
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <input
@@ -597,6 +603,25 @@ export function AchMatrixPanel({
 
         {activeMatrix && evaluation && (
           <>
+            {activeMatrix.aiDraftMeta?.isAiDraft && (
+              <AiDraftNotice
+                compact
+                meta={activeMatrix.aiDraftMeta}
+                onAcceptReview={() => {
+                  onSaveMatrix({
+                    ...activeMatrix,
+                    updatedAt: todayStr(),
+                    aiDraftMeta: {
+                      ...activeMatrix.aiDraftMeta!,
+                      reviewStatus: 'Reviewed & Accepted',
+                      reviewedBy: 'Analyst',
+                      reviewedAt: nowIstLabel(),
+                    },
+                  });
+                  onNotify(`Marked ACH matrix "${activeMatrix.title}" as reviewed & accepted.`);
+                }}
+              />
+            )}
             <div className="p-3.5 rounded-md bg-[#F8F9FA] border border-[#E2E6EA] flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
                 <span className="font-mono text-[11px] uppercase tracking-wider text-slate-500">

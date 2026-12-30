@@ -29,6 +29,7 @@ import {
 } from '../utils/research';
 import { computeCountryRiskProfile } from '../utils/analytics';
 import { buildPublicationHtml, type PublicationChartBar } from '../utils/intelEngines';
+import { compileInvestigationBrief } from '../utils/analysisEngine';
 import { nowIstLabel } from '../utils/time';
 import {
   generateExecutiveBriefAi,
@@ -38,21 +39,12 @@ import {
 } from '../utils/ai';
 import { downloadReportPdf } from '../utils/pdf';
 import { downloadTextFile } from '../utils/storage';
+import { AiDraftNotice } from './AiDraftNotice';
 import type { CommsHubContext } from './LiveCommsModal';
 import { EditorialBlueprintGraphic, SectionMasthead } from './ExecutiveGraphics';
 
-interface ReportStudioViewProps {
-  state: WorkspaceState;
-  onOpenComms: (ctx: CommsHubContext) => void;
-  onNotify: (msg: string) => void;
-  onSaveVersion?: (version: Omit<ReportVersionRecord, 'id'>) => void;
-  onUpdateVersionStatus?: (id: string, status: ReportReviewStatus, note?: string) => void;
-  onDeleteVersion?: (id: string) => void;
-  isOwner?: boolean;
-  currentUserLabel?: string;
-}
-
-type ReportType =
+export type ReportType =
+  | 'Intelligence Assessment (Analysis Engine)'
   | 'Executive Intelligence Brief'
   | 'Strategic Country Assessment'
   | 'Geopolitical Risk Report'
@@ -64,7 +56,21 @@ type ReportType =
   | 'Historical research report'
   | 'Map collection';
 
+interface ReportStudioViewProps {
+  state: WorkspaceState;
+  initialReportType?: ReportType;
+  initialInvestigationId?: string;
+  onOpenComms: (ctx: CommsHubContext) => void;
+  onNotify: (msg: string) => void;
+  onSaveVersion?: (version: Omit<ReportVersionRecord, 'id'>) => void;
+  onUpdateVersionStatus?: (id: string, status: ReportReviewStatus, note?: string) => void;
+  onDeleteVersion?: (id: string) => void;
+  isOwner?: boolean;
+  currentUserLabel?: string;
+}
+
 const REPORT_TYPES: ReportType[] = [
+  'Intelligence Assessment (Analysis Engine)',
   'Executive Intelligence Brief',
   'Strategic Country Assessment',
   'Geopolitical Risk Report',
@@ -79,6 +85,8 @@ const REPORT_TYPES: ReportType[] = [
 
 export function ReportStudioView({
   state,
+  initialReportType,
+  initialInvestigationId,
   onOpenComms,
   onNotify,
   onSaveVersion,
@@ -87,8 +95,17 @@ export function ReportStudioView({
   isOwner = false,
   currentUserLabel = 'Analyst',
 }: ReportStudioViewProps) {
-  const [reportType, setReportType] = useState<ReportType>('Strategic Country Assessment');
+  const [reportType, setReportType] = useState<ReportType>(
+    () =>
+      initialReportType ??
+      (initialInvestigationId
+        ? 'Intelligence Assessment (Analysis Engine)'
+        : 'Strategic Country Assessment')
+  );
   const [countryId, setCountryId] = useState<string>(state.countries[0]?.id ?? '');
+  const [investigationId, setInvestigationId] = useState<string>(
+    () => initialInvestigationId ?? state.investigations?.[0]?.id ?? ''
+  );
   const [briefLoading, setBriefLoading] = useState(false);
   const [briefError, setBriefError] = useState<string | null>(null);
   const [aiBriefByKey, setAiBriefByKey] = useState<Record<string, ExecutiveBriefResponse>>({});
@@ -107,14 +124,42 @@ export function ReportStudioView({
     Record<string, { title: string; sections: Array<{ heading: string; body: string }>; versionNumber: number }>
   >({});
 
+  const investigations = state.investigations ?? [];
+  const selectedInvestigation =
+    investigations.find((inv) => inv.id === investigationId) ?? investigations[0] ?? null;
+
   const reportKey =
-    reportType === 'Strategic Country Assessment' ? `${reportType}::${countryId}` : reportType;
+    reportType === 'Strategic Country Assessment'
+      ? `${reportType}::${countryId}`
+      : reportType === 'Intelligence Assessment (Analysis Engine)'
+      ? `${reportType}::${selectedInvestigation?.id ?? 'none'}`
+      : reportType;
   const activeBrief = aiBriefByKey[reportKey] ?? null;
   const activeTranslation = translatedByKey[reportKey] ?? null;
   const activeRestored = restoredByKey[reportKey] ?? null;
 
   const selectedCountry =
     state.countries.find((c) => c.id === countryId) ?? state.countries[0];
+
+  const compiledInvestigation = useMemo(() => {
+    if (reportType !== 'Intelligence Assessment (Analysis Engine)' || !selectedInvestigation) {
+      return null;
+    }
+    const invCountry = state.countries.find(
+      (c) => c.id === selectedInvestigation.countryId
+    );
+    return compileInvestigationBrief(selectedInvestigation, {
+      country: invCountry,
+      achMatrices: state.achMatrices ?? [],
+      conclusions: state.conclusions ?? [],
+      riskDependencies: state.riskDependencies,
+      scenarios: state.scenarios,
+      swotByCountry: state.swotByCountry,
+      pestleByCountry: state.pestleByCountry,
+      researchItems: state.researchItems,
+      humintSources: state.humintSources,
+    });
+  }, [reportType, selectedInvestigation, state]);
 
   const versionsForReport = useMemo(
     () =>
@@ -148,6 +193,9 @@ export function ReportStudioView({
   }, [reportType, selectedCountry, state.countries, state.timelineEvents, state.riskDependencies]);
 
   const bibliography = useMemo(() => {
+    if (compiledInvestigation) {
+      return compiledInvestigation.bibliography;
+    }
     const relevant =
       reportType === 'Strategic Country Assessment' && selectedCountry
         ? state.researchItems.filter((r) => r.countryId === selectedCountry.id || !r.countryId)
@@ -156,11 +204,35 @@ export function ReportStudioView({
       (r) =>
         `${r.citationAuthor} (${r.citationYear}). "${r.title}" [${r.evidenceClass}]. ${r.projectTag}${r.sourceUrl ? ` — ${r.sourceUrl}` : ''}`
     );
-  }, [reportType, selectedCountry, state.researchItems]);
+  }, [compiledInvestigation, reportType, selectedCountry, state.researchItems]);
 
   const reportData = useMemo(() => {
     if (activeRestored) {
       return { title: activeRestored.title, sections: activeRestored.sections };
+    }
+    if (compiledInvestigation) {
+      const nextSections = [...compiledInvestigation.sections];
+      if (activeBrief) {
+        nextSections.unshift({
+          heading: 'AI Executive Brief & 6–12 Month Forecast (Draft — Pending Human Review)',
+          body: [
+            'Key Judgments:',
+            ...activeBrief.keyJudgments.map((j) => `• ${j}`),
+            '',
+            'Critical Assumptions:',
+            ...activeBrief.criticalAssumptions.map((a) => `• ${a}`),
+            '',
+            `Short-Term Forecast: ${activeBrief.shortTermForecast}`,
+            '',
+            'Watchlist Priorities:',
+            ...activeBrief.watchlistPriorities.map((w) => `• ${w}`),
+          ].join('\n'),
+        });
+      }
+      return {
+        title: `${compiledInvestigation.title} — Intelligence Assessment`,
+        sections: nextSections,
+      };
     }
     const sections: Array<{ heading: string; body: string }> = [];
     let title: string = reportType;
@@ -330,7 +402,7 @@ export function ReportStudioView({
     }
 
     return { title, sections };
-  }, [reportType, selectedCountry, state, activeBrief, activeRestored]);
+  }, [reportType, selectedCountry, state, activeBrief, activeRestored, compiledInvestigation]);
 
   const handleGenerateBrief = async () => {
     setBriefLoading(true);
@@ -551,7 +623,14 @@ export function ReportStudioView({
             />
           }
           metrics={[
-            { label: 'Active Report', value: reportType.split(' ')[0], detail: reportType },
+            {
+              label: 'Active Report',
+              value:
+                reportType === 'Intelligence Assessment (Analysis Engine)'
+                  ? 'Engine Brief'
+                  : reportType.split(' ')[0],
+              detail: reportType,
+            },
             { label: 'Country Dossiers', value: state.countries.length, detail: 'Available sources' },
             { label: 'Saved Versions', value: savedVersionsCount, detail: 'Revision archive', tone: 'teal' },
             { label: 'Evidence Records', value: state.researchItems.length, detail: `${state.pins.length} map pins linked` },
@@ -589,6 +668,27 @@ export function ReportStudioView({
                     {c.name} ({c.isoCode})
                   </option>
                 ))}
+              </select>
+            </label>
+          )}
+
+          {reportType === 'Intelligence Assessment (Analysis Engine)' && (
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-slate-700">Target Investigation</span>
+              <select
+                value={selectedInvestigation?.id ?? ''}
+                onChange={(e) => setInvestigationId(e.target.value)}
+                className="w-full text-sm bg-white border border-[#E2E6EA] rounded-lg px-3 py-2"
+              >
+                {investigations.length === 0 ? (
+                  <option value="">No investigations saved yet</option>
+                ) : (
+                  investigations.map((inv) => (
+                    <option key={inv.id} value={inv.id}>
+                      {inv.title} ({inv.judgmentConfidence})
+                    </option>
+                  ))
+                )}
               </select>
             </label>
           )}
@@ -909,6 +1009,13 @@ export function ReportStudioView({
             </span>
           )}
         </div>
+
+        {(activeBrief || selectedInvestigation?.aiDraftMeta?.isAiDraft) && (
+          <AiDraftNotice
+            meta={selectedInvestigation?.aiDraftMeta}
+            isAiGeneratedFallback={Boolean(activeBrief)}
+          />
+        )}
 
         {/* Embedded SVG Quantitative Chart */}
         {chartBars.length > 0 && (

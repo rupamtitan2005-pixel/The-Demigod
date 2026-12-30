@@ -20,6 +20,7 @@ export type NavSection =
   | 'guide';
 
 export type OsintTab =
+  | 'collection'
   | 'admiralty'
   | 'headers'
   | 'geo'
@@ -28,6 +29,8 @@ export type OsintTab =
   | 'synthesis';
 
 export type LabTab =
+  | 'engine'
+  | 'causal'
   | 'compare'
   | 'risk'
   | 'swot'
@@ -131,6 +134,21 @@ export const COUNTRY_PARAMETERS: CountryParameterMeta[] = [
 
 export type ConfidenceRating = 'High' | 'Moderate' | 'Low';
 
+export type AiDraftReviewStatus =
+  | 'Pending Human Review'
+  | 'Reviewed & Accepted'
+  | 'Rejected';
+
+export interface AiProvenanceMetadata {
+  isAiDraft: boolean;
+  reviewStatus: AiDraftReviewStatus;
+  aiModel?: string;
+  generatedAt?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
 export interface ParameterEntry {
   notes: string;
   evidenceClass: EvidenceClass;
@@ -194,6 +212,7 @@ export interface ResearchItem {
   extractedLocations?: string[];
   extractedTables?: Array<{ title: string; headers: string[]; rows: string[][] }>;
   rawExcerpt?: string;
+  aiDraftMeta?: AiProvenanceMetadata;
   createdAt: string;
   updatedAt: string;
 }
@@ -301,6 +320,7 @@ export interface RiskDependencyItem {
   exposure: 'High' | 'Moderate' | 'Low';
   likelihood: 'High' | 'Moderate' | 'Low';
   mitigationNote: string;
+  aiDraftMeta?: AiProvenanceMetadata;
 }
 
 export interface ScenarioModel {
@@ -312,6 +332,7 @@ export interface ScenarioModel {
   projectedOutcomes: string[];
   watchIndicators: string[];
   confidence: ConfidenceRating;
+  aiDraftMeta?: AiProvenanceMetadata;
 }
 
 export interface FrameworkCriterion {
@@ -528,6 +549,7 @@ export interface DirectorateRunRecord {
   gapsAndUncertainties: string[];
   recommendedActions: string[];
   confidenceRating: ConfidenceRating;
+  aiDraftMeta?: AiProvenanceMetadata;
   createdAt: string;
 }
 
@@ -585,6 +607,7 @@ export interface AchEvidenceRow {
   sourceRef: string;
   sourceReliability?: SourceReliability;
   dateStr?: string;
+  aiDraftMeta?: AiProvenanceMetadata;
   scores: Record<string, AchCellScore>;
 }
 
@@ -595,6 +618,7 @@ export interface AchMatrix {
   countryId?: string;
   caseId?: string;
   updatedAt: string;
+  aiDraftMeta?: AiProvenanceMetadata;
   hypotheses: AchHypothesis[];
   evidenceRows: AchEvidenceRow[];
 }
@@ -634,7 +658,158 @@ export interface EvidenceConclusion {
   supportingEvidence: EvidenceLinkRef[];
   contradictoryEvidence: EvidenceLinkRef[];
   redTeamReviews: RedTeamChallenge[];
+  aiDraftMeta?: AiProvenanceMetadata;
   updatedAt: string;
+}
+
+export type RequirementPriority = 'PIR' | 'IR';
+export type RequirementStatus = 'Open' | 'Partially Met' | 'Satisfied' | 'Gap';
+
+export interface InformationRequirement {
+  id: string;
+  question: string;
+  priority: RequirementPriority;
+  domain: string;
+  status: RequirementStatus;
+  rationale: string;
+  linkedEvidenceIds: string[];
+  gapNote?: string;
+  aiDraftMeta?: AiProvenanceMetadata;
+}
+
+export type EvidenceOriginModule =
+  | 'Research Archive'
+  | 'OSINT Public Source'
+  | 'HUMINT'
+  | 'Country Dossier'
+  | 'Live News'
+  | 'Early Warning'
+  | 'Timeline'
+  | 'GEOINT Pin'
+  | 'Custom Public Source';
+
+export interface NormalizedEvidenceItem {
+  id: string;
+  sourceOriginId?: string;
+  originModule: EvidenceOriginModule;
+  title: string;
+  summary: string;
+  classification: EvidenceClass;
+  source: string;
+  sourceUrl?: string;
+  dateStr: string;
+  author: string;
+  reliability: SourceReliability;
+  credibility: InfoCredibility;
+  independentGroup: string;
+  missingProvenance: Array<'source' | 'date' | 'author' | 'reliability'>;
+  stance?: 'Supports Judgment' | 'Contradicts Judgment' | 'Diagnostic / Neutral';
+  aiDraftMeta?: AiProvenanceMetadata;
+}
+
+export interface ContradictionRecord {
+  id: string;
+  kind: 'Cross-Source Conflict' | 'Credibility Mismatch' | 'Temporal Divergence' | 'Analytical Challenge';
+  severity: 'High' | 'Moderate';
+  description: string;
+  linkedEvidenceIds: string[];
+  resolutionStatus: 'Unresolved' | 'Investigating' | 'Resolved';
+  resolutionNote?: string;
+  aiDraftMeta?: AiProvenanceMetadata;
+}
+
+export interface InformationGapRecord {
+  id: string;
+  description: string;
+  domain: string;
+  severity: 'Critical' | 'Moderate' | 'Minor';
+  linkedRequirementId?: string;
+  collectionPlan: string;
+  status: 'Open' | 'Collecting' | 'Closed';
+  aiDraftMeta?: AiProvenanceMetadata;
+}
+
+export type CausalNodeRole = 'Driver' | 'Mechanism' | 'Condition' | 'Outcome' | 'Confounder';
+
+export interface CausalNode {
+  id: string;
+  label: string;
+  role: CausalNodeRole;
+  domain: string;
+  evidenceIds: string[];
+  confidence: ConfidenceRating;
+  x?: number;
+  y?: number;
+}
+
+export interface CausalEdge {
+  id: string;
+  fromNodeId: string;
+  toNodeId: string;
+  polarity: '+' | '-';
+  strength: 'Direct' | 'Indirect' | 'Moderating';
+  mechanism: string;
+  lagHorizon?: string;
+  evidenceIds: string[];
+  sourceCitation?: string;
+  isAssumed: boolean;
+}
+
+export interface ConfidenceAssumptionEntry {
+  id: string;
+  statement: string;
+  criticality: 'Keystone' | 'Supporting' | 'Contextual';
+  plausibility: 'High' | 'Moderate' | 'Low';
+  impactIfFalse: 'Invalidates Conclusion' | 'Shifts Confidence Down' | 'Minor Adjustment';
+  status: 'Active' | 'Validated' | 'Weakened' | 'Falsified';
+  linkedEvidenceIds: string[];
+  aiDraftMeta?: AiProvenanceMetadata;
+}
+
+export interface InvestigationIndicator {
+  id: string;
+  title: string;
+  domain: WarningCategory;
+  polarity: 'Confirming' | 'Disconfirming';
+  threshold: string;
+  baseline: string;
+  currentReading: string;
+  linkedHypothesisCode?: string;
+  promotedAlertId?: string;
+  status: 'Watching' | 'Triggered' | 'Cleared';
+  aiDraftMeta?: AiProvenanceMetadata;
+}
+
+export interface IntelligenceInvestigation {
+  id: string;
+  title: string;
+  intelligenceQuestion: string;
+  scopeNote: string;
+  countryId?: string;
+  caseId?: string;
+  createdAt: string;
+  updatedAt: string;
+  requirements: InformationRequirement[];
+  evidencePool: NormalizedEvidenceItem[];
+  contradictions: ContradictionRecord[];
+  gaps: InformationGapRecord[];
+  linkedAchMatrixId?: string;
+  linkedConclusionId?: string;
+  linkedScenarioIds: string[];
+  linkedRiskIds: string[];
+  causalNodes: CausalNode[];
+  causalEdges: CausalEdge[];
+  assumptions: ConfidenceAssumptionEntry[];
+  indicators: InvestigationIndicator[];
+  analystJudgment: string;
+  executiveBriefSummary: string;
+  judgmentProbabilityPct: number;
+  judgmentConfidence: ConfidenceRating;
+  supportingEvidenceIds: string[];
+  contradictoryEvidenceIds: string[];
+  aiDraftMeta?: AiProvenanceMetadata;
+  humanApprovedBy?: string;
+  humanApprovedAt?: string;
 }
 
 export type ForecastBacktestOutcome = 'Pending' | 'Occurred' | 'Did Not Occur';
@@ -651,6 +826,90 @@ export interface ForecastBacktestRecord {
   outcome: ForecastBacktestOutcome;
   resolvedDate?: string;
   actualNotes?: string;
+}
+
+export type PublicOsintSourceType =
+  | 'Government Website'
+  | 'International Organization'
+  | 'Official Statistics'
+  | 'Public News Feed'
+  | 'Academic Publication'
+  | 'Corporate Disclosure'
+  | 'Trade Database'
+  | 'Open Registry'
+  | 'Permitted Public Source';
+
+export type SourceOriginLayer =
+  | 'Primary Source'
+  | 'Secondary Reporting'
+  | 'Analyst Interpretation';
+
+export type OsintProcessingStatus =
+  | 'Collected'
+  | 'Extracted'
+  | 'Translated'
+  | 'Entities Extracted'
+  | 'Verified'
+  | 'Policy Blocked'
+  | 'Unavailable';
+
+export type RobotsPolicyStatus =
+  | 'Permitted'
+  | 'Disallowed by robots.txt'
+  | 'Auth Required'
+  | 'Noindex / Restricted'
+  | 'Unavailable'
+  | 'Manual Public Excerpt';
+
+export interface PublicOsintEntity {
+  id: string;
+  name: string;
+  type: EntityType;
+  role: string;
+}
+
+export interface PublicOsintEvent {
+  id: string;
+  date: string;
+  title: string;
+  category: TimelineCategory;
+  description: string;
+  location?: string;
+}
+
+export interface PublicOsintRecord {
+  id: string;
+  title: string;
+  sourceUrl: string;
+  canonicalUrl: string;
+  sourceName: string;
+  sourceType: PublicOsintSourceType;
+  sourceLayer: SourceOriginLayer;
+  countryId?: string;
+  countryLabel: string;
+  subjectTags: string[];
+  publishedAt: string;
+  collectedAt: string;
+  language: string;
+  originalText: string;
+  translatedText?: string;
+  translatedLanguage?: string;
+  analystInterpretation: string;
+  processingStatus: OsintProcessingStatus;
+  robotsStatus: RobotsPolicyStatus;
+  complianceNote: string;
+  reliability: SourceReliability;
+  credibility: InfoCredibility;
+  confidence: ConfidenceRating;
+  contentHash: string;
+  duplicateOfId?: string;
+  extractedEntities: PublicOsintEntity[];
+  extractedEvents: PublicOsintEvent[];
+  linkedCaseId?: string;
+  linkedInvestigationId?: string;
+  humanVerifiedBy?: string;
+  humanVerifiedAt?: string;
+  aiDraftMeta?: AiProvenanceMetadata;
 }
 
 export interface WorkspaceState {
@@ -672,6 +931,7 @@ export interface WorkspaceState {
   pins: MapPin[];
   overlays: MapOverlay[];
   humintSources: HumintSource[];
+  osintRecords?: PublicOsintRecord[];
   entities: IntelEntity[];
   links: EntityLink[];
   newsDispatches: NewsDispatch[];
@@ -685,4 +945,5 @@ export interface WorkspaceState {
   achMatrices?: AchMatrix[];
   conclusions?: EvidenceConclusion[];
   forecastBacktests?: ForecastBacktestRecord[];
+  investigations?: IntelligenceInvestigation[];
 }

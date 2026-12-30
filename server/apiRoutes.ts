@@ -16,6 +16,21 @@ import {
 import { formatIstDateTime, nowIstDate } from '../src/utils/time';
 import { classifyFlightScope, type TravelScope } from '../src/utils/telemetry';
 import { GLOBAL_RAIL_CORRIDORS, interpolateCorridorPosition } from '../src/data/globalRailCatalog';
+import { WORLD_RAIL_STATION_BY_ID } from '../src/data/globalAllRailTypes';
+import { fetchLiveStationBoard, fetchNearbyOsmRailStations } from './railLiveFeeds';
+import { WORLD_AIRLINE_HUB_BY_ID } from '../src/data/globalAllAirlineTypes';
+import { fetchAirportLiveBoard, fetchNearbyOsmAirports } from './aviationLiveFeeds';
+import {
+  canonicalizeOsintUrl,
+  computeContentFingerprint,
+  extractPlainTextFromHtml,
+  isPathAllowedByRobots,
+  normalizeIsoOrDate,
+  parseRobotsTxt,
+  parseRssOrAtomFeed,
+  validatePublicHttpUrl,
+} from '../src/utils/publicOsint';
+import type { PublicOsintSourceType, RobotsPolicyStatus, SourceOriginLayer } from '../src/types/intel';
 
 export const PERMISSIONS_POLICY_HEADER =
   'camera=(self), microphone=(self), geolocation=(self), display-capture=(self), autoplay=(self), clipboard-write=(self)';
@@ -46,6 +61,35 @@ let cachedAiKey = '';
 let cachedAiClient: GoogleGenAI | null = null;
 let cachedAudioKey = '';
 let cachedAudioClient: GoogleGenAI | null = null;
+
+const MERIDIAN_AI_MODEL = 'gemini-3.5-flash-lite';
+const MERIDIAN_AI_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-helium'] as const;
+const aiModelCooldownUntil = new Map<string, number>();
+const MERIDIAN_AUDIO_MODEL = 'gemini-3.5-transcribe';
+
+function getOrderedAiModels(): string[] {
+  const now = Date.now();
+  const ready = MERIDIAN_AI_FALLBACK_MODELS.filter((m) => (aiModelCooldownUntil.get(m) ?? 0) <= now);
+  return ready.length > 0 ? [...ready] : [...MERIDIAN_AI_FALLBACK_MODELS];
+}
+
+function normalizeThinkingForModel(
+  model: string,
+  level: 'minimal' | 'low' | 'medium' | 'high'
+): 'minimal' | 'low' | 'medium' | 'high' {
+  if (level === 'minimal' && model !== 'gemini-helium' && model !== 'gemini-3.5-flash-lite') {
+    return 'low';
+  }
+  return level;
+}
+
+function recordAiModelError(model: string, errMsg: string): void {
+  if (errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('Rate limit')) {
+    aiModelCooldownUntil.set(model, Date.now() + 30 * 60 * 1000);
+  } else if (errMsg.toLowerCase().includes('timed out') || errMsg.toLowerCase().includes('timeout')) {
+    aiModelCooldownUntil.set(model, Date.now() + 2 * 60 * 1000);
+  }
+}
 
 const AI_CACHE_MAX_ENTRIES = 120;
 const aiResponseCache = new Map<string, { expiresAt: number; data: Record<string, unknown> }>();
@@ -395,26 +439,29 @@ export async function handleApiRequest({
     if (apiKey && sources.length > 0) {
       const ai = getGeminiClient(apiKey);
       if (ai) {
-        try {
-          const interaction = await withTimeout(
-            ai.interactions.create({
-              model: 'gemini-helium',
-              input: `Summarize these live headlines for query "${q}" (region: ${region || 'Global'}, focus: ${focus}) in 3 crisp OSINT sentences. Rely strictly on these headlines.\n${sources
-                .slice(0, 8)
-                .map((s, i) => `${i + 1}. ${s.title} (${s.source || 'News'})`)
-                .join('\n')}`,
-              system_instruction: 'Concise OSINT news analyst. Reply immediately with 3 short factual sentences.',
-              generation_config: { thinking_level: 'minimal' },
-              store: false,
-            }),
-            12000,
-            'Gemini summary timed out'
-          );
-          if (interaction.output_text?.trim()) {
-            summary = interaction.output_text.trim();
+        for (const candidateModel of getOrderedAiModels()) {
+          try {
+            const interaction = await withTimeout(
+              ai.interactions.create({
+                model: candidateModel,
+                input: `Summarize these live headlines for query "${q}" (region: ${region || 'Global'}, focus: ${focus}) in 3 crisp OSINT sentences. Rely strictly on these headlines.\n${sources
+                  .slice(0, 8)
+                  .map((s, i) => `${i + 1}. ${s.title} (${s.source || 'News'})`)
+                  .join('\n')}`,
+                system_instruction: 'Concise OSINT news analyst. Reply immediately with 3 short factual sentences.',
+                generation_config: { thinking_level: normalizeThinkingForModel(candidateModel, 'minimal') },
+                store: false,
+              }),
+              15000,
+              'Gemini summary timed out'
+            );
+            if (interaction.output_text?.trim()) {
+              summary = interaction.output_text.trim();
+              break;
+            }
+          } catch (err) {
+            recordAiModelError(candidateModel, err instanceof Error ? err.message : String(err));
           }
-        } catch {
-          // keep deterministic RSS summary fallback
         }
       }
     }
@@ -2016,30 +2063,55 @@ Generate a professional intelligence briefing covering:
   // AI Country Briefing Endpoint
   if (method === 'POST' && pathname === '/api/ai/country-brief') {
     const countryName = typeof body.countryName === 'string' ? body.countryName.trim().slice(0, 100) : '';
+    const isoCode = typeof body.isoCode === 'string' ? body.isoCode.trim().slice(0, 10) : '';
+    const region = typeof body.region === 'string' ? body.region.trim().slice(0, 100) : '';
+    const capital = typeof body.capital === 'string' ? body.capital.trim().slice(0, 100) : '';
+    const existingOverview = typeof body.existingOverview === 'string' ? body.existingOverview.trim().slice(0, 1500) : '';
+    const parametersSummary = typeof body.parametersSummary === 'string' ? body.parametersSummary.trim().slice(0, 6000) : '';
+
     if (!countryName) {
       return { status: 400, data: { error: 'countryName is required.' } };
     }
 
     const result = await runStructuredAi(
       apiKey,
-      'You are a senior geopolitical intelligence director. Provide a comprehensive 15-parameter strategic assessment for the requested country.',
-      `Country: ${countryName}
-Provide a structured geopolitical brief covering:
-- executiveSummary: 2 concise executive sentences.
-- stabilityIndex: number 0 to 100.
-- riskLevel: exactly one of "Low", "Moderate", "Elevated", "High", "Critical".
-- keyVulnerability: primary strategic vulnerability.
-- strategicRecommendations: array of 3 actionable intelligence recommendations.`,
+      'You are a senior strategic intelligence director preparing a draft brief pending human analyst review. Ground claims in supplied dossier context and public macro realities without fabricating URLs, live telemetry numbers, or verified source attributions.',
+      `Country: ${countryName}${isoCode ? ` (${isoCode})` : ''}${region ? ` — Region: ${region}` : ''}${capital ? `, Capital: ${capital}` : ''}
+Existing Overview: ${existingOverview || 'None recorded'}
+Recorded Dossier Notes:
+${parametersSummary || 'None provided — flag gaps where collection is needed.'}
+
+Generate a structured strategic draft brief matching these exact fields:
+- executiveSummary: 2 concise executive sentences summarizing structural posture.
+- strategicOutlook: 2-3 sentences on 6-to-18 month geopolitical trajectory.
+- geopoliticalVulnerabilities: array of 3-4 concise strategic vulnerabilities.
+- criticalInfrastructure: 1-2 sentences on ports, energy grids, corridors, or telecom chokepoints.
+- diplomaticSecurityStance: 1-2 sentences on foreign alignments and institutional security posture.
+- keyWatchpoints: array of 3-4 concrete early-warning indicators to monitor.
+- analystConfidence: exactly one of "High", "Moderate", "Low".
+- confidenceRationale: 1 sentence explaining evidence gaps or corroboration limits.`,
       {
         type: 'object',
         properties: {
           executiveSummary: { type: 'string' },
-          stabilityIndex: { type: 'number' },
-          riskLevel: { type: 'string', enum: ['Low', 'Moderate', 'Elevated', 'High', 'Critical'] },
-          keyVulnerability: { type: 'string' },
-          strategicRecommendations: { type: 'array', items: { type: 'string' } },
+          strategicOutlook: { type: 'string' },
+          geopoliticalVulnerabilities: { type: 'array', items: { type: 'string' } },
+          criticalInfrastructure: { type: 'string' },
+          diplomaticSecurityStance: { type: 'string' },
+          keyWatchpoints: { type: 'array', items: { type: 'string' } },
+          analystConfidence: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+          confidenceRationale: { type: 'string' },
         },
-        required: ['executiveSummary', 'stabilityIndex', 'riskLevel', 'keyVulnerability', 'strategicRecommendations'],
+        required: [
+          'executiveSummary',
+          'strategicOutlook',
+          'geopoliticalVulnerabilities',
+          'criticalInfrastructure',
+          'diplomaticSecurityStance',
+          'keyWatchpoints',
+          'analystConfidence',
+          'confidenceRationale',
+        ],
       },
       'low',
       30 * 60 * 1000
@@ -2050,7 +2122,13 @@ Provide a structured geopolitical brief covering:
     }
     return {
       status: 200,
-      data: { ...result.data, generatedAt: new Date().toISOString() },
+      data: {
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        aiModel: 'gemini-helium',
+        generatedAt: formatIstDateTime(new Date()),
+      },
     };
   }
 
@@ -2584,6 +2662,2196 @@ Generate a structured executive intelligence dispatch:
     };
   }
 
+  // AI Translation Endpoint
+  if (method === 'POST' && pathname === '/api/ai/translate') {
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 15000) : '';
+    const targetLanguage = typeof body.targetLanguage === 'string' ? body.targetLanguage.trim().slice(0, 60) : 'English';
+    const sourceLanguage = typeof body.sourceLanguage === 'string' ? body.sourceLanguage.trim().slice(0, 60) : 'auto-detect';
+    if (!text) {
+      return { status: 400, data: { error: 'text is required for translation.' } };
+    }
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an institutional intelligence translator. Translate accurately without altering numbers, dates, codenames, or <<<TITLE_SPLIT>>> markers.',
+      `Translate the following text from ${sourceLanguage} to ${targetLanguage}. Preserve formatting and any <<<TITLE_SPLIT>>> markers verbatim.\n\nText:\n${text}`,
+      {
+        type: 'object',
+        properties: {
+          translatedText: { type: 'string' },
+          detectedLanguage: { type: 'string' },
+          targetLanguage: { type: 'string' },
+        },
+        required: ['translatedText', 'detectedLanguage', 'targetLanguage'],
+      },
+      'minimal',
+      15 * 60 * 1000
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // AI Audio Transcription Endpoint
+  if (method === 'POST' && pathname === '/api/ai/transcribe') {
+    const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim() : 'audio/webm';
+    const languageHint = typeof body.languageHint === 'string' ? body.languageHint.trim() : 'auto';
+    if (!audioBase64) {
+      return { status: 400, data: { error: 'audioBase64 is required.' } };
+    }
+    const audioClient = getAudioGeminiClient(apiKey || undefined);
+    if (!audioClient) {
+      return {
+        status: 503,
+        data: { error: 'Gemini API key not configured. Add GEMINI_API_KEY in Settings > Secrets.' },
+      };
+    }
+    try {
+      const interaction = await withTimeout(
+        audioClient.interactions.create({
+          model: MERIDIAN_AUDIO_MODEL,
+          input: [
+            {
+              type: 'audio',
+              data: audioBase64.slice(0, 6_000_000),
+              mime_type: mimeType,
+            },
+            {
+              type: 'text',
+              text: `Transcribe this spoken briefing accurately (language hint: ${languageHint}). Return only the cleaned transcript text.`,
+            },
+          ],
+          store: false,
+        }),
+        25000,
+        'Audio transcription timed out.'
+      );
+      const transcript = (interaction.output_text || '').trim();
+      return {
+        status: 200,
+        data: {
+          transcript,
+          aiModel: MERIDIAN_AUDIO_MODEL,
+          generatedAt: formatIstDateTime(new Date()),
+        },
+      };
+    } catch (err) {
+      const parsed = extractGeminiError(err);
+      return { status: parsed.status, data: { error: parsed.message } };
+    }
+  }
+
+  // AI Country Parameter Synthesis Endpoint
+  if (method === 'POST' && pathname === '/api/ai/parameter-synthesize') {
+    const countryName = typeof body.countryName === 'string' ? body.countryName.trim().slice(0, 100) : '';
+    const parameterKey = typeof body.parameterKey === 'string' ? body.parameterKey.trim().slice(0, 60) : '';
+    const parameterLabel = typeof body.parameterLabel === 'string' ? body.parameterLabel.trim().slice(0, 120) : '';
+    const existingNotes = typeof body.existingNotes === 'string' ? body.existingNotes.trim().slice(0, 2000) : '';
+    const existingSources = typeof body.existingSources === 'string' ? body.existingSources.trim().slice(0, 1000) : '';
+    const overview = typeof body.overview === 'string' ? body.overview.trim().slice(0, 1000) : '';
+    if (!countryName || !parameterKey) {
+      return { status: 400, data: { error: 'countryName and parameterKey are required.' } };
+    }
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an intelligence desk analyst generating a draft country dossier parameter entry pending human verification. Never invent specific URLs, dates, or statistics not present in context; mark unverified points as needing primary verification.',
+      `Country: ${countryName}
+Parameter: ${parameterLabel} (${parameterKey})
+Overview: ${overview || 'None'}
+Existing Notes: ${existingNotes || 'None'}
+Existing Sources: ${existingSources || 'None'}
+
+Produce a concise 2-4 sentence draft synthesis, an honest conservative evidenceClass ("Analytical inference" or "Single-source reporting" unless corroborated), and a suggested source checklist.`,
+      {
+        type: 'object',
+        properties: {
+          parameterKey: { type: 'string' },
+          notes: { type: 'string' },
+          evidenceClass: {
+            type: 'string',
+            enum: [
+              'Verified fact',
+              'Multiple-source corroboration',
+              'Single-source reporting',
+              'Analytical inference',
+              'Unverified claim',
+              'Hypothesis',
+            ],
+          },
+          sources: { type: 'string' },
+        },
+        required: ['parameterKey', 'notes', 'evidenceClass', 'sources'],
+      },
+      'low'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        parameterKey,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        aiModel: 'gemini-helium',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // AI Scenario Generation Endpoint
+  if (method === 'POST' && pathname === '/api/ai/scenario') {
+    const topic = typeof body.topic === 'string' ? body.topic.trim().slice(0, 300) : '';
+    const countryName = typeof body.countryName === 'string' ? body.countryName.trim().slice(0, 100) : 'Global';
+    const countryContext = typeof body.countryContext === 'string' ? body.countryContext.trim().slice(0, 6000) : '';
+    const horizon = typeof body.horizon === 'string' ? body.horizon.trim().slice(0, 80) : '6-12 Months';
+    const existingAssumptions = typeof body.existingAssumptions === 'string' ? body.existingAssumptions.trim().slice(0, 1500) : '';
+    if (!topic) {
+      return { status: 400, data: { error: 'topic is required.' } };
+    }
+    const result = await runStructuredAi(
+      apiKey,
+      'You are a strategic foresight analyst drafting competing scenario branches for human review. Ground scenarios strictly in stated context and mark probabilities as rough qualitative bands rather than fabricated telemetry.',
+      `Topic: ${topic}\nCountry: ${countryName}\nHorizon: ${horizon}\nAssumptions: ${existingAssumptions || 'None'}\nContext:\n${countryContext || 'Minimal context'}\n\nGenerate 3 distinct scenario branches (Base, Upside/Stabilization, Downside/Shock).`,
+      {
+        type: 'object',
+        properties: {
+          overview: { type: 'string' },
+          scenarios: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                branchType: { type: 'string' },
+                horizon: { type: 'string' },
+                confidence: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+                probabilityBand: { type: 'string' },
+                assumptions: { type: 'array', items: { type: 'string' } },
+                projectedOutcomes: { type: 'array', items: { type: 'string' } },
+                watchIndicators: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['title', 'branchType', 'horizon', 'confidence', 'probabilityBand', 'assumptions', 'projectedOutcomes', 'watchIndicators'],
+            },
+          },
+        },
+        required: ['overview', 'scenarios'],
+      },
+      'low'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        aiModel: 'gemini-helium',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // AI What-If Shock Simulation Endpoint
+  if (method === 'POST' && pathname === '/api/ai/simulate') {
+    const shockPrompt = typeof body.shockPrompt === 'string' ? body.shockPrompt.trim().slice(0, 600) : '';
+    const scenario = body.scenario && typeof body.scenario === 'object' ? JSON.stringify(body.scenario).slice(0, 3000) : '{}';
+    const countryContext = typeof body.countryContext === 'string' ? body.countryContext.trim().slice(0, 5000) : '';
+    if (!shockPrompt) {
+      return { status: 400, data: { error: 'shockPrompt is required.' } };
+    }
+    const result = await runStructuredAi(
+      apiKey,
+      'You are a red-team scenario stress-tester producing a draft shock simulation pending human review.',
+      `Baseline Scenario: ${scenario}\nShock Event: ${shockPrompt}\nCountry Context:\n${countryContext}`,
+      {
+        type: 'object',
+        properties: {
+          simulationSummary: { type: 'string' },
+          updatedConfidence: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+          forecastShift: { type: 'string' },
+          brokenAssumptions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                assumption: { type: 'string' },
+                whyItBreaks: { type: 'string' },
+                severity: { type: 'string' },
+              },
+              required: ['assumption', 'whyItBreaks', 'severity'],
+            },
+          },
+          cascadingEffects: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                order: { type: 'string' },
+                domain: { type: 'string' },
+                effect: { type: 'string' },
+              },
+              required: ['order', 'domain', 'effect'],
+            },
+          },
+          recommendedWatchIndicators: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['simulationSummary', 'updatedConfidence', 'forecastShift', 'brokenAssumptions', 'cascadingEffects', 'recommendedWatchIndicators'],
+      },
+      'low'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        aiModel: 'gemini-helium',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // AI Assumption Stress-Test Endpoint
+  if (method === 'POST' && pathname === '/api/ai/assumptions') {
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 200) : 'Untitled';
+    const facts = typeof body.facts === 'string' ? body.facts.trim().slice(0, 3000) : '';
+    const existingAssumptions = typeof body.existingAssumptions === 'string' ? body.existingAssumptions.trim().slice(0, 2000) : '';
+    const countryContext = typeof body.countryContext === 'string' ? body.countryContext.trim().slice(0, 4000) : '';
+    const result = await runStructuredAi(
+      apiKey,
+      'You are a structured intelligence methodologist surfacing hidden assumptions, competing hypotheses, and collection questions as an analyst draft.',
+      `Title: ${title}\nFacts: ${facts || 'None'}\nAssumptions: ${existingAssumptions || 'None'}\nCountry Context:\n${countryContext}`,
+      {
+        type: 'object',
+        properties: {
+          critiqueSummary: { type: 'string' },
+          hiddenAssumptions: { type: 'array', items: { type: 'string' } },
+          competingExplanations: { type: 'array', items: { type: 'string' } },
+          unansweredQuestions: { type: 'array', items: { type: 'string' } },
+          suggestedEvidenceClass: {
+            type: 'string',
+            enum: [
+              'Verified fact',
+              'Multiple-source corroboration',
+              'Single-source reporting',
+              'Analytical inference',
+              'Unverified claim',
+              'Hypothesis',
+            ],
+          },
+        },
+        required: ['critiqueSummary', 'hiddenAssumptions', 'competingExplanations', 'unansweredQuestions', 'suggestedEvidenceClass'],
+      },
+      'minimal'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        aiModel: 'gemini-helium',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // AI Matrix Generation Endpoint (SWOT / PESTLE / Risk)
+  if (method === 'POST' && pathname === '/api/ai/matrix') {
+    const mode = typeof body.mode === 'string' ? body.mode.trim().toLowerCase() : 'swot';
+    const countryName = typeof body.countryName === 'string' ? body.countryName.trim().slice(0, 100) : 'Global';
+    const countryContext = typeof body.countryContext === 'string' ? body.countryContext.trim().slice(0, 6000) : '';
+
+    if (mode === 'swot') {
+      const result = await runStructuredAi(
+        apiKey,
+        'You are a strategic country analyst drafting a SWOT matrix pending human review. Rely on provided context and established macro structure without inventing citations.',
+        `Country: ${countryName}\nContext:\n${countryContext}\nGenerate 3-4 concrete items for strengths, weaknesses, opportunities, threats.`,
+        {
+          type: 'object',
+          properties: {
+            strengths: { type: 'array', items: { type: 'string' } },
+            weaknesses: { type: 'array', items: { type: 'string' } },
+            opportunities: { type: 'array', items: { type: 'string' } },
+            threats: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['strengths', 'weaknesses', 'opportunities', 'threats'],
+        },
+        'minimal'
+      );
+      if (!result.ok) return { status: result.status, data: { error: result.error } };
+      return { status: 200, data: { data: result.data, aiDraft: true, reviewStatus: 'Pending Human Review', generatedAt: formatIstDateTime(new Date()) } };
+    }
+
+    if (mode === 'pestle') {
+      const result = await runStructuredAi(
+        apiKey,
+        'You are a strategic country analyst drafting a PESTLE board pending human review.',
+        `Country: ${countryName}\nContext:\n${countryContext}\nGenerate 2-3 items per PESTLE pillar: political, economic, social, technological, legal, environmental.`,
+        {
+          type: 'object',
+          properties: {
+            political: { type: 'array', items: { type: 'string' } },
+            economic: { type: 'array', items: { type: 'string' } },
+            social: { type: 'array', items: { type: 'string' } },
+            technological: { type: 'array', items: { type: 'string' } },
+            legal: { type: 'array', items: { type: 'string' } },
+            environmental: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['political', 'economic', 'social', 'technological', 'legal', 'environmental'],
+        },
+        'minimal'
+      );
+      if (!result.ok) return { status: result.status, data: { error: result.error } };
+      return { status: 200, data: { data: result.data, aiDraft: true, reviewStatus: 'Pending Human Review', generatedAt: formatIstDateTime(new Date()) } };
+    }
+
+    // Risk dependency matrix
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an international risk and dependency analyst generating draft risk matrix items pending human verification.',
+      `Country: ${countryName}\nContext:\n${countryContext}\nGenerate 4 structured dependency/risk entries across Political, Economic, Energy, Trade, Environmental, Maritime domains.`,
+      {
+        type: 'object',
+        properties: {
+          risks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                domain: { type: 'string', enum: ['Political', 'Economic', 'Energy', 'Trade', 'Environmental', 'Maritime'] },
+                subject: { type: 'string' },
+                dependencyOrRisk: { type: 'string' },
+                exposure: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+                likelihood: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+                mitigationNote: { type: 'string' },
+              },
+              required: ['domain', 'subject', 'dependencyOrRisk', 'exposure', 'likelihood', 'mitigationNote'],
+            },
+          },
+        },
+        required: ['risks'],
+      },
+      'minimal'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return { status: 200, data: { data: result.data, aiDraft: true, reviewStatus: 'Pending Human Review', generatedAt: formatIstDateTime(new Date()) } };
+  }
+
+  // AI Executive Brief Endpoint (Report Studio)
+  if (method === 'POST' && pathname === '/api/ai/executive-brief') {
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 200) : 'Intelligence Report';
+    const sectionsText = typeof body.sectionsText === 'string' ? body.sectionsText.trim().slice(0, 12000) : '';
+    const result = await runStructuredAi(
+      apiKey,
+      'You are a senior editor synthesizing an executive brief draft pending human review. Cite only claims present in the supplied report sections; do not invent statistics or sources.',
+      `Report Title: ${title}\nSections:\n${sectionsText}\nProduce keyJudgments (3-4), criticalAssumptions (2-3), shortTermForecast, and watchlistPriorities (3).`,
+      {
+        type: 'object',
+        properties: {
+          keyJudgments: { type: 'array', items: { type: 'string' } },
+          criticalAssumptions: { type: 'array', items: { type: 'string' } },
+          shortTermForecast: { type: 'string' },
+          watchlistPriorities: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['keyJudgments', 'criticalAssumptions', 'shortTermForecast', 'watchlistPriorities'],
+      },
+      'low'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        aiModel: 'gemini-helium',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // AI ACH Diagnostic Assist Endpoint
+  if (method === 'POST' && pathname === '/api/ai/ach-assist') {
+    const mode = body.mode === 'evaluate_cells' ? 'evaluate_cells' : 'suggest_rows';
+    const question = typeof body.question === 'string' ? body.question.trim().slice(0, 500) : '';
+    const hypotheses = Array.isArray(body.hypotheses) ? body.hypotheses.slice(0, 8) : [];
+    const existingRows = Array.isArray(body.existingRows) ? body.existingRows.slice(0, 30) : [];
+    const workspaceContext = typeof body.workspaceContext === 'string' ? body.workspaceContext.slice(0, 6000) : '';
+
+    if (mode === 'suggest_rows') {
+      const result = await runStructuredAi(
+        apiKey,
+        'You are a Richards Heuer ACH methodologist. Suggest 3-4 high-diagnosticity evidence rows or absence-of-evidence tests as unverified drafts pending human scoring and source attachment.',
+        `Intelligence Question: ${question}\nHypotheses: ${JSON.stringify(hypotheses)}\nExisting Rows: ${JSON.stringify(existingRows)}\nWorkspace Evidence Context:\n${workspaceContext}\n\nReturn suggestedRows with cellScores keyed by hypCode (H1, H2, ...) using CC, C, I, II, N/A.`,
+        {
+          type: 'object',
+          properties: {
+            rationale: { type: 'string' },
+            suggestedRows: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  statement: { type: 'string' },
+                  infoType: { type: 'string', enum: ['Statement', 'Report', 'Assumption', 'Absence of Evidence'] },
+                  credibility: { type: 'string', enum: ['H', 'M', 'L'] },
+                  sourceRef: { type: 'string' },
+                  cellScores: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        hypCode: { type: 'string' },
+                        score: { type: 'string', enum: ['CC', 'C', 'I', 'II', 'N/A'] },
+                      },
+                      required: ['hypCode', 'score'],
+                    },
+                  },
+                },
+                required: ['statement', 'infoType', 'credibility', 'sourceRef', 'cellScores'],
+              },
+            },
+          },
+          required: ['rationale', 'suggestedRows'],
+        },
+        'low'
+      );
+      if (!result.ok) return { status: result.status, data: { error: result.error } };
+      return {
+        status: 200,
+        data: {
+          mode,
+          ...result.data,
+          aiDraft: true,
+          reviewStatus: 'Pending Human Review',
+          generatedAt: formatIstDateTime(new Date()),
+        },
+      };
+    }
+
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an ACH matrix evaluator scoring consistency (CC/C) vs inconsistency (I/II) for existing evidence rows as a draft pending human verification.',
+      `Question: ${question}\nHypotheses: ${JSON.stringify(hypotheses)}\nRows to evaluate:\n${JSON.stringify(existingRows)}`,
+      {
+        type: 'object',
+        properties: {
+          rationale: { type: 'string' },
+          cellUpdates: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                rowId: { type: 'string' },
+                cellScores: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      hypCode: { type: 'string' },
+                      score: { type: 'string', enum: ['CC', 'C', 'I', 'II', 'N/A'] },
+                    },
+                    required: ['hypCode', 'score'],
+                  },
+                },
+              },
+              required: ['rowId', 'cellScores'],
+            },
+          },
+        },
+        required: ['rationale', 'cellUpdates'],
+      },
+      'low'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        mode,
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // AI Red-Team Critique Endpoint
+  if (method === 'POST' && pathname === '/api/ai/redteam-critique') {
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 200) : '';
+    const conclusion = typeof body.conclusion === 'string' ? body.conclusion.trim().slice(0, 2000) : '';
+    const confidence = typeof body.confidence === 'string' ? body.confidence : 'Moderate';
+    const probabilityPct = Number(body.probabilityPct) || 50;
+    const supportingSummary = typeof body.supportingSummary === 'string' ? body.supportingSummary.slice(0, 3000) : '';
+    const contradictorySummary = typeof body.contradictorySummary === 'string' ? body.contradictorySummary.slice(0, 3000) : '';
+    const assumptions = Array.isArray(body.assumptions) ? body.assumptions.slice(0, 10) : [];
+    const disconfirmingIndicators = Array.isArray(body.disconfirmingIndicators) ? body.disconfirmingIndicators.slice(0, 10) : [];
+
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an adversarial Red-Team reviewer challenging analytical conclusions for confirmation bias, weak sourcing, and unexamined assumptions. Mark output as an analytical challenge draft.',
+      `Title: ${title}\nConclusion (${confidence}, ${probabilityPct}%): ${conclusion}\nSupporting Evidence:\n${supportingSummary || 'None linked'}\nContradictory Evidence:\n${contradictorySummary || 'None linked'}\nAssumptions: ${JSON.stringify(assumptions)}\nDisconfirming Indicators: ${JSON.stringify(disconfirmingIndicators)}`,
+      {
+        type: 'object',
+        properties: {
+          critique: { type: 'string' },
+          weakestAssumption: { type: 'string' },
+          alternativeHypothesis: { type: 'string' },
+          disconfirmingTrigger: { type: 'string' },
+          suggestedAssumptions: { type: 'array', items: { type: 'string' } },
+          suggestedDisconfirmingIndicators: { type: 'array', items: { type: 'string' } },
+        },
+        required: [
+          'critique',
+          'weakestAssumption',
+          'alternativeHypothesis',
+          'disconfirmingTrigger',
+          'suggestedAssumptions',
+          'suggestedDisconfirmingIndicators',
+        ],
+      },
+      'low'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // AI Generic Form Autofill Endpoint
+  if (method === 'POST' && pathname === '/api/ai/autofill') {
+    const kind = typeof body.kind === 'string' ? body.kind.trim() : 'research';
+    const promptText = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 2000) : '';
+    const context = typeof body.context === 'string' ? body.context.trim().slice(0, 4000) : '';
+    if (!promptText) {
+      return { status: 400, data: { error: 'prompt is required for autofill.' } };
+    }
+
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an intelligence desk structuring assistant. Convert the user prompt into clean draft fields pending human verification. Never fabricate specific URLs, statistics, or verified publication citations not implied in context; leave unverified fields marked "Needs verification".',
+      `Target Form Kind: "${kind}"
+User Prompt: ${promptText}
+Workspace Context: ${context || 'None'}
+
+Return JSON object with "fieldsJson" as a JSON-stringified object containing appropriate draft fields for kind "${kind}":
+- if kind="case": { title, region, priority ("High"|"Elevated"|"Routine"), summary }
+- if kind="country": { name, isoCode, region, capital, lat, lng, overview }
+- if kind="research": { title, projectTag, itemType, evidenceClass, facts, assumptions, competingExplanations: string[], unansweredQuestion, sourceUrl: "", citationAuthor: "AI Draft — Verify Source", citationYear: "2026", tags: string[] }
+- if kind="timeline": { date, title, category, description, evidenceClass, sourceRef }
+- if kind="humint": { codename, roleDescription, reliability, credibility, debriefSummary, handlingNotes, corroborationStatus }
+- if kind="ach": { title, question, hypotheses: [{ label, priorPct }], starterRows: [{ statement, infoType, credibility, sourceRef, cellScores: string[] }] }
+- if kind="ach_row": { statement, infoType, credibility, sourceRef }
+- if kind="conclusion": { title, conclusion, confidence, probabilityPct, assumptions: string[], disconfirmingIndicators: string[] }
+- if kind="evidence_link": { label, sourceType, evidenceClass, reliability, dateStr, sourceRef, independentGroup }
+- if kind="backtest": { question, horizon, predictedPct, rangeLow, rangeHigh }
+- if kind="warning": { title, indicator, category, severity, changeNote, previousBaseline, currentReading, sourceReported, sourceReliability }
+- if kind="entity": { name, type, notes }
+- if kind="link": { fromName, toName, relationship, confidence, source, explanation }
+- if kind="geoint_pin": { title, category, lat, lng, notes, confidence }
+- if kind="club_member": { displayName, designation, unit, clubTier, bio, specialties: string[] }`,
+      {
+        type: 'object',
+        properties: {
+          fieldsJson: { type: 'string' },
+        },
+        required: ['fieldsJson'],
+      },
+      'minimal'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    let parsedFields: Record<string, unknown> = {};
+    try {
+      const rawFields = JSON.parse(String(result.data.fieldsJson || '{}'));
+      if (rawFields && typeof rawFields === 'object' && !Array.isArray(rawFields)) {
+        parsedFields = rawFields as Record<string, unknown>;
+      }
+    } catch {
+      parsedFields = {};
+    }
+    return {
+      status: 200,
+      data: {
+        kind,
+        fields: parsedFields,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // AI Directorate Specialist Role Endpoint
+  if (method === 'POST' && pathname === '/api/ai/directorate') {
+    const roleId = typeof body.roleId === 'string' ? body.roleId : 'strategic';
+    const question = typeof body.question === 'string' ? body.question.trim().slice(0, 800) : '';
+    const scopeLabel = typeof body.scopeLabel === 'string' ? body.scopeLabel.trim().slice(0, 200) : 'Workspace';
+    const evidenceContext = typeof body.evidenceContext === 'string' ? body.evidenceContext.trim().slice(0, 22000) : '';
+    if (!question) {
+      return { status: 400, data: { error: 'question is required.' } };
+    }
+    const result = await runStructuredAi(
+      apiKey,
+      `You are the Meridian Desk ${roleId} Directorate officer generating an AI draft assessment pending human review. Cite ONLY refIds and titles explicitly appearing in Evidence Context. Do not invent citations or evidence IDs.`,
+      `Role: ${roleId}\nScope: ${scopeLabel}\nQuestion: ${question}\nEvidence Context:\n${evidenceContext || 'No workspace records in scope — clearly note collection gaps.'}`,
+      {
+        type: 'object',
+        properties: {
+          roleLabel: { type: 'string' },
+          summary: { type: 'string' },
+          confidenceRating: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+          findings: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                heading: { type: 'string' },
+                detail: { type: 'string' },
+                confidence: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+              },
+              required: ['heading', 'detail', 'confidence'],
+            },
+          },
+          citations: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                refId: { type: 'string' },
+                refType: { type: 'string' },
+                title: { type: 'string' },
+                evidenceNote: { type: 'string' },
+              },
+              required: ['refId', 'refType', 'title', 'evidenceNote'],
+            },
+          },
+          gapsAndUncertainties: { type: 'array', items: { type: 'string' } },
+          recommendedActions: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['roleLabel', 'summary', 'confidenceRating', 'findings', 'citations', 'gapsAndUncertainties', 'recommendedActions'],
+      },
+      'low'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        roleId,
+        scopeLabel,
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // Grounded Research Archive Q&A Endpoint
+  if (method === 'POST' && pathname === '/api/intel/ask') {
+    const question = typeof body.question === 'string' ? body.question.trim().slice(0, 1000) : '';
+    const documentsContext = typeof body.documentsContext === 'string' ? body.documentsContext.trim().slice(0, 24000) : '';
+    if (!question) {
+      return { status: 400, data: { error: 'question is required.' } };
+    }
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an evidence-grounded research assistant. Answer strictly using the supplied workspace records. Explicitly identify gaps where evidence is missing; never invent external citations.',
+      `Question: ${question}\nWorkspace Records:\n${documentsContext || 'No documents provided.'}`,
+      {
+        type: 'object',
+        properties: {
+          answer: { type: 'string' },
+        },
+        required: ['answer'],
+      },
+      'low'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        answer: `[AI Draft — Pending Human Review] ${String(result.data.answer || '')}`,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // OSINT/HUMINT Raw Note Synthesis Endpoint
+  if (method === 'POST' && pathname === '/api/intel/brief') {
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 16000) : '';
+    const caseContext = typeof body.caseContext === 'string' ? body.caseContext.trim().slice(0, 500) : '';
+    if (notes.length < 20) {
+      return { status: 400, data: { error: 'At least 20 characters of raw notes are required.' } };
+    }
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an OSINT/HUMINT intelligence synthesizer creating a draft brief pending human review. Extract entities, timelines, contradictions, gaps, and Admiralty verification recommendations strictly from the supplied text.',
+      `Case Context: ${caseContext || 'General'}\nRaw Notes:\n${notes}`,
+      {
+        type: 'object',
+        properties: {
+          executiveSummary: { type: 'string' },
+          keyEntities: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                type: { type: 'string' },
+                role: { type: 'string' },
+              },
+              required: ['name', 'type', 'role'],
+            },
+          },
+          timeline: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                dateOrTime: { type: 'string' },
+                event: { type: 'string' },
+              },
+              required: ['dateOrTime', 'event'],
+            },
+          },
+          contradictionsAndGaps: { type: 'array', items: { type: 'string' } },
+          recommendedNextSteps: { type: 'array', items: { type: 'string' } },
+          suggestedAdmiraltyNotes: { type: 'string' },
+        },
+        required: [
+          'executiveSummary',
+          'keyEntities',
+          'timeline',
+          'contradictionsAndGaps',
+          'recommendedNextSteps',
+          'suggestedAdmiraltyNotes',
+        ],
+      },
+      'low'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        analysis: result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // Deep Semantic Search Over Archive Items
+  if (method === 'POST' && pathname === '/api/ai/semantic-search') {
+    const queryStr = typeof body.query === 'string' ? body.query.trim().slice(0, 400) : '';
+    const items = Array.isArray(body.items) ? body.items.slice(0, 40) : [];
+    if (queryStr.length < 3) {
+      return { status: 400, data: { error: 'query must be at least 3 characters.' } };
+    }
+    const result = await runStructuredAi(
+      apiKey,
+      'You rank supplied research records by conceptual relevance to the query. Only return itemId values present in the input.',
+      `Query: ${queryStr}\nRecords:\n${JSON.stringify(items).slice(0, 18000)}`,
+      {
+        type: 'object',
+        properties: {
+          results: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                itemId: { type: 'string' },
+                title: { type: 'string' },
+                relevanceScore: { type: 'number' },
+                passage: { type: 'string' },
+                reason: { type: 'string' },
+              },
+              required: ['itemId', 'title', 'relevanceScore', 'passage', 'reason'],
+            },
+          },
+        },
+        required: ['results'],
+      },
+      'minimal'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // Document / Multimodal File Ingestion & Extraction Endpoint
+  if (method === 'POST' && pathname === '/api/ai/ingest-document') {
+    const fileName = typeof body.fileName === 'string' ? body.fileName.trim().slice(0, 180) : 'Document';
+    const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim() : 'text/plain';
+    const textContent = typeof body.textContent === 'string' ? body.textContent.trim().slice(0, 26000) : '';
+    const fileBase64 = typeof body.fileBase64 === 'string' ? body.fileBase64.trim() : '';
+
+    if (!textContent && !fileBase64) {
+      return { status: 400, data: { error: 'textContent or fileBase64 is required.' } };
+    }
+
+    if (fileBase64 && !textContent) {
+      const multimodalClient = getGeminiClient(apiKey || undefined);
+      if (!multimodalClient) {
+        return {
+          status: 503,
+          data: { error: 'Gemini API key not configured. Add GEMINI_API_KEY in Settings > Secrets.' },
+        };
+      }
+      try {
+        const blockType = mimeType.startsWith('image/')
+          ? 'image'
+          : mimeType.startsWith('audio/')
+          ? 'audio'
+          : mimeType.startsWith('video/')
+          ? 'video'
+          : 'document';
+        let interaction: { output_text?: string } | null = null;
+        let lastDocErr: unknown = null;
+        for (const candidateModel of getOrderedAiModels()) {
+          try {
+            interaction = await withTimeout(
+              multimodalClient.interactions.create({
+                model: candidateModel,
+                input: [
+                  {
+                    type: blockType,
+                    data: fileBase64.slice(0, 6_000_000),
+                    mime_type: mimeType,
+                  },
+                  {
+                    type: 'text',
+                    text: `Extract structured intelligence metadata from this uploaded file ("${fileName}"). Never invent facts not visible in the document.`,
+                  },
+                ],
+                system_instruction:
+                  'You extract structured intelligence records from uploaded documents and imagery as a draft pending human verification. Return strict JSON matching the schema.',
+                generation_config: {
+                  thinking_level: normalizeThinkingForModel(candidateModel, 'low'),
+                },
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      title: { type: 'string' },
+                      extractedText: { type: 'string' },
+                      summaryFacts: { type: 'string' },
+                      assumptions: { type: 'string' },
+                      entities: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: { name: { type: 'string' }, type: { type: 'string' } },
+                          required: ['name', 'type'],
+                        },
+                      },
+                      dates: { type: 'array', items: { type: 'string' } },
+                      locations: { type: 'array', items: { type: 'string' } },
+                      tables: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            title: { type: 'string' },
+                            headers: { type: 'array', items: { type: 'string' } },
+                            rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+                          },
+                          required: ['title', 'headers', 'rows'],
+                        },
+                      },
+                      tags: { type: 'array', items: { type: 'string' } },
+                      suggestedEvidenceClass: { type: 'string' },
+                    },
+                    required: ['title', 'extractedText', 'summaryFacts'],
+                  },
+                },
+                store: false,
+              }),
+              28000,
+              'Document extraction timed out.'
+            );
+            break;
+          } catch (docErr) {
+            lastDocErr = docErr;
+            recordAiModelError(candidateModel, docErr instanceof Error ? docErr.message : String(docErr));
+          }
+        }
+        if (!interaction) throw lastDocErr || new Error('Document extraction failed.');
+        const parsed = JSON.parse((interaction.output_text || '{}').trim() || '{}') as Record<string, unknown>;
+        return {
+          status: 200,
+          data: {
+            title: fileName,
+            extractedText: '',
+            summaryFacts: '',
+            assumptions: '',
+            entities: [],
+            dates: [],
+            locations: [],
+            tables: [],
+            tags: ['ingested'],
+            suggestedEvidenceClass: 'Single-source reporting',
+            ...parsed,
+            aiModel: MERIDIAN_AI_MODEL,
+            aiDraft: true,
+            reviewStatus: 'Pending Human Review',
+            generatedAt: formatIstDateTime(new Date()),
+          },
+        };
+      } catch (err) {
+        const parsedErr = extractGeminiError(err);
+        return { status: parsedErr.status, data: { error: parsedErr.message } };
+      }
+    }
+
+    const result = await runStructuredAi(
+      apiKey,
+      'You extract structured intelligence records from uploaded documents as a draft pending human verification. Do not invent citations, dates, or entities absent from the text.',
+      `File Name: ${fileName}\nContent:\n${textContent}`,
+      {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          extractedText: { type: 'string' },
+          summaryFacts: { type: 'string' },
+          assumptions: { type: 'string' },
+          entities: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { name: { type: 'string' }, type: { type: 'string' } },
+              required: ['name', 'type'],
+            },
+          },
+          dates: { type: 'array', items: { type: 'string' } },
+          locations: { type: 'array', items: { type: 'string' } },
+          tables: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                headers: { type: 'array', items: { type: 'string' } },
+                rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+              },
+              required: ['title', 'headers', 'rows'],
+            },
+          },
+          tags: { type: 'array', items: { type: 'string' } },
+          suggestedEvidenceClass: {
+            type: 'string',
+            enum: [
+              'Verified fact',
+              'Multiple-source corroboration',
+              'Single-source reporting',
+              'Analytical inference',
+              'Unverified claim',
+              'Hypothesis',
+            ],
+          },
+        },
+        required: [
+          'title',
+          'extractedText',
+          'summaryFacts',
+          'assumptions',
+          'entities',
+          'dates',
+          'locations',
+          'tables',
+          'tags',
+          'suggestedEvidenceClass',
+        ],
+      },
+      'minimal'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // Unified Intelligence Investigation Engine AI Draft Assist
+  if (method === 'POST' && pathname === '/api/ai/investigation-assist') {
+    const mode = typeof body.mode === 'string' ? body.mode.trim() : 'requirements';
+    const intelligenceQuestion = typeof body.intelligenceQuestion === 'string' ? body.intelligenceQuestion.trim().slice(0, 600) : '';
+    const scopeNote = typeof body.scopeNote === 'string' ? body.scopeNote.trim().slice(0, 400) : '';
+    const evidenceSummary = typeof body.evidenceSummary === 'string' ? body.evidenceSummary.trim().slice(0, 14000) : '';
+
+    if (!intelligenceQuestion) {
+      return { status: 400, data: { error: 'intelligenceQuestion is required.' } };
+    }
+
+    const baseGovernance =
+      'You are an intelligence methodology assistant producing an AI DRAFT PENDING HUMAN REVIEW. Never fabricate citations, URLs, dates, or source reliability grades not explicitly present in the supplied evidence. Reference only provided evidence IDs where linking.';
+
+    if (mode === 'requirements') {
+      const result = await runStructuredAi(
+        apiKey,
+        baseGovernance,
+        `Intelligence Question: ${intelligenceQuestion}\nScope: ${scopeNote}\nCollected Evidence:\n${evidenceSummary || 'None yet'}\nPropose 4 prioritized Information Requirements (PIR / IR) and open collection gaps.`,
+        {
+          type: 'object',
+          properties: {
+            requirements: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  question: { type: 'string' },
+                  priority: { type: 'string', enum: ['PIR', 'IR'] },
+                  domain: { type: 'string' },
+                  rationale: { type: 'string' },
+                  gapNote: { type: 'string' },
+                },
+                required: ['question', 'priority', 'domain', 'rationale', 'gapNote'],
+              },
+            },
+          },
+          required: ['requirements'],
+        },
+        'low'
+      );
+      if (!result.ok) return { status: result.status, data: { error: result.error } };
+      return {
+        status: 200,
+        data: {
+          mode,
+          result: result.data,
+          aiDraft: true,
+          reviewStatus: 'Pending Human Review',
+          aiModel: 'gemini-helium',
+          generatedAt: formatIstDateTime(new Date()),
+        },
+      };
+    }
+
+    if (mode === 'causal') {
+      const result = await runStructuredAi(
+        apiKey,
+        baseGovernance,
+        `Intelligence Question: ${intelligenceQuestion}\nScope: ${scopeNote}\nEvidence:\n${evidenceSummary || 'Limited evidence'}\nDraft a structured causal graph: nodes (role: Driver | Mechanism | Condition | Outcome | Confounder) and directed edges referencing supplied evidenceIds when grounded, or isAssumed=true when inferred.`,
+        {
+          type: 'object',
+          properties: {
+            nodes: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  tempKey: { type: 'string' },
+                  label: { type: 'string' },
+                  role: { type: 'string', enum: ['Driver', 'Mechanism', 'Condition', 'Outcome', 'Confounder'] },
+                  domain: { type: 'string' },
+                  confidence: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+                },
+                required: ['tempKey', 'label', 'role', 'domain', 'confidence'],
+              },
+            },
+            edges: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  fromKey: { type: 'string' },
+                  toKey: { type: 'string' },
+                  polarity: { type: 'string', enum: ['+', '-'] },
+                  strength: { type: 'string', enum: ['Direct', 'Indirect', 'Moderating'] },
+                  mechanism: { type: 'string' },
+                  lagHorizon: { type: 'string' },
+                  evidenceIds: { type: 'array', items: { type: 'string' } },
+                  isAssumed: { type: 'boolean' },
+                },
+                required: ['fromKey', 'toKey', 'polarity', 'strength', 'mechanism', 'evidenceIds', 'isAssumed'],
+              },
+            },
+          },
+          required: ['nodes', 'edges'],
+        },
+        'low'
+      );
+      if (!result.ok) return { status: result.status, data: { error: result.error } };
+      return {
+        status: 200,
+        data: {
+          mode,
+          result: result.data,
+          aiDraft: true,
+          reviewStatus: 'Pending Human Review',
+          aiModel: 'gemini-helium',
+          generatedAt: formatIstDateTime(new Date()),
+        },
+      };
+    }
+
+    if (mode === 'contradictions_gaps') {
+      const result = await runStructuredAi(
+        apiKey,
+        baseGovernance,
+        `Intelligence Question: ${intelligenceQuestion}\nEvidence Pool:\n${evidenceSummary || 'None'}\nIdentify genuine cross-source contradictions, single-source bottlenecks, and critical information gaps.`,
+        {
+          type: 'object',
+          properties: {
+            contradictions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  kind: { type: 'string', enum: ['Cross-Source Conflict', 'Credibility Mismatch', 'Temporal Divergence', 'Analytical Challenge'] },
+                  severity: { type: 'string', enum: ['High', 'Moderate'] },
+                  description: { type: 'string' },
+                  linkedEvidenceIds: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['kind', 'severity', 'description', 'linkedEvidenceIds'],
+              },
+            },
+            gaps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  description: { type: 'string' },
+                  domain: { type: 'string' },
+                  severity: { type: 'string', enum: ['Critical', 'Moderate', 'Minor'] },
+                  collectionPlan: { type: 'string' },
+                },
+                required: ['description', 'domain', 'severity', 'collectionPlan'],
+              },
+            },
+          },
+          required: ['contradictions', 'gaps'],
+        },
+        'low'
+      );
+      if (!result.ok) return { status: result.status, data: { error: result.error } };
+      return {
+        status: 200,
+        data: {
+          mode,
+          result: result.data,
+          aiDraft: true,
+          reviewStatus: 'Pending Human Review',
+          aiModel: 'gemini-helium',
+          generatedAt: formatIstDateTime(new Date()),
+        },
+      };
+    }
+
+    if (mode === 'indicators') {
+      const result = await runStructuredAi(
+        apiKey,
+        baseGovernance,
+        `Intelligence Question: ${intelligenceQuestion}\nEvidence:\n${evidenceSummary}\nPropose 4 observable Confirming and Disconfirming indicators / warning signposts with clear observable thresholds.`,
+        {
+          type: 'object',
+          properties: {
+            indicators: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  domain: {
+                    type: 'string',
+                    enum: [
+                      'Economic deterioration',
+                      'Trade flow shift',
+                      'Natural disaster',
+                      'Political development',
+                      'Energy disruption',
+                      'Maritime disruption',
+                      'Government policy change',
+                      'Diplomatic tension',
+                    ],
+                  },
+                  polarity: { type: 'string', enum: ['Confirming', 'Disconfirming'] },
+                  threshold: { type: 'string' },
+                  baseline: { type: 'string' },
+                  linkedHypothesisCode: { type: 'string' },
+                },
+                required: ['title', 'domain', 'polarity', 'threshold', 'baseline'],
+              },
+            },
+          },
+          required: ['indicators'],
+        },
+        'minimal'
+      );
+      if (!result.ok) return { status: result.status, data: { error: result.error } };
+      return {
+        status: 200,
+        data: {
+          mode,
+          result: result.data,
+          aiDraft: true,
+          reviewStatus: 'Pending Human Review',
+          aiModel: 'gemini-helium',
+          generatedAt: formatIstDateTime(new Date()),
+        },
+      };
+    }
+
+    // Default / 'executive_brief'
+    const result = await runStructuredAi(
+      apiKey,
+      baseGovernance,
+      `Intelligence Question: ${intelligenceQuestion}\nScope: ${scopeNote}\nCollected Evidence & Gaps:\n${evidenceSummary || 'Minimal evidence'}\nDraft an analystJudgment, executiveBriefSummary, keystoneAssumptions (2-3), and alternativeHypotheses (H1, H2, H3 labels) citing ONLY supplied evidence IDs where appropriate.`,
+      {
+        type: 'object',
+        properties: {
+          analystJudgment: { type: 'string' },
+          executiveBriefSummary: { type: 'string' },
+          recommendedConfidence: { type: 'string', enum: ['High', 'Moderate', 'Low'] },
+          keystoneAssumptions: { type: 'array', items: { type: 'string' } },
+          alternativeHypotheses: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                code: { type: 'string' },
+                label: { type: 'string' },
+              },
+              required: ['code', 'label'],
+            },
+          },
+        },
+        required: ['analystJudgment', 'executiveBriefSummary', 'recommendedConfidence', 'keystoneAssumptions', 'alternativeHypotheses'],
+      },
+      'low'
+    );
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        mode,
+        result: result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        aiModel: 'gemini-helium',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // =========================================================================
+  // OSINT CENTRE — LAWFUL PUBLIC-SOURCE DISCOVERY, ROBOTS-COMPLIANT FETCH & AI PROCESSING
+  // =========================================================================
+  if (method === 'POST' && pathname === '/api/osint/discover') {
+    const queryStr = String(body.query || '').trim();
+    const providerId = String(body.providerId || 'all').trim();
+    const countryName = String(body.countryName || '').trim();
+    const limit = Math.min(Math.max(Number(body.limit) || 6, 1), 10);
+
+    if (queryStr.length < 2) {
+      return { status: 400, data: { error: 'Enter a search query (at least 2 characters) to search public repositories.' } };
+    }
+
+    const searchQuery = countryName && !queryStr.toLowerCase().includes(countryName.toLowerCase())
+      ? `${queryStr} ${countryName}`
+      : queryStr;
+
+    interface DiscoveredHit {
+      title: string;
+      sourceUrl: string;
+      canonicalUrl: string;
+      sourceName: string;
+      sourceType: PublicOsintSourceType;
+      sourceLayer: SourceOriginLayer;
+      publishedAt: string;
+      snippet: string;
+      language: string;
+      providerId: string;
+      complianceNote: string;
+    }
+
+    const queryProvider = async (
+      pid: string
+    ): Promise<{ hits: DiscoveredHit[]; warning?: string; statusCode?: number }> => {
+      try {
+        if (pid === 'federal_register') {
+          const url = `https://www.federalregister.gov/api/v1/documents.json?conditions%5Bterm%5D=${encodeURIComponent(searchQuery)}&per_page=${limit}`;
+          const resp = await withTimeout(fetch(url, { headers }), 7000, 'Federal Register timeout');
+          if (!resp.ok) return { hits: [], warning: `Federal Register returned HTTP ${resp.status}`, statusCode: resp.status };
+          const json = (await resp.json()) as {
+            results?: Array<{
+              title?: string;
+              html_url?: string;
+              publication_date?: string;
+              abstract?: string;
+              agencies?: Array<{ name?: string }>;
+            }>;
+          };
+          const hits: DiscoveredHit[] = (json.results ?? [])
+            .filter((r) => r.title && r.html_url)
+            .map((r) => ({
+              title: String(r.title),
+              sourceUrl: String(r.html_url),
+              canonicalUrl: canonicalizeOsintUrl(String(r.html_url)),
+              sourceName: r.agencies?.[0]?.name ? `US Federal Register (${r.agencies[0].name})` : 'US Federal Register',
+              sourceType: 'Government Website',
+              sourceLayer: 'Primary Source',
+              publishedAt: normalizeIsoOrDate(r.publication_date || ''),
+              snippet: (r.abstract || r.title || '').slice(0, 420),
+              language: 'en',
+              providerId: 'federal_register',
+              complianceNote: 'Official US Government public API (Federal Register).',
+            }));
+          return { hits };
+        }
+
+        if (pid === 'gov_uk') {
+          const url = `https://www.gov.uk/api/search.json?q=${encodeURIComponent(searchQuery)}&count=${limit}`;
+          const resp = await withTimeout(fetch(url, { headers }), 7000, 'GOV.UK API timeout');
+          if (!resp.ok) return { hits: [], warning: `GOV.UK returned HTTP ${resp.status}`, statusCode: resp.status };
+          const json = (await resp.json()) as {
+            results?: Array<{
+              title?: string;
+              link?: string;
+              public_timestamp?: string;
+              description?: string;
+              organisations?: Array<{ title?: string }>;
+            }>;
+          };
+          const hits: DiscoveredHit[] = (json.results ?? [])
+            .filter((r) => r.title && r.link)
+            .map((r) => {
+              const fullUrl = r.link!.startsWith('http') ? r.link! : `https://www.gov.uk${r.link}`;
+              return {
+                title: String(r.title),
+                sourceUrl: fullUrl,
+                canonicalUrl: canonicalizeOsintUrl(fullUrl),
+                sourceName: r.organisations?.[0]?.title ? `GOV.UK (${r.organisations[0].title})` : 'GOV.UK',
+                sourceType: 'Government Website',
+                sourceLayer: 'Primary Source',
+                publishedAt: normalizeIsoOrDate(r.public_timestamp || ''),
+                snippet: (r.description || r.title || '').slice(0, 420),
+                language: 'en',
+                providerId: 'gov_uk',
+                complianceNote: 'UK Open Government Licence (OGL v3) public Search API.',
+              };
+            });
+          return { hits };
+        }
+
+        if (pid === 'worldbank_docs') {
+          const url = `https://search.worldbank.org/api/v2/wds?format=json&qterm=${encodeURIComponent(searchQuery)}&rows=${limit}`;
+          const resp = await withTimeout(fetch(url, { headers }), 7500, 'World Bank Documents timeout');
+          if (!resp.ok) return { hits: [], warning: `World Bank Documents returned HTTP ${resp.status}`, statusCode: resp.status };
+          const json = (await resp.json()) as {
+            documents?: Record<
+              string,
+              {
+                display_title?: string;
+                url?: string;
+                pdfurl?: string;
+                docdt?: string;
+                abstracts?: { cdata?: string };
+                docty?: string;
+              }
+            >;
+          };
+          const docs = Object.entries(json.documents ?? {})
+            .filter(([k, v]) => k !== 'facets' && v && typeof v === 'object' && v.display_title && (v.url || v.pdfurl))
+            .map(([, v]) => {
+              const rawUrl = String(v.url || v.pdfurl);
+              const cleanUrl = rawUrl.startsWith('http://') ? rawUrl.replace(/^http:\/\//i, 'https://') : rawUrl;
+              return {
+                title: String(v.display_title),
+                sourceUrl: cleanUrl,
+                canonicalUrl: canonicalizeOsintUrl(cleanUrl),
+                sourceName: `World Bank (${v.docty || 'Documents & Reports'})`,
+                sourceType: 'International Organization' as PublicOsintSourceType,
+                sourceLayer: 'Primary Source' as SourceOriginLayer,
+                publishedAt: normalizeIsoOrDate(v.docdt || ''),
+                snippet: (v.abstracts?.cdata || v.display_title || '').slice(0, 420),
+                language: 'en',
+                providerId: 'worldbank_docs',
+                complianceNote: 'World Bank Open Data & Documents API (CC BY 4.0).',
+              };
+            });
+          return { hits: docs };
+        }
+
+        if (pid === 'openalex') {
+          const url = `https://api.openalex.org/works?search=${encodeURIComponent(searchQuery)}&per-page=${limit}`;
+          const resp = await withTimeout(fetch(url, { headers }), 7000, 'OpenAlex timeout');
+          if (!resp.ok) return { hits: [], warning: `OpenAlex returned HTTP ${resp.status}`, statusCode: resp.status };
+          const json = (await resp.json()) as {
+            results?: Array<{
+              id?: string;
+              doi?: string;
+              title?: string;
+              publication_date?: string;
+              language?: string;
+              primary_location?: { source?: { display_name?: string }; landing_page_url?: string };
+            }>;
+          };
+          const hits: DiscoveredHit[] = (json.results ?? [])
+            .filter((w) => w.title && (w.primary_location?.landing_page_url || w.doi || w.id))
+            .map((w) => {
+              const rawUrl = String(w.primary_location?.landing_page_url || w.doi || w.id);
+              const venue = w.primary_location?.source?.display_name || 'OpenAlex Scholarly Index';
+              return {
+                title: String(w.title),
+                sourceUrl: rawUrl,
+                canonicalUrl: canonicalizeOsintUrl(rawUrl),
+                sourceName: venue,
+                sourceType: 'Academic Publication',
+                sourceLayer: 'Secondary Reporting',
+                publishedAt: normalizeIsoOrDate(w.publication_date || ''),
+                snippet: `${w.title} — Published in ${venue}.`,
+                language: w.language || 'en',
+                providerId: 'openalex',
+                complianceNote: 'OpenAlex CC0 public academic metadata index.',
+              };
+            });
+          return { hits };
+        }
+
+        if (pid === 'crossref') {
+          const url = `https://api.crossref.org/works?query=${encodeURIComponent(searchQuery)}&rows=${limit}`;
+          const resp = await withTimeout(fetch(url, { headers }), 7500, 'Crossref timeout');
+          if (!resp.ok) return { hits: [], warning: `Crossref returned HTTP ${resp.status}`, statusCode: resp.status };
+          const json = (await resp.json()) as {
+            message?: {
+              items?: Array<{
+                title?: string[];
+                URL?: string;
+                publisher?: string;
+                'container-title'?: string[];
+                created?: { 'date-time'?: string };
+              }>;
+            };
+          };
+          const hits: DiscoveredHit[] = (json.message?.items ?? [])
+            .filter((it) => it.title?.[0] && it.URL)
+            .map((it) => ({
+              title: String(it.title![0]),
+              sourceUrl: String(it.URL),
+              canonicalUrl: canonicalizeOsintUrl(String(it.URL)),
+              sourceName: it['container-title']?.[0] || it.publisher || 'Crossref DOI Registry',
+              sourceType: 'Academic Publication',
+              sourceLayer: 'Secondary Reporting',
+              publishedAt: normalizeIsoOrDate(it.created?.['date-time'] || ''),
+              snippet: `${it.title![0]} (${it.publisher || 'Academic Publisher'})`,
+              language: 'en',
+              providerId: 'crossref',
+              complianceNote: 'Crossref public bibliographic API.',
+            }));
+          return { hits };
+        }
+
+        if (pid === 'gleif') {
+          const url = `https://api.gleif.org/api/v1/lei-records?filter%5Bentity.legalName%5D=${encodeURIComponent(queryStr)}&page%5Bsize%5D=${limit}`;
+          const resp = await withTimeout(fetch(url, { headers }), 7000, 'GLEIF LEI timeout');
+          if (!resp.ok) return { hits: [], warning: `GLEIF returned HTTP ${resp.status}`, statusCode: resp.status };
+          const json = (await resp.json()) as {
+            data?: Array<{
+              id?: string;
+              attributes?: {
+                lei?: string;
+                entity?: {
+                  legalName?: { name?: string };
+                  jurisdiction?: string;
+                  status?: string;
+                  legalAddress?: { city?: string; country?: string };
+                };
+                registration?: { initialRegistrationDate?: string };
+              };
+            }>;
+          };
+          const hits: DiscoveredHit[] = (json.data ?? [])
+            .filter((d) => d.id && d.attributes?.entity?.legalName?.name)
+            .map((d) => {
+              const ent = d.attributes!.entity!;
+              const lei = d.attributes!.lei || d.id!;
+              const profileUrl = `https://search.gleif.org/#/record/${encodeURIComponent(lei)}`;
+              return {
+                title: `${ent.legalName!.name} (LEI ${lei})`,
+                sourceUrl: profileUrl,
+                canonicalUrl: profileUrl,
+                sourceName: 'GLEIF Global LEI Registry',
+                sourceType: 'Corporate Disclosure',
+                sourceLayer: 'Primary Source',
+                publishedAt: normalizeIsoOrDate(d.attributes?.registration?.initialRegistrationDate || ''),
+                snippet: `Legal entity status: ${ent.status || 'Active'} · Jurisdiction: ${ent.jurisdiction || ent.legalAddress?.country || 'Unrecorded'} · City: ${ent.legalAddress?.city || 'Unrecorded'}.`,
+                language: 'en',
+                providerId: 'gleif',
+                complianceNote: 'GLEIF CC0 official public Legal Entity Identifier database.',
+              };
+            });
+          return { hits };
+        }
+
+        if (pid === 'gdelt') {
+          const url = `https://api.gdeltproject.org/api/v2/doc/doc?query=${encodeURIComponent(searchQuery)}&mode=artlist&maxrecords=${limit}&format=json`;
+          const resp = await withTimeout(fetch(url, { headers }), 7000, 'GDELT timeout');
+          if (!resp.ok) return { hits: [], warning: `GDELT returned HTTP ${resp.status}`, statusCode: resp.status };
+          const json = (await resp.json()) as {
+            articles?: Array<{
+              title?: string;
+              url?: string;
+              domain?: string;
+              seendate?: string;
+              language?: string;
+              sourcecountry?: string;
+            }>;
+          };
+          const hits: DiscoveredHit[] = (json.articles ?? [])
+            .filter((a) => a.title && a.url)
+            .map((a) => {
+              const rawSeen = a.seendate || '';
+              const seenIso = /^\d{8}/.test(rawSeen)
+                ? `${rawSeen.slice(0, 4)}-${rawSeen.slice(4, 6)}-${rawSeen.slice(6, 8)}`
+                : '';
+              return {
+                title: String(a.title),
+                sourceUrl: String(a.url),
+                canonicalUrl: canonicalizeOsintUrl(String(a.url)),
+                sourceName: a.domain || 'GDELT News Index',
+                sourceType: 'Public News Feed',
+                sourceLayer: 'Secondary Reporting',
+                publishedAt: seenIso,
+                snippet: `Public reporting indexed via GDELT (${a.sourcecountry || 'Global'}, ${a.language || 'English'}).`,
+                language: a.language || 'en',
+                providerId: 'gdelt',
+                complianceNote: 'GDELT Project open media index; inspect primary provenance before citing.',
+              };
+            });
+          return { hits };
+        }
+
+        return { hits: [], warning: `Unsupported discovery provider "${pid}".`, statusCode: 400 };
+      } catch (err) {
+        return {
+          hits: [],
+          warning: `${pid}: ${err instanceof Error ? err.message : 'Upstream endpoint unavailable'}`,
+          statusCode: 502,
+        };
+      }
+    };
+
+    const targetProviders =
+      providerId === 'all'
+        ? ['federal_register', 'gov_uk', 'worldbank_docs', 'openalex']
+        : [providerId];
+
+    const settled = await Promise.all(targetProviders.map((pid) => queryProvider(pid)));
+    const allHits = settled.flatMap((r) => r.hits);
+    const warnings = settled.map((r) => r.warning).filter((w): w is string => Boolean(w));
+
+    if (allHits.length === 0 && warnings.length > 0 && providerId !== 'all') {
+      const code = settled[0]?.statusCode || 502;
+      return {
+        status: code >= 400 && code < 600 ? code : 502,
+        data: { error: warnings[0], hits: [], warnings },
+      };
+    }
+
+    return {
+      status: 200,
+      data: {
+        query: searchQuery,
+        providerId,
+        hits: allHits,
+        warnings,
+        collectedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  if (method === 'POST' && pathname === '/api/osint/fetch') {
+    const rawUrl = String(body.url || '').trim();
+    const respectRobots = body.respectRobots !== false;
+    const urlCheck = validatePublicHttpUrl(rawUrl);
+    if (!urlCheck.ok) {
+      return {
+        status: 400,
+        data: {
+          error: urlCheck.reason,
+          robotsStatus: 'Noindex / Restricted' as RobotsPolicyStatus,
+          processingStatus: 'Policy Blocked',
+          gracefulError: true,
+        },
+      };
+    }
+
+    let robotsStatus: RobotsPolicyStatus = 'Unavailable';
+    let complianceNote = 'Public HTTP/HTTPS request evaluated.';
+
+    try {
+      const robotsUrl = `${urlCheck.url.origin}/robots.txt`;
+      const robotsResp = await withTimeout(
+        fetch(robotsUrl, { headers, redirect: 'manual' }),
+        4500,
+        'robots.txt lookup timeout'
+      ).catch(() => null);
+
+      if (robotsResp && robotsResp.ok) {
+        const robotsText = (await robotsResp.text()).slice(0, 100_000);
+        const parsedRules = parseRobotsTxt(robotsText, 'MeridianDesk');
+        const pathAndQuery = `${urlCheck.url.pathname}${urlCheck.url.search}`;
+        const decision = isPathAllowedByRobots(parsedRules, pathAndQuery);
+        if (!decision.allowed && respectRobots) {
+          return {
+            status: 403,
+            data: {
+              error: `Target source robots.txt restricts automated collection on "${urlCheck.url.pathname}" (${decision.matchedRule || 'Disallow rule'}).`,
+              robotsStatus: 'Noindex / Restricted' as RobotsPolicyStatus,
+              processingStatus: 'Policy Blocked',
+              matchedRule: decision.matchedRule,
+              complianceNote: `Respected ${robotsUrl} (${decision.matchedRule || 'Disallow'}). Use lawful manual review if source terms permit.`,
+              gracefulError: true,
+            },
+          };
+        }
+        robotsStatus = decision.allowed ? 'Permitted' : 'Disallowed by robots.txt';
+        complianceNote = decision.allowed
+          ? `robots.txt checked (${parsedRules.matchedAgent}) — permitted.`
+          : 'robots.txt warning noted.';
+      } else if (robotsResp && (robotsResp.status === 404 || robotsResp.status === 410)) {
+        robotsStatus = 'Permitted';
+        complianceNote = 'No robots.txt file present; standard public attribution & rate limits applied.';
+      } else {
+        robotsStatus = 'Unavailable';
+        complianceNote = 'robots.txt unavailable; single conservative request issued.';
+      }
+
+      // Safe redirect traversal blocking SSRF redirect hops
+      let currentUrl = urlCheck.url.toString();
+      let pageResp: Response | null = null;
+      for (let hop = 0; hop < 4; hop++) {
+        pageResp = await withTimeout(
+          fetch(currentUrl, { headers, redirect: 'manual' }),
+          9000,
+          'Target source timeout'
+        );
+        if (pageResp.status >= 300 && pageResp.status < 400) {
+          const location = pageResp.headers.get('location');
+          if (!location) break;
+          const resolved = new URL(location, currentUrl).toString();
+          const hopCheck = validatePublicHttpUrl(resolved);
+          if (!hopCheck.ok) {
+            return {
+              status: 400,
+              data: {
+                error: `Blocked unsafe redirect destination: ${hopCheck.reason}`,
+                robotsStatus: 'Noindex / Restricted' as RobotsPolicyStatus,
+                processingStatus: 'Policy Blocked',
+                gracefulError: true,
+              },
+            };
+          }
+          currentUrl = hopCheck.url.toString();
+          continue;
+        }
+        break;
+      }
+
+      if (!pageResp) {
+        return {
+          status: 502,
+          data: {
+            error: 'No HTTP response received from target source.',
+            processingStatus: 'Unavailable',
+            gracefulError: true,
+          },
+        };
+      }
+
+      if (pageResp.status === 401 || pageResp.status === 403) {
+        return {
+          status: 403,
+          data: {
+            error: `Target source denied access (HTTP ${pageResp.status}). Authentication or portal terms required — Meridian will not bypass access controls.`,
+            robotsStatus: 'Auth Required' as RobotsPolicyStatus,
+            processingStatus: 'Unavailable',
+            gracefulError: true,
+          },
+        };
+      }
+
+      if (pageResp.status === 429) {
+        return {
+          status: 429,
+          data: {
+            error: 'Source rate-limited collection (HTTP 429). Retry later or log manually.',
+            robotsStatus,
+            processingStatus: 'Unavailable',
+            gracefulError: true,
+          },
+        };
+      }
+
+      if (!pageResp.ok) {
+        return {
+          status: 502,
+          data: {
+            error: `Target source unavailable (HTTP ${pageResp.status}).`,
+            robotsStatus,
+            processingStatus: 'Unavailable',
+            gracefulError: true,
+          },
+        };
+      }
+
+      const contentType = (pageResp.headers.get('content-type') || '').toLowerCase();
+      if (
+        contentType.includes('application/pdf') ||
+        contentType.startsWith('image/') ||
+        contentType.startsWith('video/') ||
+        contentType.startsWith('application/octet-stream')
+      ) {
+        return {
+          status: 415,
+          data: {
+            error: `Binary content-type "${contentType}" cannot be extracted directly as HTML/RSS text. Download lawfully and log excerpt manually with canonical URL.`,
+            robotsStatus,
+            processingStatus: 'Unavailable',
+            gracefulError: true,
+          },
+        };
+      }
+
+      const rawText = (await pageResp.text()).slice(0, 350_000);
+      const canonicalUrl = canonicalizeOsintUrl(currentUrl);
+      const collectedAt = formatIstDateTime(new Date());
+
+      // Detect RSS/Atom syndication feed first
+      const feed = parseRssOrAtomFeed(rawText, currentUrl);
+      if (feed.feedType !== 'none' && feed.items.length > 0) {
+        return {
+          status: 200,
+          data: {
+            kind: 'feed',
+            feedTitle: feed.feedTitle || urlCheck.hostname,
+            feedType: feed.feedType,
+            sourceUrl: currentUrl,
+            canonicalUrl,
+            robotsStatus,
+            complianceNote: `${complianceNote} Parsed ${feed.items.length} ${feed.feedType.toUpperCase()} items.`,
+            collectedAt,
+            items: feed.items,
+          },
+        };
+      }
+
+      // JSON open API endpoint response
+      if (contentType.includes('application/json') || rawText.trim().startsWith('{') || rawText.trim().startsWith('[')) {
+        const cleanJsonText = rawText.slice(0, 12000);
+        return {
+          status: 200,
+          data: {
+            kind: 'document',
+            title: urlCheck.hostname + urlCheck.url.pathname,
+            author: urlCheck.hostname,
+            publishedAt: '',
+            language: 'en',
+            originalText: cleanJsonText,
+            sourceUrl: currentUrl,
+            canonicalUrl,
+            contentHash: computeContentFingerprint(cleanJsonText),
+            robotsStatus,
+            complianceNote: `${complianceNote} Extracted JSON response.`,
+            collectedAt,
+          },
+        };
+      }
+
+      // HTML document extraction respecting meta robots & paywall notices
+      const extracted = extractPlainTextFromHtml(rawText);
+      if (extracted.noindexRestricted) {
+        return {
+          status: 403,
+          data: {
+            error: 'Target document specifies meta robots noindex/noarchive/noai directives; collection declined.',
+            robotsStatus: 'Disallowed by robots.txt' as RobotsPolicyStatus,
+            processingStatus: 'Policy Blocked',
+            gracefulError: true,
+          },
+        };
+      }
+      if (extracted.paywallSuspected) {
+        return {
+          status: 403,
+          data: {
+            error: 'Subscription paywall or login wall detected; automated extraction halted without bypassing.',
+            robotsStatus: 'Auth Required' as RobotsPolicyStatus,
+            processingStatus: 'Policy Blocked',
+            gracefulError: true,
+          },
+        };
+      }
+      if (extracted.originalText.length < 30) {
+        return {
+          status: 422,
+          data: {
+            error: 'No readable public text could be extracted (page may require client-side scripting or portal access).',
+            robotsStatus,
+            processingStatus: 'Unavailable',
+            gracefulError: true,
+          },
+        };
+      }
+
+      return {
+        status: 200,
+        data: {
+          kind: 'document',
+          title: extracted.title || urlCheck.hostname,
+          author: extracted.author || urlCheck.hostname,
+          publishedAt: extracted.publishedAt,
+          language: extracted.language,
+          originalText: extracted.originalText,
+          sourceUrl: currentUrl,
+          canonicalUrl,
+          contentHash: computeContentFingerprint(extracted.originalText),
+          robotsStatus,
+          complianceNote,
+          collectedAt,
+        },
+      };
+    } catch (err) {
+      return {
+        status: 502,
+        data: {
+          error: `Public-source fetch failed: ${err instanceof Error ? err.message : 'Upstream connection unavailable'}`,
+          robotsStatus: 'Unavailable' as RobotsPolicyStatus,
+          processingStatus: 'Unavailable',
+          gracefulError: true,
+        },
+      };
+    }
+  }
+
+  if (method === 'POST' && pathname === '/api/osint/extract') {
+    const title = String(body.title || '').trim();
+    const originalText = String(body.originalText || '').trim().slice(0, 12000);
+    const sourceUrl = String(body.sourceUrl || '').trim();
+    const publishedAt = String(body.publishedAt || '').trim();
+
+    if (originalText.length < 20) {
+      return { status: 400, data: { error: 'At least 20 characters of source text are required for extraction.' } };
+    }
+
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an OSINT documentary extraction assistant for Meridian Desk. Extract ONLY entities, dates/events, and language explicitly present in the provided verbatim source text. Never fabricate citations, URLs, statistics, or claims absent from the source text. Keep extracted facts distinct from analyst interpretation.',
+      `Document Title: ${title || 'Untitled'}\nSource URL: ${sourceUrl}\nPublication Date: ${publishedAt || 'Unrecorded'}\n\nVerbatim Source Text:\n${originalText}\n\nExtract up to 8 named entities, up to 6 dated/sequence events, detected source language, and a concise analytical interpretation caveat clearly separated from the text.`,
+      {
+        type: 'object',
+        properties: {
+          detectedLanguage: { type: 'string' },
+          entities: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                type: { type: 'string', enum: ['Person', 'Organization', 'Location', 'Vessel', 'Domain', 'Event'] },
+                role: { type: 'string' },
+              },
+              required: ['name', 'type', 'role'],
+            },
+          },
+          events: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                date: { type: 'string' },
+                title: { type: 'string' },
+                category: {
+                  type: 'string',
+                  enum: ['Political', 'Economic', 'Diplomatic', 'Infrastructure', 'Security', 'Environmental'],
+                },
+                description: { type: 'string' },
+                location: { type: 'string' },
+              },
+              required: ['date', 'title', 'category', 'description'],
+            },
+          },
+          analystDraftInterpretation: { type: 'string' },
+        },
+        required: ['detectedLanguage', 'entities', 'events', 'analystDraftInterpretation'],
+      },
+      'low'
+    );
+
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        aiModel: 'gemini-helium',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  if (method === 'POST' && pathname === '/api/osint/translate') {
+    const title = String(body.title || '').trim();
+    const originalText = String(body.originalText || '').trim().slice(0, 12000);
+    const targetLanguage = String(body.targetLanguage || 'English').trim();
+
+    if (originalText.length < 5) {
+      return { status: 400, data: { error: 'Source text must be at least 5 characters to translate.' } };
+    }
+
+    const result = await runStructuredAi(
+      apiKey,
+      `You are a faithful intelligence translation assistant. Translate public-source reporting accurately into ${targetLanguage} while preserving proper nouns, dates, figures, and caveats verbatim without embellishing or adding external claims.`,
+      `Title: ${title}\nText:\n${originalText}`,
+      {
+        type: 'object',
+        properties: {
+          detectedLanguage: { type: 'string' },
+          translatedTitle: { type: 'string' },
+          translatedText: { type: 'string' },
+        },
+        required: ['detectedLanguage', 'translatedTitle', 'translatedText'],
+      },
+      'minimal'
+    );
+
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        targetLanguage,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        aiModel: 'gemini-helium',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  if (method === 'POST' && pathname === '/api/osint/compare') {
+    const records = Array.isArray(body.records) ? body.records.slice(0, 6) : [];
+    if (records.length < 2) {
+      return { status: 400, data: { error: 'Select at least 2 OSINT records to run cross-source comparison.' } };
+    }
+
+    const serialized = records
+      .map((r: Record<string, unknown>) =>
+        `ID: ${r.id} | Layer: ${r.sourceLayer} | Source: ${r.sourceName} | Published: ${r.publishedAt || 'Unrecorded'} | Title: ${r.title}\nText: ${String(r.originalText || '').slice(0, 900)}`
+      )
+      .join('\n---\n');
+
+    const result = await runStructuredAi(
+      apiKey,
+      'You are an OSINT cross-source comparison analyst for Meridian Desk. Compare ONLY the supplied public records. Clearly contrast Primary Sources vs Secondary Reporting, highlight factual agreements vs unresolved contradictions/divergences, cite exact supplied IDs, and never fabricate outside data.',
+      `Compare these collected public-source records:\n\n${serialized}`,
+      {
+        type: 'object',
+        properties: {
+          convergenceSummary: { type: 'string' },
+          agreements: { type: 'array', items: { type: 'string' } },
+          divergences: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                topic: { type: 'string' },
+                primaryClaim: { type: 'string' },
+                secondaryClaim: { type: 'string' },
+                severity: { type: 'string', enum: ['High', 'Moderate'] },
+              },
+              required: ['topic', 'primaryClaim', 'secondaryClaim', 'severity'],
+            },
+          },
+          corroborationGap: { type: 'string' },
+        },
+        required: ['convergenceSummary', 'agreements', 'divergences', 'corroborationGap'],
+      },
+      'low'
+    );
+
+    if (!result.ok) return { status: result.status, data: { error: result.error } };
+    return {
+      status: 200,
+      data: {
+        ...result.data,
+        aiDraft: true,
+        reviewStatus: 'Pending Human Review',
+        aiModel: 'gemini-helium',
+        generatedAt: formatIstDateTime(new Date()),
+      },
+    };
+  }
+
+  // GET /api/geoint/country-stats?iso3=IND — Live World Bank macro-economic & social stats for any country
+  if (method === 'GET' && pathname === '/api/geoint/country-stats') {
+    const rawIso = String(query.iso3 || '').trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(rawIso)) {
+      return { status: 400, data: { error: 'Invalid ISO-3 country code. Expected 3 uppercase letters.' } };
+    }
+
+    const cacheKey = `wb-country-stats::${rawIso}`;
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) {
+      return { status: 200, data: cached };
+    }
+
+    const indicators = [
+      { key: 'gdpUsd', code: 'NY.GDP.MKTP.CD' },
+      { key: 'gdpPerCapitaUsd', code: 'NY.GDP.PCAP.CD' },
+      { key: 'population', code: 'SP.POP.TOTL' },
+      { key: 'lifeExpectancyYrs', code: 'SP.DYN.LE00.IN' },
+      { key: 'inflationPct', code: 'FP.CPI.TOTL.ZG' },
+      { key: 'internetUsersPct', code: 'IT.NET.USER.ZS' },
+      { key: 'electricityAccessPct', code: 'EG.ELC.ACCS.ZS' },
+      { key: 'unemploymentPct', code: 'SL.UEM.TOTL.ZS' },
+      { key: 'literacyPct', code: 'SE.ADT.LITR.ZS' },
+    ] as const;
+
+    const results = await Promise.all(
+      indicators.map(async (ind) => {
+        try {
+          const url = `https://api.worldbank.org/v2/country/${rawIso}/indicator/${ind.code}?format=json&mrv=1`;
+          const res = await fetch(url, { signal: AbortSignal.timeout(9000) });
+          if (!res.ok) return [ind.key, null] as const;
+          const json = (await res.json()) as unknown;
+          if (!Array.isArray(json) || !Array.isArray(json[1]) || json[1].length === 0) {
+            return [ind.key, null] as const;
+          }
+          const latest = json[1][0] as { value?: number | null; date?: string };
+          if (typeof latest?.value !== 'number' || !Number.isFinite(latest.value)) {
+            return [ind.key, null] as const;
+          }
+          return [ind.key, { value: latest.value, year: String(latest.date || '') }] as const;
+        } catch {
+          return [ind.key, null] as const;
+        }
+      })
+    );
+
+    const payload: Record<string, unknown> = {
+      iso3: rawIso,
+      fetchedAt: new Date().toISOString(),
+      source: 'World Bank Open Data API (v2)',
+    };
+    for (const [k, v] of results) {
+      payload[k] = v;
+    }
+
+    setCachedAiJson(cacheKey, payload, 60 * 60 * 1000);
+    return { status: 200, data: payload };
+  }
+
+  // GET /api/rail/station-board?stationId=ch-zurich-hb — Live station departure/arrival board (no mock live data)
+  if (method === 'GET' && pathname === '/api/rail/station-board') {
+    const stationId = String(query.stationId || '').trim();
+    const station = WORLD_RAIL_STATION_BY_ID[stationId];
+    if (!station) {
+      return { status: 404, data: { error: `Unknown rail stationId: ${stationId}` } };
+    }
+    const cacheKey = `rail-board::${stationId}`;
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+
+    const board = await fetchLiveStationBoard(station);
+    setCachedAiJson(cacheKey, board as unknown as Record<string, unknown>, board.live ? 45 * 1000 : 5 * 60 * 1000);
+    return { status: 200, data: board };
+  }
+
+  // GET /api/rail/nearby-stations?lat=28.64&lng=77.22&radiusKm=18 — Real Overpass API OSM all-rail-types discovery
+  if (method === 'GET' && pathname === '/api/rail/nearby-stations') {
+    const lat = Number(query.lat);
+    const lng = Number(query.lng);
+    const radiusKm = Number(query.radiusKm || 18);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+      return { status: 400, data: { error: 'Valid lat (-90..90) and lng (-180..180) query params are required.' } };
+    }
+    const cacheKey = `rail-osm::${lat.toFixed(2)}::${lng.toFixed(2)}::${Math.round(radiusKm)}`;
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+    try {
+      const result = await fetchNearbyOsmRailStations(lat, lng, radiusKm);
+      setCachedAiJson(cacheKey, result, 30 * 60 * 1000);
+      return { status: 200, data: result };
+    } catch (err) {
+      return {
+        status: 502,
+        data: { error: `Overpass rail query failed: ${err instanceof Error ? err.message : 'network error'}` },
+      };
+    }
+  }
+
+  // GET /api/aviation/airport-board?hubId=egll-lhr — Live ADS-B nearby departures/arrivals/ground + NOAA METAR
+  if (method === 'GET' && pathname === '/api/aviation/airport-board') {
+    const hubId = String(query.hubId || '').trim();
+    const hub = WORLD_AIRLINE_HUB_BY_ID[hubId];
+    if (!hub) {
+      return { status: 404, data: { error: `Unknown airline hubId: ${hubId}` } };
+    }
+    const cacheKey = `air-board::${hubId}`;
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+
+    const board = await fetchAirportLiveBoard(hub);
+    setCachedAiJson(cacheKey, board as unknown as Record<string, unknown>, board.live ? 30 * 1000 : 2 * 60 * 1000);
+    return { status: 200, data: board };
+  }
+
+  // GET /api/aviation/nearby-airports?lat=51.47&lng=-0.45&radiusKm=35 — Real Overpass API OSM airports/heliports/airstrips
+  if (method === 'GET' && pathname === '/api/aviation/nearby-airports') {
+    const lat = Number(query.lat);
+    const lng = Number(query.lng);
+    const radiusKm = Number(query.radiusKm || 35);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+      return { status: 400, data: { error: 'Valid lat (-90..90) and lng (-180..180) query params are required.' } };
+    }
+    const cacheKey = `air-osm::${lat.toFixed(2)}::${lng.toFixed(2)}::${Math.round(radiusKm)}`;
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+    try {
+      const result = await fetchNearbyOsmAirports(lat, lng, radiusKm);
+      setCachedAiJson(cacheKey, result as unknown as Record<string, unknown>, 30 * 60 * 1000);
+      return { status: 200, data: result };
+    } catch (err) {
+      return {
+        status: 502,
+        data: { error: `Overpass aviation query failed: ${err instanceof Error ? err.message : 'network error'}` },
+      };
+    }
+  }
+
   return {
     status: 404,
     data: { error: `API endpoint not found: ${method} ${pathname}` },
@@ -2768,7 +5036,7 @@ function getGeminiClient(rawKey?: string): GoogleGenAI | null {
       apiKey,
       httpOptions: {
         headers: { 'User-Agent': 'aistudio-build' },
-        timeout: 20000,
+        timeout: 32000,
       },
     });
   }
@@ -2842,7 +5110,7 @@ async function runStructuredAi(
   systemInstruction: string,
   prompt: string,
   responseSchema: Record<string, unknown>,
-  thinkingLevel: 'minimal' | 'low' | 'medium' | 'high' = 'minimal',
+  thinkingLevel: 'minimal' | 'low' | 'medium' | 'high' = 'medium',
   cacheTtlMs = 0
 ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number; error: string }> {
   const ai = getGeminiClient(rawKey || undefined);
@@ -2854,7 +5122,7 @@ async function runStructuredAi(
     };
   }
 
-  const cacheKey = cacheTtlMs > 0 ? `${thinkingLevel}::${systemInstruction}::${prompt}` : '';
+  const cacheKey = cacheTtlMs > 0 ? `${MERIDIAN_AI_MODEL}::${thinkingLevel}::${systemInstruction}::${prompt}` : '';
   if (cacheKey) {
     const cached = getCachedAiJson(cacheKey);
     if (cached) {
@@ -2862,42 +5130,64 @@ async function runStructuredAi(
     }
   }
 
-  try {
-    const interaction = await withTimeout(
-      ai.interactions.create({
-        model: 'gemini-helium',
-        input: prompt,
-        system_instruction: `${systemInstruction} Be concise and return JSON immediately.`,
-        generation_config: {
-          thinking_level: thinkingLevel,
-        },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: responseSchema,
-        },
-        store: false,
-      }),
-      18000,
-      'AI request timed out. Please retry.'
-    );
+  const effectiveBaseLevel: 'minimal' | 'low' | 'medium' | 'high' =
+    thinkingLevel === 'high' ? 'medium' : thinkingLevel === 'medium' ? 'low' : thinkingLevel;
 
-    const text = interaction.output_text ? interaction.output_text.trim() : '';
-    if (!text) {
-      return { status: 502, ok: false, error: 'Empty response received from Gemini Helium.' };
-    }
+  let lastStatus = 500;
+  let lastError = 'AI request failed. Please retry.';
 
-    const parsed = JSON.parse(text) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { status: 502, ok: false, error: 'Expected JSON object response from Gemini Helium.' };
+  for (const candidateModel of getOrderedAiModels()) {
+    try {
+      const attemptLevel = normalizeThinkingForModel(candidateModel, effectiveBaseLevel);
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: candidateModel,
+          input: prompt,
+          system_instruction: `${systemInstruction} Be concise and return JSON immediately.`,
+          generation_config: {
+            thinking_level: attemptLevel,
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: responseSchema,
+          },
+          store: false,
+        }),
+        candidateModel === 'gemini-3.5-flash-lite' ? 22000 : 28000,
+        `AI request timed out on ${candidateModel}.`
+      );
+
+      const text = interaction.output_text ? interaction.output_text.trim() : '';
+      if (!text) {
+        lastStatus = 502;
+        lastError = `Empty response received from ${candidateModel}.`;
+        continue;
+      }
+
+      const parsed = JSON.parse(text) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        lastStatus = 502;
+        lastError = `Expected JSON object response from ${candidateModel}.`;
+        continue;
+      }
+      const resultObj = parsed as Record<string, unknown>;
+      if (cacheKey && cacheTtlMs > 0) {
+        setCachedAiJson(cacheKey, resultObj, cacheTtlMs);
+      }
+      return { ok: true, data: resultObj };
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      recordAiModelError(candidateModel, rawMsg);
+      const parsed = extractGeminiError(err);
+      lastStatus = parsed.status;
+      lastError = parsed.message;
+      // Stop retrying immediately on invalid/unauthorized key
+      if (parsed.status === 403) {
+        return { ok: false, status: parsed.status, error: parsed.message };
+      }
     }
-    const resultObj = parsed as Record<string, unknown>;
-    if (cacheKey && cacheTtlMs > 0) {
-      setCachedAiJson(cacheKey, resultObj, cacheTtlMs);
-    }
-    return { ok: true, data: resultObj };
-  } catch (err) {
-    const parsed = extractGeminiError(err);
-    return { ok: false, status: parsed.status, error: parsed.message };
   }
+
+  return { ok: false, status: lastStatus, error: lastError };
 }

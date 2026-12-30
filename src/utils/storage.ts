@@ -56,6 +56,12 @@ export function loadWorkspaceState(): WorkspaceState {
       frameworkScores: Array.isArray(parsed.frameworkScores)
         ? parsed.frameworkScores
         : INITIAL_WORKSPACE_STATE.frameworkScores,
+      investigations: Array.isArray(parsed.investigations)
+        ? parsed.investigations
+        : INITIAL_WORKSPACE_STATE.investigations,
+      osintRecords: Array.isArray(parsed.osintRecords)
+        ? parsed.osintRecords
+        : INITIAL_WORKSPACE_STATE.osintRecords,
     };
   } catch {
     return INITIAL_WORKSPACE_STATE;
