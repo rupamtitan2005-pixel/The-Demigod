@@ -396,3 +396,92 @@ export function computeSensorFrustumBeam(
   };
 }
 
+export interface GaiaDiveCurveSpec {
+  startPos: Vec3Tuple;
+  startTarget: Vec3Tuple;
+  endPos: Vec3Tuple;
+  endTarget: Vec3Tuple;
+  surfaceRadius: number;
+}
+
+function normalizeVec3(v: Vec3Tuple): Vec3Tuple {
+  const len = Math.hypot(v.x, v.y, v.z) || 1;
+  return { x: v.x / len, y: v.y / len, z: v.z / len };
+}
+
+function slerpUnitVec3(a: Vec3Tuple, b: Vec3Tuple, t: number): Vec3Tuple {
+  const dot = Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z));
+  const omega = Math.acos(dot);
+  const sinOmega = Math.sin(omega);
+  if (sinOmega < 1e-5) {
+    return normalizeVec3({
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      z: a.z + (b.z - a.z) * t,
+    });
+  }
+  const k1 = Math.sin((1 - t) * omega) / sinOmega;
+  const k2 = Math.sin(t * omega) / sinOmega;
+  return {
+    x: a.x * k1 + b.x * k2,
+    y: a.y * k1 + b.y * k2,
+    z: a.z * k1 + b.z * k2,
+  };
+}
+
+/**
+ * Evaluates a Gaia-style spherical geodesic S-curve camera pose for t in [0, 1].
+ * Interpolates sub-orbital direction via great-circle slerp and altitude exponentially
+ * so Space -> Mud dives glide smoothly around Earth's curvature without clipping underground.
+ */
+export function computeGaiaDiveFramePose(
+  spec: GaiaDiveCurveSpec,
+  t: number
+): CameraDivePose {
+  const u = Math.max(0, Math.min(1, t));
+  if (u <= 0) {
+    return { position: { ...spec.startPos }, lookAt: { ...spec.startTarget } };
+  }
+  if (u >= 1) {
+    return { position: { ...spec.endPos }, lookAt: { ...spec.endTarget } };
+  }
+
+  // Quintic S-curve for effortless Palantir Gaia ease-in / ease-out
+  const s = u * u * u * (u * (u * 6 - 15) + 10);
+
+  const startR = Math.hypot(spec.startPos.x, spec.startPos.y, spec.startPos.z);
+  const endR = Math.hypot(spec.endPos.x, spec.endPos.y, spec.endPos.z);
+  const startDir = normalizeVec3(spec.startPos);
+  const endDir = normalizeVec3(spec.endPos);
+
+  const camDir = slerpUnitVec3(startDir, endDir, s);
+
+  const altStart = Math.max(0.015, startR - spec.surfaceRadius);
+  const altEnd = Math.max(0.015, endR - spec.surfaceRadius);
+  const alt = Math.exp(Math.log(altStart) * (1 - s) + Math.log(altEnd) * s);
+  const camR = spec.surfaceRadius + alt;
+
+  // LookAt leads onto the target along the surface before final oblique pitch
+  const lookBlend = Math.min(1, s * 1.15);
+  const startTgtLen = Math.hypot(spec.startTarget.x, spec.startTarget.y, spec.startTarget.z);
+  const endTgtLen = Math.hypot(spec.endTarget.x, spec.endTarget.y, spec.endTarget.z);
+  const startTgtDir = startTgtLen > 1 ? normalizeVec3(spec.startTarget) : startDir;
+  const endTgtDir = endTgtLen > 1 ? normalizeVec3(spec.endTarget) : endDir;
+  const tgtDir = slerpUnitVec3(startTgtDir, endTgtDir, lookBlend);
+  const tgtR = startTgtLen * (1 - s) + endTgtLen * s;
+
+  return {
+    position: {
+      x: camDir.x * camR,
+      y: camDir.y * camR,
+      z: camDir.z * camR,
+    },
+    lookAt: {
+      x: tgtDir.x * tgtR,
+      y: tgtDir.y * tgtR,
+      z: tgtDir.z * tgtR,
+    },
+  };
+}
+
+

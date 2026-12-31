@@ -1,4 +1,5 @@
-import { Radar } from 'lucide-react';
+import { useState } from 'react';
+import { ChevronDown, ChevronUp, Radar } from 'lucide-react';
 import type { OpticMode, SensorPassWindow } from '../utils/gothamTaskingEngine';
 
 interface GothamPassRadarInsetProps {
@@ -30,6 +31,7 @@ export function GothamPassRadarInset({
   liveSatCount,
   positionClass = 'top-[3.55rem] right-3',
 }: GothamPassRadarInsetProps) {
+  const [expanded, setExpanded] = useState(false);
   const hasPass = Boolean(activePass && activePass.skyplotArc.length > 0);
   const clampedProg = Math.max(0, Math.min(1, passProgress));
 
@@ -58,82 +60,84 @@ export function GothamPassRadarInset({
   return (
     <div
       aria-label="Live Satellite Look-Angle Skyplot"
-      className={`pointer-events-auto gotham-corner-frame absolute ${positionClass} z-20 w-[166px] rounded-[2px] bg-[#060C18]/92 border border-white/15 shadow-xl p-2 text-slate-100`}
+      className={`pointer-events-auto gotham-corner-frame absolute ${positionClass} z-20 w-[170px] rounded-[2px] bg-[#060C18]/94 border border-white/15 shadow-xl text-slate-100`}
     >
-      <div className="flex items-center justify-between gap-1 pb-1 border-b border-white/10">
-        <span className="inline-flex items-center gap-1 text-[9px] font-mono uppercase tracking-wider text-cyan-300">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full flex items-center justify-between gap-1 px-2 py-1.5 border-b border-white/10 hover:bg-slate-800/60 text-[9.5px] font-mono text-cyan-300"
+      >
+        <span className="inline-flex items-center gap-1 uppercase tracking-wider">
           <Radar className="h-3 w-3 shrink-0" />
-          <span>Live Skyplot</span>
+          <span>Skyplot {activePass ? `(${activePass.platformName})` : ''}</span>
         </span>
-        <span className="text-[8.5px] font-mono text-slate-400">
-          {swarmMode === 'focused'
-            ? 'FOCUS'
-            : swarmMode === 'all' || swarmMode === true
-            ? 'SWARM'
-            : opticMode.slice(0, 3).toUpperCase()}
-        </span>
-      </div>
+        {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+      </button>
 
-      <div className="mt-1.5 flex items-center gap-2">
-        <svg viewBox="0 0 96 96" className="h-[68px] w-[68px] shrink-0" aria-hidden="true">
-          <circle cx="48" cy="48" r="40" fill="#040812" stroke="rgba(148,163,184,0.28)" strokeWidth="1" />
-          <circle cx="48" cy="48" r="26.7" fill="none" stroke="rgba(148,163,184,0.18)" strokeDasharray="2 2" strokeWidth="0.8" />
-          <circle cx="48" cy="48" r="13.3" fill="none" stroke="rgba(148,163,184,0.18)" strokeDasharray="2 2" strokeWidth="0.8" />
-          <line x1="8" y1="48" x2="88" y2="48" stroke="rgba(148,163,184,0.2)" strokeWidth="0.7" />
-          <line x1="48" y1="8" x2="48" y2="88" stroke="rgba(148,163,184,0.2)" strokeWidth="0.7" />
-          <text x="48" y="6.5" textAnchor="middle" fill="#94A3B8" fontSize="6.5" fontFamily="monospace">N</text>
-          <text x="91" y="50" textAnchor="middle" fill="#64748B" fontSize="6" fontFamily="monospace">E</text>
-          <text x="48" y="94.5" textAnchor="middle" fill="#64748B" fontSize="6" fontFamily="monospace">S</text>
-          <text x="4.5" y="50" textAnchor="middle" fill="#64748B" fontSize="6" fontFamily="monospace">W</text>
+      {expanded && (
+        <div className="p-2 space-y-1">
+          <div className="flex items-center gap-2">
+            <svg viewBox="0 0 96 96" className="h-[68px] w-[68px] shrink-0" aria-hidden="true">
+              <circle cx="48" cy="48" r="40" fill="#040812" stroke="rgba(148,163,184,0.28)" strokeWidth="1" />
+              <circle cx="48" cy="48" r="26.7" fill="none" stroke="rgba(148,163,184,0.18)" strokeDasharray="2 2" strokeWidth="0.8" />
+              <circle cx="48" cy="48" r="13.3" fill="none" stroke="rgba(148,163,184,0.18)" strokeDasharray="2 2" strokeWidth="0.8" />
+              <line x1="8" y1="48" x2="88" y2="48" stroke="rgba(148,163,184,0.2)" strokeWidth="0.7" />
+              <line x1="48" y1="8" x2="48" y2="88" stroke="rgba(148,163,184,0.2)" strokeWidth="0.7" />
+              <text x="48" y="6.5" textAnchor="middle" fill="#94A3B8" fontSize="6.5" fontFamily="monospace">N</text>
+              <text x="91" y="50" textAnchor="middle" fill="#64748B" fontSize="6" fontFamily="monospace">E</text>
+              <text x="48" y="94.5" textAnchor="middle" fill="#64748B" fontSize="6" fontFamily="monospace">S</text>
+              <text x="4.5" y="50" textAnchor="middle" fill="#64748B" fontSize="6" fontFamily="monospace">W</text>
 
-          {arcPath && (
-            <path
-              d={arcPath}
-              fill="none"
-              stroke={activePass?.color || '#38BDF8'}
-              strokeWidth="1.6"
-              strokeLinecap="round"
-            />
-          )}
-          {markerPt && (
-            <>
-              <circle cx={markerPt.x} cy={markerPt.y} r="4.5" fill={activePass?.color || '#38BDF8'} opacity="0.28" />
-              <circle cx={markerPt.x} cy={markerPt.y} r="2.2" fill="#FDE047" />
-            </>
-          )}
-        </svg>
+              {arcPath && (
+                <path
+                  d={arcPath}
+                  fill="none"
+                  stroke={activePass?.color || '#38BDF8'}
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                />
+              )}
+              {markerPt && (
+                <>
+                  <circle cx={markerPt.x} cy={markerPt.y} r="4.5" fill={activePass?.color || '#38BDF8'} opacity="0.28" />
+                  <circle cx={markerPt.x} cy={markerPt.y} r="2.2" fill="#FDE047" />
+                </>
+              )}
+            </svg>
 
-        <div className="min-w-0 flex-1 space-y-0.5 text-[8.5px] font-mono">
-          {activePass ? (
-            <>
-              <div className="truncate font-semibold text-slate-100" title={activePass.platformName}>
-                {activePass.platformName}
-              </div>
-              <div className="text-cyan-300">
-                AZ {Math.round(activePass.currentAzDeg)}° · EL {Math.round(activePass.currentElDeg)}°
-              </div>
-              <div className="text-slate-400">
-                {activePass.slantRangeKm} km
-              </div>
-              <div className="text-amber-300">
-                Max EL {Math.round(activePass.maxElevationDeg)}°
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="text-slate-200 font-semibold">
-                {liveSatCount} Sats
-              </div>
-              <div className="text-slate-400">
-                {allPasses.length} Pass{allPasses.length === 1 ? '' : 'es'}
-              </div>
-              <div className="text-slate-500 leading-tight">
-                Task target for skyplot
-              </div>
-            </>
-          )}
+            <div className="min-w-0 flex-1 space-y-0.5 text-[8.5px] font-mono">
+              {activePass ? (
+                <>
+                  <div className="truncate font-semibold text-slate-100" title={activePass.platformName}>
+                    {activePass.platformName}
+                  </div>
+                  <div className="text-cyan-300">
+                    AZ {Math.round(activePass.currentAzDeg)}° · EL {Math.round(activePass.currentElDeg)}°
+                  </div>
+                  <div className="text-slate-400">
+                    {activePass.slantRangeKm} km
+                  </div>
+                  <div className="text-amber-300">
+                    Max EL {Math.round(activePass.maxElevationDeg)}°
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-slate-200 font-semibold">
+                    {liveSatCount} Sats
+                  </div>
+                  <div className="text-slate-400">
+                    {allPasses.length} Pass{allPasses.length === 1 ? '' : 'es'}
+                  </div>
+                  <div className="text-slate-500 leading-tight">
+                    Task target for skyplot
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

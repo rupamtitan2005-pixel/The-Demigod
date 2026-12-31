@@ -4,6 +4,7 @@ import {
   decodeTerrariumElevationMeters,
   latLngToMercatorTile,
   latToMercatorNormY,
+  mercatorTileBounds,
 } from './gaiaTerrainMath';
 import { GLOBE_RADIUS } from './gothamGlobeMath';
 
@@ -17,9 +18,14 @@ export interface GlobalDemDataset {
 
 export interface RegionalPatchMeshData {
   key: string;
+  z: number;
+  bounds: { west: number; east: number; north: number; south: number };
   geometry: THREE.BufferGeometry;
   texture: THREE.CanvasTexture;
+  elevSamples: Float32Array | null;
+  sampleRes: number;
   centerElevM?: number;
+  isOuterFeather?: boolean;
 }
 
 const imagePromiseCache = new Map<string, Promise<HTMLImageElement | null>>();
@@ -173,9 +179,8 @@ export async function loadReprojectedGlobalBasemapCanvas(
 }
 
 /**
- * Loads a 3x3 ring of high-resolution regional Terrarium elevation + imagery tiles
- * centered at (lat, lng) at Mercator zoom z (5..7), producing curved 3D terrain patches
- * flush with the Earth sphere.
+ * Loads a (2*gridRadius+1)x(2*gridRadius+1) ring of high-resolution regional Terrarium elevation + imagery tiles
+ * centered at (lat, lng) at Mercator zoom z, producing curved 3D terrain patches flush with the Earth sphere.
  */
 export async function buildRegionalHdTerrainPatches(
   lat: number,
@@ -185,23 +190,30 @@ export async function buildRegionalHdTerrainPatches(
   exaggeration: number,
   maxAnisotropy: number,
   meshSegments = 40,
-  baseRadius = GLOBE_RADIUS + 0.04
+  baseRadius = GLOBE_RADIUS + 0.04,
+  gridRadius = 1,
+  featherOuterRing = false
 ): Promise<RegionalPatchMeshData[]> {
   const centerTile = latLngToMercatorTile(lat, lng, z);
   const n = 1 << z;
-  const tileCoords: Array<{ x: number; y: number }> = [];
+  const tileCoords: Array<{ x: number; y: number; dx: number; dy: number }> = [];
 
-  for (let dy = -1; dy <= 1; dy++) {
+  for (let dy = -gridRadius; dy <= gridRadius; dy++) {
     const ty = centerTile.y + dy;
     if (ty < 0 || ty >= n) continue;
-    for (let dx = -1; dx <= 1; dx++) {
+    for (let dx = -gridRadius; dx <= gridRadius; dx++) {
       const tx = ((centerTile.x + dx) % n + n) % n;
-      tileCoords.push({ x: tx, y: ty });
+      tileCoords.push({ x: tx, y: ty, dx, dy });
     }
   }
 
+  const smoothstep = (t: number) => {
+    const c = Math.max(0, Math.min(1, t));
+    return c * c * (3 - 2 * c);
+  };
+
   const patches = await Promise.all(
-    tileCoords.map(async ({ x, y }) => {
+    tileCoords.map(async ({ x, y, dx, dy }) => {
       const [demImg, colorImg] = await Promise.all([
         loadTileImage(`/api/geoint/gaia-tiles/terrarium/${z}/${x}/${y}.png`),
         loadTileImage(`/api/geoint/gaia-tiles/${imageryLayer}/${z}/${x}/${y}.png`),
@@ -251,8 +263,37 @@ export async function buildRegionalHdTerrainPatches(
       canvas.width = 256;
       canvas.height = 256;
       const ctx = canvas.getContext('2d');
+      const isOuter =
+        featherOuterRing &&
+        gridRadius >= 1 &&
+        (Math.abs(dx) === gridRadius || Math.abs(dy) === gridRadius);
       if (ctx) {
         ctx.drawImage(colorImg, 0, 0, 256, 256);
+        if (isOuter) {
+          const imgData = ctx.getImageData(0, 0, 256, 256);
+          const d = imgData.data;
+          for (let py = 0; py < 256; py++) {
+            const v = py / 255;
+            const wy =
+              dy === -gridRadius
+                ? smoothstep(v)
+                : dy === gridRadius
+                ? smoothstep(1 - v)
+                : 1;
+            for (let px = 0; px < 256; px++) {
+              const u = px / 255;
+              const wx =
+                dx === -gridRadius
+                  ? smoothstep(u)
+                  : dx === gridRadius
+                  ? smoothstep(1 - u)
+                  : 1;
+              const idx = (py * 256 + px) * 4 + 3;
+              d[idx] = Math.round(d[idx] * wx * wy);
+            }
+          }
+          ctx.putImageData(imgData, 0, 0);
+        }
       }
       const texture = new THREE.CanvasTexture(canvas);
       texture.colorSpace = THREE.SRGBColorSpace;
@@ -267,14 +308,62 @@ export async function buildRegionalHdTerrainPatches(
           ? elevSamples[Math.floor(elevSamples.length / 2)]
           : undefined;
 
+      const bounds = mercatorTileBounds(z, x, y);
       return {
         key: `${imageryLayer}-${z}-${x}-${y}`,
+        z,
+        bounds,
         geometry,
         texture,
+        elevSamples,
+        sampleRes,
         centerElevM,
+        isOuterFeather: isOuter,
       } as RegionalPatchMeshData;
     })
   );
 
   return patches.filter((p): p is RegionalPatchMeshData => p !== null);
+}
+
+/**
+ * Samples real Terrarium DEM height (meters) bilinearly from the highest-zoom loaded tile covering (lat, lng).
+ */
+export function sampleElevationFromPatches(
+  patches: Array<Pick<RegionalPatchMeshData, 'z' | 'bounds' | 'elevSamples' | 'sampleRes'>>,
+  lat: number,
+  lng: number,
+  fallbackMeters = 0
+): number {
+  if (!patches.length) return fallbackMeters;
+  // Prefer highest zoom tile containing (lat, lng)
+  const sorted = [...patches].sort((a, b) => b.z - a.z);
+  for (const p of sorted) {
+    if (!p.elevSamples || p.sampleRes < 2) continue;
+    const { west, east, north, south } = p.bounds;
+    if (lat <= north && lat >= south && lng >= west && lng <= east) {
+      const tx = Math.max(0, Math.min(1, (lng - west) / (east - west || 1)));
+      const ny = latToMercatorNormY(lat);
+      const nyNorth = latToMercatorNormY(north);
+      const nySouth = latToMercatorNormY(south);
+      const ty = Math.max(0, Math.min(1, (ny - nyNorth) / (nySouth - nyNorth || 1)));
+
+      const fx = tx * (p.sampleRes - 1);
+      const fy = ty * (p.sampleRes - 1);
+      const x0 = Math.floor(fx);
+      const y0 = Math.floor(fy);
+      const x1 = Math.min(p.sampleRes - 1, x0 + 1);
+      const y1 = Math.min(p.sampleRes - 1, y0 + 1);
+      const ux = fx - x0;
+      const uy = fy - y0;
+      const h00 = p.elevSamples[y0 * p.sampleRes + x0] || 0;
+      const h10 = p.elevSamples[y0 * p.sampleRes + x1] || 0;
+      const h01 = p.elevSamples[y1 * p.sampleRes + x0] || 0;
+      const h11 = p.elevSamples[y1 * p.sampleRes + x1] || 0;
+      const top = h00 + (h10 - h00) * ux;
+      const bot = h01 + (h11 - h01) * ux;
+      return top + (bot - top) * uy;
+    }
+  }
+  return fallbackMeters;
 }

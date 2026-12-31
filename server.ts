@@ -188,7 +188,7 @@ async function startServer() {
       !GAIA_ALLOWED_LAYERS.has(layer) ||
       !Number.isInteger(z) ||
       z < 0 ||
-      z > 14 ||
+      z > 16 ||
       !Number.isInteger(x) ||
       !Number.isInteger(y)
     ) {

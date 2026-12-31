@@ -161,9 +161,21 @@ export function buildCurvedMercatorTilePatch(
 
       let elevM = 0;
       if (elevSamples && sampleRes >= 2) {
-        const sx = Math.min(sampleRes - 1, Math.max(0, Math.round(tx * (sampleRes - 1))));
-        const sy = Math.min(sampleRes - 1, Math.max(0, Math.round(ty * (sampleRes - 1))));
-        elevM = elevSamples[sy * sampleRes + sx] || 0;
+        const fx = Math.max(0, Math.min(1, tx)) * (sampleRes - 1);
+        const fy = Math.max(0, Math.min(1, ty)) * (sampleRes - 1);
+        const x0 = Math.floor(fx);
+        const y0 = Math.floor(fy);
+        const x1 = Math.min(sampleRes - 1, x0 + 1);
+        const y1 = Math.min(sampleRes - 1, y0 + 1);
+        const ux = fx - x0;
+        const uy = fy - y0;
+        const h00 = elevSamples[y0 * sampleRes + x0] || 0;
+        const h10 = elevSamples[y0 * sampleRes + x1] || 0;
+        const h01 = elevSamples[y1 * sampleRes + x0] || 0;
+        const h11 = elevSamples[y1 * sampleRes + x1] || 0;
+        const top = h00 + (h10 - h00) * ux;
+        const bot = h01 + (h11 - h01) * ux;
+        elevM = top + (bot - top) * uy;
       }
 
       const r = baseRadius + elevationToSceneRadialOffset(elevM, exaggeration);

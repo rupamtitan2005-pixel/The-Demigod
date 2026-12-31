@@ -63,7 +63,7 @@ function parseBuildingHeightMeters(tags?: Record<string, unknown>): {
  */
 export function parseOsmOverpassBuildings(
   rawJson: unknown,
-  maxBuildings = 260
+  maxBuildings = 350
 ): OsmBuildingFootprint[] {
   if (!rawJson || typeof rawJson !== 'object') return [];
   const elements = (rawJson as { elements?: unknown }).elements;
@@ -153,8 +153,8 @@ function pushTriangle(
  */
 export function buildOsmBuildingsGeometryBuffers(
   buildings: OsmBuildingFootprint[],
-  getSurfaceRadius: (lat: number, lng: number) => number = () => GLOBE_RADIUS + 0.28,
-  metersToSceneScale = 0.000035
+  getSurfaceRadius: (lat: number, lng: number) => number = () => GLOBE_RADIUS + 0.08,
+  metersToSceneScale = 0.000042
 ): { positions: Float32Array; normals: Float32Array; triangleCount: number } {
   if (!buildings.length) {
     return {

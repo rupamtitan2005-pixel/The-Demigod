@@ -29,7 +29,7 @@ const VANTAGE_PRESETS: GothamVantagePreset[] = [
   { id: 'wireframe', label: 'Wireframe', subtitle: 'Graticule & rings' },
   { id: 'horizon', label: 'Horizon', subtitle: 'Oblique limb arc' },
   { id: 'aoi_focus', label: 'AOI Focus', subtitle: 'Lock active target' },
-  { id: 'mud_dive', label: 'Space → Mud', subtitle: 'Oblique z13 + OSM 3D' },
+  { id: 'mud_dive', label: 'Space → Mud', subtitle: 'Oblique z15 + OSM 3D' },
 ];
 
 const GROUP_LABEL: Record<GothamLayerTreeItem['group'], string> = {

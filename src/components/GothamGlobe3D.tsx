@@ -56,6 +56,7 @@ import {
   GOTHAM_CAMERA_PRESETS,
   buildGreatCircleArcPoints,
   buildSurfacePolylinePositions,
+  computeGaiaDiveFramePose,
   computeHorizonLimbPose,
   computeObliqueDiveCameraPose,
   computeScaledAltitudeRadius,
@@ -65,6 +66,7 @@ import {
   latLngToVec3,
   sampleGreatCircleArcPoint,
   vec3ToLatLng,
+  type GaiaDiveCurveSpec,
   type WorldBorderGeoJson,
 } from '../utils/gothamGlobeMath';
 import {
@@ -83,8 +85,10 @@ import {
   buildRegionalHdTerrainPatches,
   loadGlobalTerrariumDem,
   loadReprojectedGlobalBasemapCanvas,
+  sampleElevationFromPatches,
   type GaiaBasemapLayer,
   type GlobalDemDataset,
+  type RegionalPatchMeshData,
 } from '../utils/gaiaTileLoader';
 import { toGridLocator } from '../utils/geo';
 import {
@@ -508,6 +512,8 @@ export function GothamGlobe3D({
     camera?: THREE.PerspectiveCamera;
     controls?: OrbitControls;
     globeMesh?: THREE.Mesh;
+    atmoMesh?: THREE.Mesh;
+    starField?: THREE.Points;
     globeGeo?: THREE.SphereGeometry;
     globeBasePositions?: Float32Array;
     globeMat?: THREE.MeshStandardMaterial;
@@ -524,6 +530,7 @@ export function GothamGlobe3D({
     swarmGroup?: THREE.Group;
     coverageWebGroup?: THREE.Group;
     measureGroup?: THREE.Group;
+    eqRing?: THREE.Mesh;
     maxAnisotropy: number;
     isSoftwareGl: boolean;
   }>({ maxAnisotropy: 1, isSoftwareGl: false });
@@ -532,6 +539,18 @@ export function GothamGlobe3D({
   const onEntitySelectedRef = useRef<(entity: GothamEntity | null) => void>(() => {});
   const flyTargetRef = useRef<THREE.Vector3 | null>(null);
   const flyLookAtRef = useRef<THREE.Vector3 | null>(null);
+  const flyDiveRef = useRef<{
+    spec: GaiaDiveCurveSpec;
+    startMs: number;
+    durationMs: number;
+  } | null>(null);
+  const mudPatchesRef = useRef<RegionalPatchMeshData[]>([]);
+  const mudAnimRefs = useRef<{
+    diamond?: THREE.Mesh;
+    diamondDir?: THREE.Vector3;
+    diamondBasePos?: THREE.Vector3;
+    pulseRing?: THREE.Mesh;
+  }>({});
   const linkTracersRef = useRef<ArcTracerSpec[]>([]);
   const taskingTracersRef = useRef<ArcTracerSpec[]>([]);
   const osmCacheRef = useRef<Map<string, OsmBuildingFootprint[]>>(new Map());
@@ -624,15 +643,52 @@ export function GothamGlobe3D({
     replayActiveRef.current = replayActive;
   }, [replayActive]);
 
+  const mudModeRef = useRef(false);
+
   useEffect(() => {
-    const { controls, camera } = sceneRefs.current;
-    if (controls) {
-      controls.minDistance = mudMode ? 0.022 : 110;
+    mudModeRef.current = mudMode;
+    const {
+      controls,
+      camera,
+      scene,
+      globeMesh,
+      atmoMesh,
+      starField,
+      bordersGroup,
+      vectorsGroup,
+      coverageWebGroup,
+      swarmGroup,
+      eqRing,
+    } = sceneRefs.current;
+    if (controls && mudMode) {
+      controls.minDistance = 0.015;
+    } else if (controls && !flyDiveRef.current) {
+      controls.minDistance = 110;
     }
     if (camera) {
-      camera.near = mudMode ? 0.003 : 0.5;
-      camera.updateProjectionMatrix();
+      const nextNear = mudMode ? 0.002 : 0.5;
+      const nextFar = mudMode ? 45 : 2200;
+      if (camera.near !== nextNear || camera.far !== nextFar) {
+        camera.near = nextNear;
+        camera.far = nextFar;
+        camera.updateProjectionMatrix();
+      }
     }
+    if (!flyDiveRef.current && scene) {
+      scene.fog = mudMode ? new THREE.FogExp2('#071222', 5.2) : null;
+      if (scene.background instanceof THREE.Color) {
+        scene.background.set(mudMode ? '#071222' : '#040812');
+      }
+      if (globeMesh) globeMesh.visible = !mudMode;
+      if (atmoMesh) atmoMesh.visible = !mudMode;
+      if (starField) starField.visible = !mudMode;
+      if (bordersGroup) bordersGroup.visible = !mudMode;
+      if (vectorsGroup) vectorsGroup.visible = !mudMode;
+      if (coverageWebGroup) coverageWebGroup.visible = !mudMode;
+      if (swarmGroup) swarmGroup.visible = !mudMode;
+      if (eqRing) eqRing.visible = !mudMode;
+    }
+    requestRenderRef.current();
   }, [mudMode]);
 
   // 1. Fetch free GeoJSON borders + AWS Terrarium 3D DEM + high-density Gaia live swarm ($0)
@@ -1258,8 +1314,9 @@ export function GothamGlobe3D({
     }
     const starGeo = new THREE.BufferGeometry();
     starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-    const starMat = new THREE.PointsMaterial({ color: '#94A3B8', size: 1.5, transparent: true, opacity: 0.55 });
-    scene.add(new THREE.Points(starGeo, starMat));
+    const starMat = new THREE.PointsMaterial({ color: '#94A3B8', size: 1.5, transparent: true, opacity: 0.55, fog: false });
+    const starField = new THREE.Points(starGeo, starMat);
+    scene.add(starField);
 
     // Displaceable high-resolution Earth mesh (160x80 desktop, 120x60 SwiftShader)
     const segsX = isSoftwareGl ? 120 : 160;
@@ -1304,6 +1361,7 @@ export function GothamGlobe3D({
       side: THREE.BackSide,
       transparent: true,
       depthWrite: false,
+      fog: false,
     });
     const atmoMesh = new THREE.Mesh(atmoGeo, atmoMat);
     scene.add(atmoMesh);
@@ -1316,6 +1374,7 @@ export function GothamGlobe3D({
       opacity: 0.14,
       side: THREE.DoubleSide,
       depthWrite: false,
+      fog: false,
     });
     const eqRing = new THREE.Mesh(eqRingGeo, eqRingMat);
     eqRing.rotation.x = Math.PI / 2;
@@ -1350,6 +1409,8 @@ export function GothamGlobe3D({
       camera,
       controls,
       globeMesh,
+      atmoMesh,
+      starField,
       globeGeo,
       globeBasePositions,
       globeMat,
@@ -1366,9 +1427,14 @@ export function GothamGlobe3D({
       swarmGroup,
       coverageWebGroup,
       measureGroup,
+      eqRing,
       maxAnisotropy: maxAniso,
       isSoftwareGl,
     };
+
+    const spaceBgColor = new THREE.Color('#040812');
+    const mudBgColor = new THREE.Color('#071222');
+    const mudFog = new THREE.FogExp2('#071222', 5.2);
 
     let frameId = 0;
     let disposed = false;
@@ -1417,37 +1483,125 @@ export function GothamGlobe3D({
         renderDirty = false;
 
         let needsMore = false;
-        if (flyTargetRef.current) {
-          if (isSoftwareGl) {
-            camera.position.copy(flyTargetRef.current);
-            flyTargetRef.current = null;
+        if (flyDiveRef.current) {
+          const dive = flyDiveRef.current;
+          const rawT = isSoftwareGl
+            ? 1
+            : Math.min(1, Math.max(0, (now - dive.startMs) / dive.durationMs));
+          const pose = computeGaiaDiveFramePose(dive.spec, rawT);
+          camera.position.set(pose.position.x, pose.position.y, pose.position.z);
+          controls.target.set(pose.lookAt.x, pose.lookAt.y, pose.lookAt.z);
+          if (rawT >= 1) {
+            flyDiveRef.current = null;
+            controls.minDistance = mudModeRef.current ? 0.015 : 110;
           } else {
-            camera.position.x = THREE.MathUtils.damp(camera.position.x, flyTargetRef.current.x, 5.5, dt);
-            camera.position.y = THREE.MathUtils.damp(camera.position.y, flyTargetRef.current.y, 5.5, dt);
-            camera.position.z = THREE.MathUtils.damp(camera.position.z, flyTargetRef.current.z, 5.5, dt);
-            if (camera.position.distanceTo(flyTargetRef.current) < 0.0015) {
+            needsMore = true;
+          }
+        } else {
+          if (flyTargetRef.current) {
+            if (isSoftwareGl) {
               camera.position.copy(flyTargetRef.current);
               flyTargetRef.current = null;
             } else {
-              needsMore = true;
+              camera.position.x = THREE.MathUtils.damp(camera.position.x, flyTargetRef.current.x, 5.5, dt);
+              camera.position.y = THREE.MathUtils.damp(camera.position.y, flyTargetRef.current.y, 5.5, dt);
+              camera.position.z = THREE.MathUtils.damp(camera.position.z, flyTargetRef.current.z, 5.5, dt);
+              if (camera.position.distanceTo(flyTargetRef.current) < 0.0015) {
+                camera.position.copy(flyTargetRef.current);
+                flyTargetRef.current = null;
+              } else {
+                needsMore = true;
+              }
             }
           }
-        }
-        if (flyLookAtRef.current) {
-          if (isSoftwareGl) {
-            controls.target.copy(flyLookAtRef.current);
-            flyLookAtRef.current = null;
-          } else {
-            controls.target.x = THREE.MathUtils.damp(controls.target.x, flyLookAtRef.current.x, 5.5, dt);
-            controls.target.y = THREE.MathUtils.damp(controls.target.y, flyLookAtRef.current.y, 5.5, dt);
-            controls.target.z = THREE.MathUtils.damp(controls.target.z, flyLookAtRef.current.z, 5.5, dt);
-            if (controls.target.distanceTo(flyLookAtRef.current) < 0.0008) {
+          if (flyLookAtRef.current) {
+            if (isSoftwareGl) {
               controls.target.copy(flyLookAtRef.current);
               flyLookAtRef.current = null;
             } else {
-              needsMore = true;
+              controls.target.x = THREE.MathUtils.damp(controls.target.x, flyLookAtRef.current.x, 5.5, dt);
+              controls.target.y = THREE.MathUtils.damp(controls.target.y, flyLookAtRef.current.y, 5.5, dt);
+              controls.target.z = THREE.MathUtils.damp(controls.target.z, flyLookAtRef.current.z, 5.5, dt);
+              if (controls.target.distanceTo(flyLookAtRef.current) < 0.0008) {
+                controls.target.copy(flyLookAtRef.current);
+                flyLookAtRef.current = null;
+              } else {
+                needsMore = true;
+              }
             }
           }
+        }
+
+        // Smooth altitude-coupled Gaia horizon haze & coarse-sphere handoff during Space ↔ Mud flight
+        const camAlt = camera.position.length() - GLOBE_RADIUS;
+        if (flyDiveRef.current || mudModeRef.current) {
+          const fogBlend =
+            mudModeRef.current && !flyDiveRef.current
+              ? 1
+              : THREE.MathUtils.clamp((0.65 - camAlt) / 0.55, 0, 1);
+          if (fogBlend > 0.01) {
+            mudFog.density = 5.2 * fogBlend;
+            scene.fog = mudFog;
+          } else {
+            scene.fog = null;
+          }
+          if (scene.background instanceof THREE.Color) {
+            scene.background.lerpColors(spaceBgColor, mudBgColor, fogBlend);
+          }
+          const inOrbitalView = !(mudModeRef.current && !flyDiveRef.current) && camAlt > 0.42;
+          globeMesh.visible = inOrbitalView;
+          atmoMesh.visible = inOrbitalView;
+          starField.visible = inOrbitalView;
+          bordersGroup.visible = inOrbitalView;
+          vectorsGroup.visible = inOrbitalView;
+          coverageWebGroup.visible = inOrbitalView;
+          swarmGroup.visible = inOrbitalView;
+          eqRing.visible = inOrbitalView;
+          const nextNear = camAlt < 0.85 ? 0.002 : 0.5;
+          const nextFar = camAlt < 0.85 ? 45 : 2200;
+          if (camera.near !== nextNear || camera.far !== nextFar) {
+            camera.near = nextNear;
+            camera.far = nextFar;
+            camera.updateProjectionMatrix();
+          }
+        } else if (scene.fog || !globeMesh.visible || camera.near !== 0.5 || camera.far !== 2200) {
+          scene.fog = null;
+          if (scene.background instanceof THREE.Color) {
+            scene.background.copy(spaceBgColor);
+          }
+          globeMesh.visible = true;
+          atmoMesh.visible = true;
+          starField.visible = true;
+          bordersGroup.visible = true;
+          vectorsGroup.visible = true;
+          coverageWebGroup.visible = true;
+          swarmGroup.visible = true;
+          eqRing.visible = true;
+          if (camera.near !== 0.5 || camera.far !== 2200) {
+            camera.near = 0.5;
+            camera.far = 2200;
+            camera.updateProjectionMatrix();
+          }
+        }
+
+        // Smooth Palantir Gaia beacon spin, hover, & expanding reticle pulse
+        const mAnim = mudAnimRefs.current;
+        if (!isSoftwareGl && (mAnim.diamond || mAnim.pulseRing)) {
+          if (mAnim.diamond && mAnim.diamondDir && mAnim.diamondBasePos) {
+            mAnim.diamond.rotateOnWorldAxis(mAnim.diamondDir, dt * 1.15);
+            const bob = Math.sin(now * 0.0026) * 0.00045;
+            mAnim.diamond.position
+              .copy(mAnim.diamondBasePos)
+              .addScaledVector(mAnim.diamondDir, bob);
+          }
+          if (mAnim.pulseRing) {
+            const cycle = (now * 0.00045) % 1;
+            const ringScale = 1 + cycle * 1.35;
+            mAnim.pulseRing.scale.set(ringScale, ringScale, 1);
+            const ringMat = mAnim.pulseRing.material as THREE.MeshBasicMaterial;
+            ringMat.opacity = (1 - cycle) * 0.72;
+          }
+          needsMore = true;
         }
 
         const animateTracers = !isSoftwareGl || replayActiveRef.current;
@@ -1541,6 +1695,7 @@ export function GothamGlobe3D({
     controls.addEventListener('start', () => {
       flyTargetRef.current = null;
       flyLookAtRef.current = null;
+      flyDiveRef.current = null;
       setReplayActive(false);
     });
     controls.addEventListener('change', () => {
@@ -1720,7 +1875,7 @@ export function GothamGlobe3D({
     requestRenderRef.current();
   }, [demDataset, reliefExagg, surfaceMode]);
 
-  // 6. Lighting mode: Tactical Command vs Real-Time UTC Solar Terminator
+  // 6. Lighting mode: Tactical Command vs Real-Time UTC Solar Terminator vs Local Mud Raking Sun
   useEffect(() => {
     const { sunLight, rimLight, ambientLight } = sceneRefs.current;
     if (!sunLight || !rimLight || !ambientLight) return;
@@ -1732,6 +1887,22 @@ export function GothamGlobe3D({
       sunLight.intensity = 1.52;
       ambientLight.intensity = 0.22;
       rimLight.intensity = 0.34;
+    } else if (mudMode) {
+      const localP = latLngToVec3(hdFocusCoords.lat, hdFocusCoords.lng, 1);
+      const up = new THREE.Vector3(localP.x, localP.y, localP.z).normalize();
+      const east = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), up);
+      if (east.lengthSq() < 1e-6) east.set(1, 0, 0);
+      else east.normalize();
+      const north = new THREE.Vector3().crossVectors(up, east).normalize();
+      const rakingDir = up
+        .clone()
+        .multiplyScalar(220)
+        .addScaledVector(east, 145)
+        .addScaledVector(north, 110);
+      sunLight.position.copy(rakingDir);
+      sunLight.intensity = 1.55;
+      ambientLight.intensity = 0.95;
+      rimLight.intensity = 0.62;
     } else {
       sunLight.position.set(220, 140, 260);
       sunLight.intensity = 1.38;
@@ -1739,7 +1910,7 @@ export function GothamGlobe3D({
       rimLight.intensity = 0.55;
     }
     requestRenderRef.current();
-  }, [utcTerminator]);
+  }, [utcTerminator, mudMode, hdFocusCoords.lat, hdFocusCoords.lng]);
 
   // 7. Update globe surface texture & 3D vector borders
   useEffect(() => {
@@ -1776,6 +1947,7 @@ export function GothamGlobe3D({
 
     if (!hdTerrainEnabled || surfaceMode === 'wireframe' || surfaceMode === 'strategic') {
       disposeGroupChildren(hdPatchesGroup);
+      mudPatchesRef.current = [];
       setHdPatchStatus('idle');
       requestRenderRef.current();
       return;
@@ -1786,78 +1958,131 @@ export function GothamGlobe3D({
     const imageryLayer: GaiaBasemapLayer =
       surfaceMode === 'topo' ? 'topo' : surfaceMode === 'tactical' ? 'dark' : 'satellite';
     const segs = isSoftwareGl ? 28 : 44;
+    const patchExagg = mudMode ? Math.max(0.06, reliefExagg * 0.045) : reliefExagg;
 
     const task = mudMode
       ? Promise.all([
           buildRegionalHdTerrainPatches(
             hdFocusCoords.lat,
             hdFocusCoords.lng,
-            10,
+            9,
             imageryLayer,
-            reliefExagg,
+            patchExagg,
             maxAnisotropy,
-            isSoftwareGl ? 22 : 34,
-            GLOBE_RADIUS + 0.24
+            isSoftwareGl ? 18 : 26,
+            GLOBE_RADIUS + 0.079,
+            1,
+            true
+          ),
+          buildRegionalHdTerrainPatches(
+            hdFocusCoords.lat,
+            hdFocusCoords.lng,
+            13,
+            imageryLayer,
+            patchExagg,
+            maxAnisotropy,
+            isSoftwareGl ? 22 : 32,
+            GLOBE_RADIUS + 0.0805,
+            2,
+            true
           ),
           buildRegionalHdTerrainPatches(
             hdFocusCoords.lat,
             hdFocusCoords.lng,
             hdFocusCoords.zoom,
             imageryLayer,
-            reliefExagg,
+            patchExagg,
             maxAnisotropy,
             segs,
-            GLOBE_RADIUS + 0.28
+            GLOBE_RADIUS + 0.082,
+            2,
+            true
           ),
-        ]).then(([skirt, core]) => ({ skirt, core }))
+        ]).then(([outer, mid, core]) => ({ outer, mid, core }))
       : buildRegionalHdTerrainPatches(
           hdFocusCoords.lat,
           hdFocusCoords.lng,
           hdFocusCoords.zoom,
           imageryLayer,
-          reliefExagg,
+          patchExagg,
           maxAnisotropy,
           segs,
-          GLOBE_RADIUS + 0.04
-        ).then((core) => ({ skirt: [] as typeof core, core }));
+          GLOBE_RADIUS + 0.04,
+          1,
+          false
+        ).then((core) => ({
+          outer: [] as RegionalPatchMeshData[],
+          mid: [] as RegionalPatchMeshData[],
+          core,
+        }));
 
     task
-      .then(({ skirt, core }) => {
+      .then(({ outer, mid, core }) => {
         if (cancelled || !sceneRefs.current.hdPatchesGroup) {
-          for (const p of [...skirt, ...core]) {
+          for (const p of [...outer, ...mid, ...core]) {
             p.geometry.dispose();
             p.texture.dispose();
           }
           return;
         }
         disposeGroupChildren(sceneRefs.current.hdPatchesGroup);
-        for (const p of skirt) {
+        mudPatchesRef.current = [...outer, ...mid, ...core];
+        for (const p of outer) {
+          const feathered = Boolean(p.isOuterFeather);
           const mat = new THREE.MeshStandardMaterial({
             map: p.texture,
-            roughness: 0.82,
-            metalness: 0.06,
+            roughness: 0.88,
+            metalness: 0.04,
+            transparent: feathered,
+            depthWrite: !feathered,
+          });
+          const m = new THREE.Mesh(p.geometry, mat);
+          m.renderOrder = feathered ? 1 : 0;
+          sceneRefs.current.hdPatchesGroup.add(m);
+        }
+        for (const p of mid) {
+          const feathered = Boolean(p.isOuterFeather);
+          const mat = new THREE.MeshStandardMaterial({
+            map: p.texture,
+            roughness: 0.84,
+            metalness: 0.05,
+            transparent: feathered,
+            depthWrite: !feathered,
             polygonOffset: true,
             polygonOffsetFactor: -2,
             polygonOffsetUnits: -2,
           });
-          sceneRefs.current.hdPatchesGroup.add(new THREE.Mesh(p.geometry, mat));
+          const m = new THREE.Mesh(p.geometry, mat);
+          m.renderOrder = feathered ? 3 : 2;
+          sceneRefs.current.hdPatchesGroup.add(m);
         }
         let centerElevM: number | undefined;
         for (const p of core) {
           if (typeof p.centerElevM === 'number') centerElevM = p.centerElevM;
+          const feathered = Boolean(p.isOuterFeather);
           const mat = new THREE.MeshStandardMaterial({
             map: p.texture,
-            roughness: 0.76,
-            metalness: 0.08,
+            roughness: 0.78,
+            metalness: 0.06,
+            transparent: feathered,
+            depthWrite: !feathered,
             polygonOffset: true,
             polygonOffsetFactor: -4,
             polygonOffsetUnits: -4,
           });
-          sceneRefs.current.hdPatchesGroup.add(new THREE.Mesh(p.geometry, mat));
+          const m = new THREE.Mesh(p.geometry, mat);
+          m.renderOrder = feathered ? 5 : 4;
+          sceneRefs.current.hdPatchesGroup.add(m);
         }
-        if (mudMode && typeof centerElevM === 'number') {
+        if (mudMode) {
+          const sampledM = sampleElevationFromPatches(
+            mudPatchesRef.current,
+            hdFocusCoords.lat,
+            hdFocusCoords.lng,
+            centerElevM ?? 0
+          );
           setMudSurfaceRadius(
-            GLOBE_RADIUS + 0.28 + elevationToSceneRadialOffset(centerElevM, reliefExagg)
+            GLOBE_RADIUS + 0.082 + elevationToSceneRadialOffset(sampledM, patchExagg)
           );
         }
         setHdPatchStatus('ready');
@@ -2046,8 +2271,8 @@ export function GothamGlobe3D({
     addInstancedBucket(quakeEntities, new THREE.CylinderGeometry(0.3, 0.7, 1, 8), 1.3 * eScale, 'spike');
     addInstancedBucket(pinEntities, new THREE.CylinderGeometry(0.28, 0.56, 1, 8), 1.2 * eScale, 'spike');
 
-    // Single batched draw-call vertical altitude telemetry drop-stems (Palantir Gaia signature)
-    if (showDropStems) {
+    // Single batched draw-call vertical altitude telemetry drop-stems (hidden in low-altitude Mud Dive)
+    if (showDropStems && !mudMode) {
       const dropEntities = [...aircraftEntities, ...satelliteEntities];
       if (dropEntities.length > 0) {
         const stemCoords = new Float32Array(dropEntities.length * 6);
@@ -2143,37 +2368,47 @@ export function GothamGlobe3D({
       return;
     }
 
+    const patchExagg = mudMode ? Math.max(0.06, reliefExagg * 0.045) : reliefExagg;
     const buffers = buildOsmBuildingsGeometryBuffers(
       osmBuildings,
-      (la: number, ln: number) =>
-        mudSurfaceRadius != null
-          ? mudSurfaceRadius + 0.00015
-          : GLOBE_RADIUS + 0.28 + terrainOffsetAt(la, ln),
-      0.000035
+      (la: number, ln: number) => {
+        if (mudPatchesRef.current.length > 0) {
+          const elevM = sampleElevationFromPatches(mudPatchesRef.current, la, ln, 0);
+          return GLOBE_RADIUS + 0.0825 + elevationToSceneRadialOffset(elevM, patchExagg);
+        }
+        return mudSurfaceRadius != null
+          ? mudSurfaceRadius + 0.00025
+          : GLOBE_RADIUS + 0.0825;
+      },
+      0.000042
     );
     if (buffers.triangleCount > 0) {
       const bGeo = new THREE.BufferGeometry();
       bGeo.setAttribute('position', new THREE.BufferAttribute(buffers.positions, 3));
       bGeo.setAttribute('normal', new THREE.BufferAttribute(buffers.normals, 3));
       const bMat = new THREE.MeshStandardMaterial({
-        color: '#CBD5E1',
-        roughness: 0.68,
-        metalness: 0.18,
+        color: '#1E293B',
+        emissive: '#0B172A',
+        emissiveIntensity: 0.42,
+        roughness: 0.36,
+        metalness: 0.54,
+        transparent: true,
+        opacity: 0.88,
         flatShading: true,
       });
       osmBuildingsGroup.add(new THREE.Mesh(bGeo, bMat));
 
-      const edgeGeo = new THREE.EdgesGeometry(bGeo, 32);
+      const edgeGeo = new THREE.EdgesGeometry(bGeo, 28);
       const edgeMat = new THREE.LineBasicMaterial({
-        color: '#E2E8F0',
+        color: '#38BDF8',
         transparent: true,
-        opacity: 0.35,
+        opacity: 0.72,
       });
       osmBuildingsGroup.add(new THREE.LineSegments(edgeGeo, edgeMat));
     }
 
     requestRenderRef.current();
-  }, [osmBuildings, showOsmBuildings, surfaceMode, terrainOffsetAt, mudSurfaceRadius]);
+  }, [osmBuildings, showOsmBuildings, surfaceMode, mudMode, reliefExagg, mudSurfaceRadius, hdPatchStatus]);
 
   // 11. Draw locked-target red octahedral diamond beacon, ground spotlight disc, range rings & link arcs
   useEffect(() => {
@@ -2181,6 +2416,7 @@ export function GothamGlobe3D({
     if (!linkGroup) return;
     disposeGroupChildren(linkGroup);
     linkTracersRef.current = [];
+    mudAnimRefs.current = {};
 
     if (!selectedEntity) {
       calloutAnchorWorldRef.current = null;
@@ -2188,21 +2424,29 @@ export function GothamGlobe3D({
       return;
     }
 
-    const mudBaseR =
-      (mudSurfaceRadius ??
-        GLOBE_RADIUS + 0.28 + terrainOffsetAt(selectedEntity.lat, selectedEntity.lng)) + 0.00035;
+    const patchExagg = mudMode ? Math.max(0.06, reliefExagg * 0.045) : reliefExagg;
+    const sampledMudR =
+      mudMode && mudPatchesRef.current.length > 0
+        ? GLOBE_RADIUS +
+          0.0825 +
+          elevationToSceneRadialOffset(
+            sampleElevationFromPatches(mudPatchesRef.current, selectedEntity.lat, selectedEntity.lng, 0),
+            patchExagg
+          )
+        : (mudSurfaceRadius ?? GLOBE_RADIUS + 0.0825);
+    const mudBaseR = sampledMudR + 0.00025;
     const activeSurfR = mudMode ? mudBaseR : selectedEntity.surfaceRadius + 0.04;
     const surfP = latLngToVec3(selectedEntity.lat, selectedEntity.lng, activeSurfR);
     const dir = new THREE.Vector3(surfP.x, surfP.y, surfP.z).normalize();
 
-    // Ground spotlight disc + outer crimson target reticle
-    const spotRadius = mudMode ? 0.0042 : 2.1;
+    // Ground spotlight disc + outer crimson target reticle + pulsing outer wave
+    const spotRadius = mudMode ? 0.003 : 2.1;
     const spotGeo = new THREE.CircleGeometry(spotRadius, 32);
     const spotMat = new THREE.MeshBasicMaterial({
       color: '#EF4444',
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: mudMode ? 0.26 : 0.22,
+      opacity: mudMode ? 0.28 : 0.22,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -5,
@@ -2227,9 +2471,24 @@ export function GothamGlobe3D({
     ringMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
     linkGroup.add(ringMesh);
 
+    const pulseGeo = new THREE.RingGeometry(spotRadius * 1.18, spotRadius * 1.32, 32);
+    const pulseMat = new THREE.MeshBasicMaterial({
+      color: '#EF4444',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -5,
+    });
+    const pulseMesh = new THREE.Mesh(pulseGeo, pulseMat);
+    pulseMesh.position.set(surfP.x, surfP.y, surfP.z);
+    pulseMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+    linkGroup.add(pulseMesh);
+
     // Vertical hairline stem + hovering 3D Red Octahedral Target Diamond Beacon
     const beaconRadius = mudMode
-      ? mudBaseR + 0.0068
+      ? mudBaseR + 0.0052
       : Math.max(selectedEntity.radius + 1.2, selectedEntity.surfaceRadius + 3.8);
     const beaconP = latLngToVec3(selectedEntity.lat, selectedEntity.lng, beaconRadius);
     calloutAnchorWorldRef.current = new THREE.Vector3(beaconP.x, beaconP.y, beaconP.z);
@@ -2241,28 +2500,34 @@ export function GothamGlobe3D({
     linkGroup.add(
       new THREE.Line(
         stemGeo,
-        new THREE.LineBasicMaterial({ color: '#F87171', transparent: true, opacity: 0.88 })
+        new THREE.LineBasicMaterial({ color: '#F87171', transparent: true, opacity: 0.9 })
       )
     );
 
-    const diamondGeo = new THREE.OctahedronGeometry(mudMode ? 0.0018 : 1.05, 0);
+    const diamondGeo = new THREE.OctahedronGeometry(mudMode ? 0.0014 : 1.05, 0);
     diamondGeo.scale(1, 1.55, 1);
     const diamondMat = new THREE.MeshStandardMaterial({
       color: '#EF4444',
       emissive: '#991B1B',
-      emissiveIntensity: 0.78,
-      roughness: 0.26,
-      metalness: 0.32,
+      emissiveIntensity: 0.85,
+      roughness: 0.24,
+      metalness: 0.35,
     });
     const diamondMesh = new THREE.Mesh(diamondGeo, diamondMat);
     diamondMesh.position.set(beaconP.x, beaconP.y, beaconP.z);
     diamondMesh.quaternion.setFromUnitVectors(_up, dir);
     linkGroup.add(diamondMesh);
+    mudAnimRefs.current = {
+      diamond: diamondMesh,
+      diamondDir: dir.clone(),
+      diamondBasePos: new THREE.Vector3(beaconP.x, beaconP.y, beaconP.z),
+      pulseRing: pulseMesh,
+    };
 
     const rangeRadiiKm = mudMode
       ? [
-          { km: 0.5, color: '#F87171', opacity: 0.82 },
-          { km: 1.5, color: '#22D3EE', opacity: 0.48 },
+          { km: 0.25, color: '#F87171', opacity: 0.84 },
+          { km: 0.75, color: '#22D3EE', opacity: 0.52 },
         ]
       : [
           { km: 100, color: '#22D3EE', opacity: 0.82 },
@@ -2276,7 +2541,16 @@ export function GothamGlobe3D({
         rr.km,
         GLOBE_RADIUS + 0.45,
         64,
-        (la, ln) => (mudMode ? mudBaseR : GLOBE_RADIUS + terrainOffsetAt(la, ln) + 0.45)
+        (la, ln) => {
+          if (mudMode) {
+            if (mudPatchesRef.current.length > 0) {
+              const eM = sampleElevationFromPatches(mudPatchesRef.current, la, ln, 0);
+              return GLOBE_RADIUS + 0.0827 + elevationToSceneRadialOffset(eM, patchExagg);
+            }
+            return mudBaseR;
+          }
+          return GLOBE_RADIUS + terrainOffsetAt(la, ln) + 0.45;
+        }
       );
       const cGeo = new THREE.BufferGeometry();
       cGeo.setAttribute('position', new THREE.BufferAttribute(segs, 3));
@@ -2285,7 +2559,7 @@ export function GothamGlobe3D({
       );
     }
 
-    if (showArcs && selectedEntity.links?.length) {
+    if (showArcs && selectedEntity.links?.length && !mudMode) {
       const tracers: ArcTracerSpec[] = [];
       for (let i = 0; i < selectedEntity.links.length; i++) {
         const lnk = selectedEntity.links[i];
@@ -2307,7 +2581,7 @@ export function GothamGlobe3D({
         );
 
         const tracerMesh = new THREE.Mesh(
-          new THREE.SphereGeometry(mudMode ? 0.0012 : 0.55, 8, 8),
+          new THREE.SphereGeometry(0.55, 8, 8),
           new THREE.MeshBasicMaterial({ color: lnk.color || '#7DD3FC' })
         );
         linkGroup.add(tracerMesh);
@@ -2326,7 +2600,7 @@ export function GothamGlobe3D({
     }
 
     requestRenderRef.current();
-  }, [selectedEntity, showArcs, terrainOffsetAt, mudMode, mudSurfaceRadius]);
+  }, [selectedEntity, showArcs, terrainOffsetAt, mudMode, mudSurfaceRadius, reliefExagg, hdPatchStatus]);
 
   // 12. Geodesic Measure Caliper rendering
   useEffect(() => {
@@ -2824,14 +3098,16 @@ export function GothamGlobe3D({
     const rawElevM = demDataset
       ? sampleEquirectangularHeight(demDataset.elevMeters, demDataset.width, demDataset.height, lat, lng)
       : 0;
-    const approxSurfR = GLOBE_RADIUS + 0.28 + elevationToSceneRadialOffset(rawElevM, reliefExagg);
+    const patchExagg = Math.max(0.06, reliefExagg * 0.045);
+    const approxSurfR = GLOBE_RADIUS + 0.082 + elevationToSceneRadialOffset(rawElevM, patchExagg);
     setMudSurfaceRadius(approxSurfR);
-    const pose = computeObliqueDiveCameraPose(lat, lng, approxSurfR, 0.075, 0.042, 205);
+    const pose = computeObliqueDiveCameraPose(lat, lng, approxSurfR, 0.048, 0.024, 205);
     if (sceneRefs.current.controls) {
-      sceneRefs.current.controls.minDistance = 0.022;
+      sceneRefs.current.controls.minDistance = 0.015;
     }
     if (sceneRefs.current.camera) {
-      sceneRefs.current.camera.near = 0.003;
+      sceneRefs.current.camera.near = 0.002;
+      sceneRefs.current.camera.far = 45;
       sceneRefs.current.camera.updateProjectionMatrix();
     }
     setMudMode(true);
@@ -2839,9 +3115,28 @@ export function GothamGlobe3D({
     if (surfaceMode === 'wireframe' || surfaceMode === 'strategic') {
       setSurfaceMode('satellite');
     }
-    flyTargetRef.current = new THREE.Vector3(pose.position.x, pose.position.y, pose.position.z);
-    flyLookAtRef.current = new THREE.Vector3(pose.lookAt.x, pose.lookAt.y, pose.lookAt.z);
-    setHdFocusCoords({ lat, lng, zoom: 13 });
+
+    const cam = sceneRefs.current.camera;
+    const ctrl = sceneRefs.current.controls;
+    if (cam && ctrl) {
+      flyTargetRef.current = null;
+      flyLookAtRef.current = null;
+      flyDiveRef.current = {
+        spec: {
+          startPos: { x: cam.position.x, y: cam.position.y, z: cam.position.z },
+          startTarget: { x: ctrl.target.x, y: ctrl.target.y, z: ctrl.target.z },
+          endPos: pose.position,
+          endTarget: pose.lookAt,
+          surfaceRadius: approxSurfR,
+        },
+        startMs: performance.now(),
+        durationMs: 3000,
+      };
+    } else {
+      flyTargetRef.current = new THREE.Vector3(pose.position.x, pose.position.y, pose.position.z);
+      flyLookAtRef.current = new THREE.Vector3(pose.lookAt.x, pose.lookAt.y, pose.lookAt.z);
+    }
+    setHdFocusCoords({ lat, lng, zoom: 15 });
 
     const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
     const cached = osmCacheRef.current.get(key);
@@ -2850,7 +3145,7 @@ export function GothamGlobe3D({
       setOsmStatus('ready');
     } else {
       setOsmStatus('loading');
-      fetch(`/api/geoint/osm-buildings?lat=${lat.toFixed(5)}&lng=${lng.toFixed(5)}&radiusM=1200`)
+      fetch(`/api/geoint/osm-buildings?lat=${lat.toFixed(5)}&lng=${lng.toFixed(5)}&radiusM=1800`)
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           return (await res.json()) as { buildings?: OsmBuildingFootprint[]; unavailable?: boolean };
@@ -2870,8 +3165,8 @@ export function GothamGlobe3D({
     requestRenderRef.current();
     onNotify?.(
       label
-        ? `Space → Mud oblique dive locked on ${label} (z13 + OSM 3D).`
-        : 'Space → Mud oblique dive locked (z13 + OSM 3D).'
+        ? `Space → Mud oblique dive locked on ${label} (z15 + OSM 3D).`
+        : 'Space → Mud oblique dive locked (z15 + OSM 3D).'
     );
   };
 
@@ -2973,21 +3268,43 @@ export function GothamGlobe3D({
   };
 
   const flyToLatLng = (lat: number, lng: number, distance = 165, zoom = 5) => {
+    const wasMud = mudMode;
     if (sceneRefs.current.controls) {
-      sceneRefs.current.controls.minDistance = 110;
+      sceneRefs.current.controls.minDistance = wasMud ? 0.015 : 110;
     }
     if (sceneRefs.current.camera) {
       sceneRefs.current.camera.near = 0.5;
+      sceneRefs.current.camera.far = 2200;
       sceneRefs.current.camera.updateProjectionMatrix();
     }
     setMudMode(false);
     setMudSurfaceRadius(null);
+    mudPatchesRef.current = [];
     setOsmBuildings([]);
     setOsmStatus('idle');
     const p = latLngToVec3(lat, lng, distance);
-    _targetCamPos.set(p.x, p.y, p.z);
-    flyTargetRef.current = _targetCamPos.clone();
-    flyLookAtRef.current = new THREE.Vector3(0, 0, 0);
+    const cam = sceneRefs.current.camera;
+    const ctrl = sceneRefs.current.controls;
+    if (wasMud && cam && ctrl) {
+      flyTargetRef.current = null;
+      flyLookAtRef.current = null;
+      flyDiveRef.current = {
+        spec: {
+          startPos: { x: cam.position.x, y: cam.position.y, z: cam.position.z },
+          startTarget: { x: ctrl.target.x, y: ctrl.target.y, z: ctrl.target.z },
+          endPos: { x: p.x, y: p.y, z: p.z },
+          endTarget: { x: 0, y: 0, z: 0 },
+          surfaceRadius: GLOBE_RADIUS,
+        },
+        startMs: performance.now(),
+        durationMs: 1450,
+      };
+    } else {
+      flyDiveRef.current = null;
+      _targetCamPos.set(p.x, p.y, p.z);
+      flyTargetRef.current = _targetCamPos.clone();
+      flyLookAtRef.current = new THREE.Vector3(0, 0, 0);
+    }
     setHdFocusCoords({ lat, lng, zoom });
     requestRenderRef.current();
   };
@@ -3242,8 +3559,93 @@ export function GothamGlobe3D({
         )}
       </div>
 
+      {/* Palantir Gotham Gaia Professional Defense HUD Overlay (Active during Mud Dive) */}
+      {mudMode && (
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[12] flex flex-col justify-between p-6">
+          {/* Top Defense Banner */}
+          <div className="flex items-center justify-between text-[10px] font-mono text-cyan-400 tracking-widest bg-[#040812]/80 px-3 py-1 border-b border-cyan-500/40">
+            <div className="flex items-center gap-3">
+              <span className="text-red-400 font-bold animate-pulse">● GAIA ACTIVE TARGET INTERSECT</span>
+              <span>LAT {hdFocusCoords.lat.toFixed(4)}° LNG {hdFocusCoords.lng.toFixed(4)}°</span>
+            </div>
+            <div className="text-slate-300">
+              PALANTIR GOTHAM DEFENSE ENGINE // Z{hdFocusCoords.zoom} OSM SURVEYED BUILDINGS
+            </div>
+          </div>
+
+          {/* Center Target Crosshairs */}
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <div className="absolute w-2 h-2 bg-red-500 rounded-full shadow-[0_0_12px_#EF4444]" />
+          </div>
+
+          {/* Bottom Defense Telemetry Ticker */}
+          <div className="flex items-center justify-between text-[9.5px] font-mono text-slate-400 bg-[#040812]/85 px-3 py-1.5 border-t border-cyan-500/30">
+            <div>
+              GRID LOCATOR: <span className="text-cyan-300">{toGridLocator(hdFocusCoords.lat, hdFocusCoords.lng)}</span>
+            </div>
+            <div className="text-red-300 font-bold">
+              CLASSIFIED // RESTRICTED DEFENSE INTERSECT
+            </div>
+            <div>
+              ELEVATION SAMPLING: <span className="text-emerald-300">BILINEAR TERRARIUM DEM (4x)</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Controllable & Dropdown Editable Real OSM Structure & Target Inspector (Mud Mode) */}
+      {mudMode && (
+        <div className="pointer-events-auto absolute top-12 left-3 z-30 w-[min(250px,88vw)] rounded-md bg-[#060C18]/95 border border-cyan-500/50 shadow-2xl p-2 space-y-1.5 text-[9.5px]">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-1 font-mono text-cyan-300 font-bold">
+            <span className="truncate">OSM STRUCTURE INSPECTOR</span>
+            <span className="text-slate-400 text-[8.5px] shrink-0">{osmBuildings.length} bldgs</span>
+          </div>
+
+          <div className="space-y-0.5">
+            <label className="text-[8.5px] text-slate-400 font-mono">Select Surveyed Structure:</label>
+            <select
+              aria-label="Select Surveyed Building or Facility"
+              className="w-full bg-[#0A1324] border border-slate-700 rounded px-1.5 py-0.5 text-[9px] text-slate-200 focus:outline-none focus:border-cyan-400 truncate"
+              onChange={(e) => {
+                const id = Number(e.target.value);
+                const b = osmBuildings.find((item) => item.id === id);
+                if (b && b.ring.length > 0) {
+                  const cLat = b.ring.reduce((acc, p) => acc + p.lat, 0) / b.ring.length;
+                  const cLng = b.ring.reduce((acc, p) => acc + p.lng, 0) / b.ring.length;
+                  flyToLatLng(cLat, cLng, 0.054, 16);
+                  onNotify?.(
+                    `Locked structure ${b.name || `#${b.id}`} (${Math.round(b.heightM)}m height).`
+                  );
+                }
+              }}
+              defaultValue=""
+            >
+              <option value="" disabled>
+                {osmBuildings.length > 0 ? '-- Choose Structure --' : 'Loading footprints...'}
+              </option>
+              {osmBuildings.slice(0, 40).map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name ? `${b.name} (${Math.round(b.heightM)}m)` : `Structure #${b.id} (${Math.round(b.heightM)}m)`}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 pt-0.5">
+            <div className="rounded bg-[#0A1324] p-1 border border-slate-800">
+              <span className="text-[8px] text-slate-400">Source</span>
+              <div className="font-mono text-cyan-200 text-[8.5px] truncate">Overpass API</div>
+            </div>
+            <div className="rounded bg-[#0A1324] p-1 border border-slate-800">
+              <span className="text-[8px] text-slate-400">Mode</span>
+              <div className="font-mono text-emerald-300 text-[8.5px] truncate">Extruded 3D</div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* TOP-RIGHT compact HUD toggle & Return to 2D */}
-      <div className="pointer-events-auto absolute top-3 right-3 z-20 flex items-center gap-1.5">
+      <div className="pointer-events-auto absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1 max-w-[calc(100vw-360px)]">
         <button
           type="button"
           data-testid="layer-tree-toggle"
