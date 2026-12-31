@@ -211,8 +211,9 @@ export function resolveSatelliteTileUrl(params: {
   y: number;
   radarTileTemplate?: string | null;
   now?: Date;
+  dateIso?: string | null;
 }): string {
-  const { feed, zoom, y, radarTileTemplate, now } = params;
+  const { feed, zoom, y, radarTileTemplate, now, dateIso } = params;
   if (feed === 'none' || zoom < 0) return '';
 
   const maxIndex = Math.pow(2, zoom);
@@ -223,6 +224,12 @@ export function resolveSatelliteTileUrl(params: {
 
   // Yesterday UTC ensures complete global daily coverage for NASA GIBS polar-orbit mosaics.
   const latestDay = getUtcDateDaysAgo(1, now);
+  const gibsDay = (() => {
+    if (!dateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return latestDay;
+    if (dateIso > latestDay) return latestDay;
+    if (dateIso < '2012-05-08') return '2012-05-08';
+    return dateIso;
+  })();
 
   switch (feed) {
     case 'esri-world-imagery':
@@ -240,19 +247,19 @@ export function resolveSatelliteTileUrl(params: {
     case 'eox-sentinel2-2024':
       return `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/GoogleMapsCompatible/${zoom}/${y}/${wrapX}.jpg`;
     case 'nasa-viirs-noaa20':
-      return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/${latestDay}/GoogleMapsCompatible_Level9/${zoom}/${y}/${wrapX}.jpg`;
+      return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/${gibsDay}/GoogleMapsCompatible_Level9/${zoom}/${y}/${wrapX}.jpg`;
     case 'nasa-gibs-truecolor':
-      return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/${latestDay}/GoogleMapsCompatible_Level9/${zoom}/${y}/${wrapX}.jpg`;
+      return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/${gibsDay}/GoogleMapsCompatible_Level9/${zoom}/${y}/${wrapX}.jpg`;
     case 'nasa-modis-swir':
-      return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Aqua_CorrectedReflectance_Bands721/default/${latestDay}/GoogleMapsCompatible_Level9/${zoom}/${y}/${wrapX}.jpg`;
+      return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Aqua_CorrectedReflectance_Bands721/default/${gibsDay}/GoogleMapsCompatible_Level9/${zoom}/${y}/${wrapX}.jpg`;
     case 'nasa-black-marble':
       return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/${zoom}/${y}/${wrapX}.png`;
     case 'nasa-blue-marble':
       return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/${zoom}/${y}/${wrapX}.jpeg`;
     case 'viirs-thermal':
-      return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_Thermal_Anomalies_375m_All/default/${latestDay}/GoogleMapsCompatible_Level9/${zoom}/${y}/${wrapX}.png`;
+      return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_Thermal_Anomalies_375m_All/default/${gibsDay}/GoogleMapsCompatible_Level9/${zoom}/${y}/${wrapX}.png`;
     case 'global-clouds':
-      return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_Cloud_Top_Pressure_Day/default/${latestDay}/GoogleMapsCompatible_Level9/${zoom}/${y}/${wrapX}.png`;
+      return `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_Cloud_Top_Pressure_Day/default/${gibsDay}/GoogleMapsCompatible_Level9/${zoom}/${y}/${wrapX}.png`;
     case 'rainviewer-radar':
       if (!radarTileTemplate) return '';
       return radarTileTemplate

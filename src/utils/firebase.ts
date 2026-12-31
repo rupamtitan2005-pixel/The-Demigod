@@ -18,6 +18,7 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   limit,
   onSnapshot,
   orderBy,
@@ -26,6 +27,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  type Firestore,
   type Timestamp,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -55,7 +57,20 @@ import { makeInitials, sanitizeClubMemberDraft } from './club';
 import type { CloudSignalingBridge, RtcPeerPresence, RtcSignalPayload } from './webrtc';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+let firestoreInstance: Firestore;
+try {
+  firestoreInstance = initializeFirestore(
+    app,
+    {
+      experimentalAutoDetectLongPolling: true,
+      ignoreUndefinedProperties: true,
+    },
+    firebaseConfig.firestoreDatabaseId
+  );
+} catch {
+  firestoreInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+export const db = firestoreInstance;
 export const auth = getAuth(app);
 
 export enum OperationType {
@@ -120,15 +135,27 @@ export function handleFirestoreError(
 }
 
 async function testConnection(): Promise<void> {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+  if (navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const code = (error as { code?: string } | null)?.code || '';
+    const msg = error instanceof Error ? error.message : String(error);
+    if (code === 'permission-denied' || code === 'not-found' || code === 'unavailable') {
+      // Expected when signed out (rules deny read) or during transient proxy reconnects
+      return;
+    }
+    if (msg.includes('the client is offline')) {
+      console.warn('Firestore startup check: client is currently offline; retrying automatically when online.');
     }
   }
 }
-void testConnection();
+if (typeof window !== 'undefined') {
+  window.setTimeout(() => {
+    void testConnection();
+  }, 1500);
+}
 
 void getRedirectResult(auth).catch(() => {
   // Ignore redirect cancellation or stale OAuth callback state

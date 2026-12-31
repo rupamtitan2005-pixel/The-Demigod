@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AdvancedMarker,
   APILoadingStatus,
@@ -15,6 +15,7 @@ import {
   Activity,
   ChevronDown,
   Circle as CircleIcon,
+  Clock,
   Compass,
   Crosshair,
   Download,
@@ -29,6 +30,7 @@ import {
   Maximize2,
   Minimize2,
   Navigation,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
@@ -53,8 +55,10 @@ import {
 } from 'lucide-react';
 import type {
   CountryProfile,
+  EntityLink,
   HistoricalObservation,
   IntelCase,
+  IntelEntity,
   MapOverlay,
   MapPin,
   MapPinCategory,
@@ -156,6 +160,22 @@ import {
   AIRLINE_TYPE_BY_ID,
   type WorldAirlineHub,
 } from '../data/globalAllAirlineTypes';
+import { OntologyDropDrawer } from './OntologyDropDrawer';
+import { GeotemporalSliderBar } from './GeotemporalSliderBar';
+import {
+  buildGeotemporalMaritimeBenchmarks,
+  detectVesselLoiteringAnomalies,
+  evaluateConstructionAnomalies,
+  interpolateAssetAtTime,
+  resolveSpatialOntologyEdges,
+  screenPointToLatLng,
+  suggestOntologyRelationship,
+  classifyEntityOntologyGroup,
+  type GeotemporalAnomaly,
+  type GeotemporalMode,
+  type OntologyDragPayload,
+  type SpatialOntologyEdge,
+} from '../utils/geotemporalOntology';
 
 export interface SelectedGisFeatureInfo {
   id: string;
@@ -175,14 +195,25 @@ interface MapWorkspaceProps {
   activeCaseId: string;
   pins: MapPin[];
   overlays: MapOverlay[];
+  entities?: IntelEntity[];
+  links?: EntityLink[];
   historicalObservations?: HistoricalObservation[];
   apiKeyAvailable: boolean;
   quotaExceeded?: boolean;
+  canEditDirectly?: boolean;
   focusRequest?: { lat: number; lng: number; label: string; nonce: number } | null;
   onAddPin: (pin: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'>) => void;
   onDeletePin: (pinId: string) => void;
   onAddOverlay: (overlay: Omit<MapOverlay, 'id'>) => void;
   onDeleteOverlay: (overlayId: string) => void;
+  onAddEntity?: (entity: Omit<IntelEntity, 'id'>) => void;
+  onDeleteEntity?: (entityId: string) => void;
+  onUpdateEntityCoords?: (
+    entityId: string,
+    coords: { lat: number; lng: number; entitySubtype?: string; observedAt?: string }
+  ) => void;
+  onAddLink?: (link: Omit<EntityLink, 'id'>) => void;
+  onDeleteLink?: (linkId: string) => void;
   onAddObservation?: (obs: Omit<HistoricalObservation, 'id'>) => void;
   onDeleteObservation?: (obsId: string) => void;
   onSelectCase: (caseId: string) => void;
@@ -293,6 +324,92 @@ function VectorOverlaysLayer({ overlays }: { overlays: MapOverlay[] }) {
   return null;
 }
 
+function SpatialOntologyAndAnomalyLayer({
+  spatialEdges,
+  anomalies,
+  selectedAnomalyId,
+  onSelectAnomaly,
+  onNotify,
+}: {
+  spatialEdges: SpatialOntologyEdge[];
+  anomalies: GeotemporalAnomaly[];
+  selectedAnomalyId: string | null;
+  onSelectAnomaly: (anomaly: GeotemporalAnomaly) => void;
+  onNotify: (msg: string) => void;
+}) {
+  const map = useMap();
+  const objsRef = useRef<Array<google.maps.Polyline | google.maps.Circle>>([]);
+
+  useEffect(() => {
+    if (!map) return;
+    objsRef.current.forEach((o) => o.setMap(null));
+    objsRef.current = [];
+
+    spatialEdges.forEach((edge) => {
+      const line = new google.maps.Polyline({
+        map,
+        path: [
+          { lat: edge.fromLat, lng: edge.fromLng },
+          { lat: edge.toLat, lng: edge.toLng },
+        ],
+        strokeColor: '#2DD4BF',
+        strokeOpacity: 0,
+        strokeWeight: 2,
+        geodesic: true,
+        clickable: true,
+        icons: [
+          {
+            icon: {
+              path: 'M 0,-1 0,1',
+              strokeOpacity: 0.9,
+              strokeColor: '#2DD4BF',
+              scale: 3,
+            },
+            offset: '0',
+            repeat: '12px',
+          },
+        ],
+        zIndex: 18,
+      });
+      line.addListener('click', () => {
+        onNotify(`${edge.fromName} —[${edge.relationship}]→ ${edge.toName}`);
+      });
+      objsRef.current.push(line);
+    });
+
+    anomalies.forEach((anom) => {
+      const isSelected = anom.id === selectedAnomalyId;
+      const strokeColor = isSelected
+        ? '#FFFFFF'
+        : anom.severity === 'High'
+          ? '#EF4444'
+          : '#F59E0B';
+      const fillColor = anom.severity === 'High' ? '#EF4444' : '#F59E0B';
+      const circle = new google.maps.Circle({
+        map,
+        center: { lat: anom.lat, lng: anom.lng },
+        radius: Math.max(18_000, (anom.dispersionKm ?? 14) * 1000),
+        strokeColor,
+        strokeOpacity: isSelected ? 1 : 0.88,
+        strokeWeight: isSelected ? 3 : 2,
+        fillColor,
+        fillOpacity: isSelected ? 0.28 : 0.14,
+        clickable: true,
+        zIndex: isSelected ? 25 : 19,
+      });
+      circle.addListener('click', () => onSelectAnomaly(anom));
+      objsRef.current.push(circle);
+    });
+
+    return () => {
+      objsRef.current.forEach((o) => o.setMap(null));
+      objsRef.current = [];
+    };
+  }, [map, spatialEdges, anomalies, selectedAnomalyId, onSelectAnomaly, onNotify]);
+
+  return null;
+}
+
 // RealTimeSatelliteFeedId is re-exported from ../utils/satelliteFeeds
 
 export interface LiveEarthquakeItem {
@@ -342,10 +459,12 @@ function RealTimeSatelliteTileLayer({
   feed,
   radarTileTemplate,
   opacity,
+  dateIso,
 }: {
   feed: RealTimeSatelliteFeedId;
   radarTileTemplate?: string | null;
   opacity?: number;
+  dateIso?: string | null;
 }) {
   const map = useMap();
   const layerRef = useRef<google.maps.ImageMapType | null>(null);
@@ -373,6 +492,7 @@ function RealTimeSatelliteTileLayer({
           x: coord.x,
           y: coord.y,
           radarTileTemplate,
+          dateIso,
         }),
       tileSize: new google.maps.Size(256, 256),
       opacity: effectiveOpacity,
@@ -390,7 +510,7 @@ function RealTimeSatelliteTileLayer({
         layerRef.current = null;
       }
     };
-  }, [map, feed, radarTileTemplate, opacity]);
+  }, [map, feed, radarTileTemplate, opacity, dateIso]);
 
   return null;
 }
@@ -1150,14 +1270,22 @@ export function MapWorkspace({
   activeCaseId,
   pins,
   overlays,
+  entities = [],
+  links = [],
   historicalObservations = [],
   apiKeyAvailable,
   quotaExceeded = false,
+  canEditDirectly = false,
   focusRequest,
   onAddPin,
   onDeletePin,
   onAddOverlay,
   onDeleteOverlay,
+  onAddEntity,
+  onDeleteEntity,
+  onUpdateEntityCoords,
+  onAddLink,
+  onDeleteLink,
   onAddObservation,
   onDeleteObservation,
   onSelectCase,
@@ -1298,6 +1426,28 @@ export function MapWorkspace({
   const [radarModeOverride, setRadarModeOverride] = useState(false);
   const [gmpQuotaHit, setGmpQuotaHit] = useState(false);
   const [showTrackingHud, setShowTrackingHud] = useState(false);
+  const [showOntologyDrawer, setShowOntologyDrawer] = useState(false);
+  const [sandboxPins, setSandboxPins] = useState<MapPin[]>([]);
+  const [sandboxEntities, setSandboxEntities] = useState<IntelEntity[]>([]);
+  const [sandboxLinks, setSandboxLinks] = useState<EntityLink[]>([]);
+  const [sandboxCoordsById, setSandboxCoordsById] = useState<
+    Record<string, { lat: number; lng: number; entitySubtype?: string; observedAt?: string }>
+  >({});
+  const activeDragPayloadRef = useRef<OntologyDragPayload | null>(null);
+  const pendingAutoLinkRef = useRef<{
+    name: string;
+    targetEntityId: string;
+    relationship: string;
+  } | null>(null);
+  const [isMapDragOver, setIsMapDragOver] = useState(false);
+  const [geotemporalOpen, setGeotemporalOpen] = useState(false);
+  const [geotemporalMode, setGeotemporalMode] = useState<GeotemporalMode>('track_72h');
+  const [geotemporalAnchorMs] = useState(() => Date.now());
+  const [geotemporalCursorMs, setGeotemporalCursorMs] = useState(() => Date.now() - 18 * 3_600_000);
+  const [geotemporalPlaying, setGeotemporalPlaying] = useState(false);
+  const [geotemporalSpeed, setGeotemporalSpeed] = useState<1 | 4 | 12>(1);
+  const [geotemporalGibsSync, setGeotemporalGibsSync] = useState(false);
+  const [selectedAnomalyId, setSelectedAnomalyId] = useState<string | null>(null);
   const [panelCollapsed, setPanelCollapsed] = useState(true);
   const [activeDropdown, setActiveDropdown] = useState<'none' | 'imagery' | 'tracking' | 'layers' | 'tools'>('none');
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -1814,7 +1964,26 @@ export function MapWorkspace({
     )
   );
 
-  const visiblePins = pins.filter((p) => {
+  const effectiveEntities = useMemo(
+    () =>
+      [...entities, ...sandboxEntities].map((ent) => {
+        const patch = sandboxCoordsById[ent.id];
+        return patch ? { ...ent, ...patch } : ent;
+      }),
+    [entities, sandboxEntities, sandboxCoordsById]
+  );
+
+  const effectiveLinks = useMemo(
+    () => [...links, ...sandboxLinks],
+    [links, sandboxLinks]
+  );
+
+  const allPins = useMemo(
+    () => [...pins, ...sandboxPins],
+    [pins, sandboxPins]
+  );
+
+  const visiblePins = allPins.filter((p) => {
     if (caseFilter !== 'all' && p.caseId !== caseFilter) return false;
     if (layerFilter !== 'all' && p.category !== layerFilter) return false;
     if (layerFilter === 'all' && disabledCategories.has(p.category)) return false;
@@ -1856,11 +2025,363 @@ export function MapWorkspace({
     return true;
   });
 
-  const filteredRealtimeAssets = realtimeAssets.filter((a) =>
+  const effectiveCaseId = caseFilter === 'all' ? activeCaseId : caseFilter;
+  const geotemporalWindowStartMs =
+    geotemporalMode === 'track_72h'
+      ? geotemporalAnchorMs - 72 * 3_600_000
+      : Date.UTC(2016, 0, 1);
+  const geotemporalWindowEndMs =
+    geotemporalMode === 'track_72h'
+      ? geotemporalAnchorMs
+      : Math.min(geotemporalAnchorMs, Date.UTC(2026, 11, 31));
+
+  const geotemporalDateIso = useMemo(() => {
+    if (!geotemporalOpen || geotemporalMode !== 'eo_decade' || !geotemporalGibsSync) {
+      return null;
+    }
+    return new Date(geotemporalCursorMs).toISOString().slice(0, 10);
+  }, [geotemporalOpen, geotemporalMode, geotemporalGibsSync, geotemporalCursorMs]);
+
+  useEffect(() => {
+    if (!geotemporalOpen || !geotemporalPlaying) return;
+    const stepBase = geotemporalMode === 'track_72h' ? 3_600_000 * 1.5 : 86_400_000 * 35;
+    const timer = window.setInterval(() => {
+      setGeotemporalCursorMs((prev) => {
+        const next = prev + stepBase * geotemporalSpeed;
+        if (next >= geotemporalWindowEndMs) {
+          return geotemporalWindowStartMs;
+        }
+        return Math.round(next);
+      });
+    }, 350);
+    return () => window.clearInterval(timer);
+  }, [
+    geotemporalOpen,
+    geotemporalPlaying,
+    geotemporalMode,
+    geotemporalSpeed,
+    geotemporalWindowStartMs,
+    geotemporalWindowEndMs,
+  ]);
+
+  useEffect(() => {
+    const pending = pendingAutoLinkRef.current;
+    if (!pending) return;
+    const match = [...effectiveEntities]
+      .reverse()
+      .find(
+        (e) =>
+          e.id !== pending.targetEntityId &&
+          e.name.trim().toLowerCase() === pending.name.trim().toLowerCase()
+      );
+    if (!match) return;
+    pendingAutoLinkRef.current = null;
+    const alreadyExists = effectiveLinks.some(
+      (l) =>
+        ((l.fromId === match.id && l.toId === pending.targetEntityId) ||
+          (l.fromId === pending.targetEntityId && l.toId === match.id)) &&
+        l.relationship === pending.relationship
+    );
+    if (!alreadyExists) {
+      const linkDraft: Omit<EntityLink, 'id'> = {
+        caseId: effectiveCaseId,
+        fromId: match.id,
+        toId: pending.targetEntityId,
+        relationship: pending.relationship,
+        confidence: 'Assessed',
+        source: 'Drag-and-Drop Ontology Integration',
+        date: nowIstDate(),
+        explanation: `Created by dropping "${match.name}" onto target ontology node.`,
+      };
+      if (canEditDirectly && onAddLink) {
+        onAddLink(linkDraft);
+      } else {
+        setSandboxLinks((prev) => [
+          ...prev,
+          { ...linkDraft, id: `local-lnk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` },
+        ]);
+      }
+    }
+  }, [effectiveEntities, effectiveLinks, effectiveCaseId, canEditDirectly, onAddLink]);
+
+  const handlePlaceOntologyPayload = useCallback(
+    (payload: OntologyDragPayload, coords: { lat: number; lng: number }) => {
+      const lat = Number(coords.lat.toFixed(5));
+      const lng = Number(coords.lng.toFixed(5));
+      const observedAt = geotemporalOpen
+        ? new Date(geotemporalCursorMs).toISOString()
+        : new Date().toISOString();
+
+      const pinDraft: Omit<MapPin, 'id' | 'capturedAt' | 'addedById'> = {
+        caseId: effectiveCaseId,
+        title: payload.label,
+        category: payload.pinCategory,
+        lat,
+        lng,
+        notes: `${payload.notes || 'Ontology object'} [Ontology: ${payload.group.toUpperCase()} / ${payload.entityType}]`,
+        confidence: 'Probable',
+      };
+
+      if (canEditDirectly) {
+        onAddPin(pinDraft);
+      } else {
+        setSandboxPins((prev) => [
+          ...prev,
+          {
+            ...pinDraft,
+            id: `local-pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            capturedAt: observedAt,
+            addedById: CURRENT_AGENT_ID,
+          },
+        ]);
+      }
+
+      if (payload.kind === 'existing-entity' && payload.entityId) {
+        if (canEditDirectly && onUpdateEntityCoords) {
+          onUpdateEntityCoords(payload.entityId, {
+            lat,
+            lng,
+            entitySubtype: payload.group,
+            observedAt,
+          });
+        } else {
+          setSandboxCoordsById((prev) => ({
+            ...prev,
+            [payload.entityId!]: { lat, lng, entitySubtype: payload.group, observedAt },
+          }));
+        }
+        onNotify(`Geolocated "${payload.label}" at ${formatCoordPair(lat, lng)}.`);
+      } else {
+        const entDraft: Omit<IntelEntity, 'id'> = {
+          caseId: effectiveCaseId,
+          name: payload.label,
+          type: payload.entityType,
+          notes: payload.notes || `Dropped onto map (${formatCoordPair(lat, lng)}).`,
+          x: 240 + ((effectiveEntities.length * 73) % 360),
+          y: 160 + ((effectiveEntities.length * 57) % 240),
+          lat,
+          lng,
+          entitySubtype: payload.group,
+          observedAt,
+        };
+        if (canEditDirectly && onAddEntity) {
+          onAddEntity(entDraft);
+        } else {
+          setSandboxEntities((prev) => [
+            ...prev,
+            {
+              ...entDraft,
+              id: `local-ent-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            },
+          ]);
+        }
+        onNotify(
+          `Dropped ${payload.group} entity "${payload.label}" at ${formatCoordPair(lat, lng)}${
+            canEditDirectly ? '.' : ' (session layer).'
+          }`
+        );
+      }
+    },
+    [
+      canEditDirectly,
+      effectiveCaseId,
+      effectiveEntities.length,
+      geotemporalOpen,
+      geotemporalCursorMs,
+      onAddPin,
+      onUpdateEntityCoords,
+      onAddEntity,
+      onNotify,
+    ]
+  );
+
+  const handleLinkOntologyEntities = useCallback(
+    (fromEntityId: string, toEntityId: string, relationship: string) => {
+      if (fromEntityId === toEntityId) return;
+      const fromEnt = effectiveEntities.find((e) => e.id === fromEntityId);
+      const toEnt = effectiveEntities.find((e) => e.id === toEntityId);
+      const linkDraft: Omit<EntityLink, 'id'> = {
+        caseId: effectiveCaseId,
+        fromId: fromEntityId,
+        toId: toEntityId,
+        relationship,
+        confidence: 'Assessed',
+        source: 'GEOINT Ontology Workbench',
+        date: nowIstDate(),
+        explanation: `${fromEnt?.name ?? fromEntityId} ${relationship} ${toEnt?.name ?? toEntityId}`,
+      };
+      if (canEditDirectly && onAddLink) {
+        onAddLink(linkDraft);
+      } else {
+        setSandboxLinks((prev) => [
+          ...prev,
+          {
+            ...linkDraft,
+            id: `local-lnk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          },
+        ]);
+      }
+      onNotify(
+        `Linked "${fromEnt?.name ?? 'Source'}" —[${relationship}]→ "${toEnt?.name ?? 'Target'}"${
+          canEditDirectly ? '.' : ' (session layer).'
+        }`
+      );
+    },
+    [canEditDirectly, effectiveCaseId, effectiveEntities, onAddLink, onNotify]
+  );
+
+  const handleDropArchetypeOnEntity = useCallback(
+    (payload: OntologyDragPayload, targetEntityId: string) => {
+      const target = effectiveEntities.find((e) => e.id === targetEntityId);
+      if (!target) return;
+      const targetPin = allPins.find(
+        (p) =>
+          p.title.trim().toLowerCase() === target.name.trim().toLowerCase() ||
+          p.title.toLowerCase().includes(target.name.trim().toLowerCase())
+      );
+      const baseLat = target.lat ?? targetPin?.lat ?? cameraCenter.lat;
+      const baseLng = target.lng ?? targetPin?.lng ?? cameraCenter.lng;
+      const targetGroup = classifyEntityOntologyGroup(target);
+      const relationship = suggestOntologyRelationship(payload.group, targetGroup);
+
+      pendingAutoLinkRef.current = {
+        name: payload.label,
+        targetEntityId,
+        relationship,
+      };
+      handlePlaceOntologyPayload(payload, {
+        lat: Math.max(-85, Math.min(85, baseLat + 0.08)),
+        lng: baseLng + 0.08,
+      });
+    },
+    [effectiveEntities, allPins, cameraCenter, handlePlaceOntologyPayload]
+  );
+
+  const handleDeleteOntologyEntity = useCallback(
+    (entityId: string) => {
+      if (entityId.startsWith('local-ent-')) {
+        setSandboxEntities((prev) => prev.filter((e) => e.id !== entityId));
+        setSandboxLinks((prev) => prev.filter((l) => l.fromId !== entityId && l.toId !== entityId));
+        onNotify('Removed session ontology entity.');
+        return;
+      }
+      if (canEditDirectly && onDeleteEntity) {
+        onDeleteEntity(entityId);
+      } else {
+        onNotify('Sign in as owner to delete saved workspace entities.');
+      }
+    },
+    [canEditDirectly, onDeleteEntity, onNotify]
+  );
+
+  const handleDeleteOntologyLink = useCallback(
+    (linkId: string) => {
+      if (linkId.startsWith('local-lnk-')) {
+        setSandboxLinks((prev) => prev.filter((l) => l.id !== linkId));
+        onNotify('Removed session relationship link.');
+        return;
+      }
+      if (canEditDirectly && onDeleteLink) {
+        onDeleteLink(linkId);
+      } else {
+        onNotify('Sign in as owner to delete saved workspace links.');
+      }
+    },
+    [canEditDirectly, onDeleteLink, onNotify]
+  );
+
+  const maritimeBenchmarks = useMemo(
+    () => buildGeotemporalMaritimeBenchmarks(geotemporalAnchorMs),
+    [geotemporalAnchorMs]
+  );
+
+  const temporalCandidateAssets = useMemo(() => {
+    if (!geotemporalOpen || geotemporalMode !== 'track_72h') {
+      return realtimeAssets;
+    }
+    const existingIds = new Set(realtimeAssets.map((a) => a.id));
+    const combined = [
+      ...realtimeAssets,
+      ...maritimeBenchmarks.filter((b) => !existingIds.has(b.id)),
+    ];
+    return combined.map((asset) =>
+      interpolateAssetAtTime(
+        asset,
+        geotemporalCursorMs,
+        geotemporalWindowStartMs,
+        geotemporalWindowEndMs
+      )
+    );
+  }, [
+    geotemporalOpen,
+    geotemporalMode,
+    realtimeAssets,
+    maritimeBenchmarks,
+    geotemporalCursorMs,
+    geotemporalWindowStartMs,
+    geotemporalWindowEndMs,
+  ]);
+
+  const filteredRealtimeAssets = temporalCandidateAssets.filter((a) =>
     matchesAssetFilters(a, assetVisibility, telemetryFilters, assetDomainFilter, scopeFilter)
   );
   const anyLiveVisible = Object.values(assetVisibility).some(Boolean);
-  const selectedAsset = realtimeAssets.find((a) => a.id === selectedAssetId) ?? null;
+  const selectedAsset =
+    filteredRealtimeAssets.find((a) => a.id === selectedAssetId) ??
+    realtimeAssets.find((a) => a.id === selectedAssetId) ??
+    null;
+
+  const geotemporalAnomalies = useMemo(() => {
+    if (!geotemporalOpen) return [] as GeotemporalAnomaly[];
+    if (geotemporalMode === 'track_72h') {
+      const existingIds = new Set(realtimeAssets.map((a) => a.id));
+      const pool = [
+        ...realtimeAssets,
+        ...maritimeBenchmarks.filter((b) => !existingIds.has(b.id)),
+      ];
+      return detectVesselLoiteringAnomalies(
+        pool,
+        geotemporalWindowStartMs,
+        geotemporalWindowEndMs
+      );
+    }
+    return evaluateConstructionAnomalies(
+      GLOBAL_CHANGE_DETECTION_SITES,
+      historicalObservations,
+      geotemporalCursorMs
+    );
+  }, [
+    geotemporalOpen,
+    geotemporalMode,
+    realtimeAssets,
+    maritimeBenchmarks,
+    geotemporalWindowStartMs,
+    geotemporalWindowEndMs,
+    historicalObservations,
+    geotemporalCursorMs,
+  ]);
+
+  const handleSelectAnomaly = useCallback(
+    (anom: GeotemporalAnomaly) => {
+      setSelectedAnomalyId(anom.id);
+      setGeotemporalCursorMs(anom.peakMs);
+      setPanTarget({
+        lat: anom.lat,
+        lng: anom.lng,
+        zoom: anom.kind === 'vessel_loitering' ? 8 : 10,
+        nonce: Date.now(),
+      });
+      setCameraCenter({ lat: anom.lat, lng: anom.lng });
+      setCameraZoom(anom.kind === 'vessel_loitering' ? 8 : 10);
+      onNotify(`${anom.title} · ${anom.summary}`);
+    },
+    [onNotify]
+  );
+
+  const spatialEdges = useMemo(
+    () => resolveSpatialOntologyEdges(effectiveEntities, effectiveLinks, visiblePins),
+    [effectiveEntities, effectiveLinks, visiblePins]
+  );
 
   useEffect(() => {
     if (!trackLock || !selectedAsset) return;
@@ -2609,8 +3130,58 @@ export function MapWorkspace({
         </div>
       </div>
 
-      {/* Main Satellite Map Canvas */}
-      <div className="flex-1 relative min-h-[380px] bg-slate-900 overflow-hidden">
+      {/* Main Satellite Map Canvas (Drop target for Ontology Entities) */}
+      <div
+        data-testid="map-drop-canvas"
+        onDragOver={(e) => {
+          const hasOntology =
+            activeDragPayloadRef.current !== null ||
+            e.dataTransfer.types.includes('application/x-meridian-ontology') ||
+            e.dataTransfer.types.includes('text/plain');
+          if (!hasOntology) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          if (!isMapDragOver) setIsMapDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          if (isMapDragOver) setIsMapDragOver(false);
+        }}
+        onDrop={(e) => {
+          setIsMapDragOver(false);
+          const raw =
+            e.dataTransfer.getData('application/x-meridian-ontology') ||
+            e.dataTransfer.getData('text/plain');
+          let payload = activeDragPayloadRef.current;
+          if (raw) {
+            try {
+              payload = JSON.parse(raw) as OntologyDragPayload;
+            } catch {
+              // fallback to ref if non-JSON
+            }
+          }
+          if (!payload || !payload.label) return;
+          e.preventDefault();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const offsetX = e.clientX - rect.left;
+          const offsetY = e.clientY - rect.top;
+          const coords = gotham3dMode
+            ? cameraCenter
+            : screenPointToLatLng(
+                offsetX,
+                offsetY,
+                rect.width,
+                rect.height,
+                cameraCenter,
+                cameraZoom
+              );
+          activeDragPayloadRef.current = null;
+          handlePlaceOntologyPayload(payload, coords);
+        }}
+        className={`flex-1 relative min-h-[380px] bg-slate-900 overflow-hidden ${
+          isMapDragOver ? 'ring-2 ring-inset ring-teal-400' : ''
+        }`}
+      >
         {/* Top Control Bar with Clean Dropdowns & Full Map View Toggle */}
         <div className={`${gotham3dMode ? 'hidden' : 'flex'} absolute top-2 left-2 right-2 z-20 flex-wrap items-center justify-between gap-1 pointer-events-none`} ref={dropdownRef}>
           {/* Left Group: Compact Responsive Control Bar */}
@@ -3656,6 +4227,55 @@ export function MapWorkspace({
               )}
             </div>
 
+            {/* Ontology Drag-and-Drop Integration Workbench Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                setShowOntologyDrawer((v) => !v);
+                setShowLayerMatrix(false);
+                setShowChangeDrawer(false);
+                setActiveDropdown('none');
+              }}
+              title="Drag-and-Drop Ontology Integration Workbench"
+              aria-label="Toggle Ontology Workbench"
+              className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md text-[10px] leading-none font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+                showOntologyDrawer
+                  ? 'bg-teal-700 text-white'
+                  : 'bg-[#0B1220]/95 text-teal-300 border border-[#1E293B] hover:bg-[#162238]'
+              }`}
+            >
+              <Network className="h-3 w-3 shrink-0" />
+              <span>Ontology</span>
+            </button>
+
+            {/* Geotemporal Scrubber & Anomaly Detection Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !geotemporalOpen;
+                setGeotemporalOpen(next);
+                if (next) {
+                  setGeotemporalMode('track_72h');
+                  setGeotemporalCursorMs(geotemporalAnchorMs - 18 * 3_600_000);
+                } else {
+                  setGeotemporalPlaying(false);
+                }
+                setShowLayerMatrix(false);
+                setShowChangeDrawer(false);
+                setActiveDropdown('none');
+              }}
+              title="Geotemporal Time-Slider & Loitering/Construction Anomaly Detection"
+              aria-label="Toggle Geotemporal Time-Slider"
+              className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md text-[10px] leading-none font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+                geotemporalOpen
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-[#0B1220]/95 text-amber-300 border border-[#1E293B] hover:bg-[#162238]'
+              }`}
+            >
+              <Clock className="h-3 w-3 shrink-0" />
+              <span>Geotemporal</span>
+            </button>
+
             {/* Quick Telemetry HUD Drawer Toggle */}
             <button
               type="button"
@@ -3921,6 +4541,19 @@ export function MapWorkspace({
             activeGisLayers={activeGisLayers}
             activeSubLayers={activeSubLayers}
             initialCenter={cameraCenter}
+            ontologyOpen={showOntologyDrawer}
+            geotemporalOpen={geotemporalOpen}
+            onToggleOntology={() => setShowOntologyDrawer((v) => !v)}
+            onToggleGeotemporal={() => {
+              const next = !geotemporalOpen;
+              setGeotemporalOpen(next);
+              if (next) {
+                setGeotemporalMode('track_72h');
+                setGeotemporalCursorMs(geotemporalAnchorMs - 18 * 3_600_000);
+              } else {
+                setGeotemporalPlaying(false);
+              }
+            }}
             onExitTo2D={(focus) => {
               setGotham3dMode(false);
               if (focus) {
@@ -4049,6 +4682,11 @@ export function MapWorkspace({
             routeMode={routeMode}
             satelliteFeed={satelliteFeed}
             radarTileTemplate={radarTileTemplate}
+            dateIso={geotemporalDateIso}
+            spatialEdges={spatialEdges}
+            geotemporalAnomalies={geotemporalAnomalies}
+            selectedAnomalyId={selectedAnomalyId}
+            onSelectAnomaly={handleSelectAnomaly}
             center={cameraCenter}
             zoom={cameraZoom}
             dropMode={dropMode}
@@ -4115,10 +4753,18 @@ export function MapWorkspace({
             >
               <MapCameraSync target={panTarget} onTiltApplied={handleTiltApplied} />
               <VectorOverlaysLayer overlays={visibleOverlays} />
+              <SpatialOntologyAndAnomalyLayer
+                spatialEdges={spatialEdges}
+                anomalies={geotemporalAnomalies}
+                selectedAnomalyId={selectedAnomalyId}
+                onSelectAnomaly={handleSelectAnomaly}
+                onNotify={onNotify}
+              />
               <RealTimeSatelliteTileLayer
                 feed={satelliteFeed}
                 radarTileTemplate={radarTileTemplate}
                 opacity={satelliteOpacity}
+                dateIso={geotemporalDateIso}
               />
               <GisTileOverlaysLayer activeGisLayers={activeGisLayers} activeSubLayers={activeSubLayers} />
               <StrategicRiversLayer
@@ -5570,7 +6216,7 @@ export function MapWorkspace({
         )}
 
         {/* Executive Bottom Coordinate & Telemetry Readout Bar */}
-        <div className={`${gotham3dMode ? 'hidden' : 'hidden sm:flex'} items-center gap-2.5 px-3.5 py-2 bg-[#0B1220]/94 backdrop-blur-md border border-[#1E293B] rounded-xl shadow-lg text-[11px] font-mono text-slate-200 tabular-nums absolute bottom-3 left-3 z-20`}>
+        <div className={`${gotham3dMode || geotemporalOpen ? 'hidden' : 'hidden sm:flex'} items-center gap-2.5 px-3.5 py-2 bg-[#0B1220]/94 backdrop-blur-md border border-[#1E293B] rounded-xl shadow-lg text-[11px] font-mono text-slate-200 tabular-nums absolute bottom-3 left-3 z-20`}>
           <button
             type="button"
             onClick={() => {
@@ -5676,6 +6322,99 @@ export function MapWorkspace({
             onNotify={onNotify}
           />
         )}
+        {/* Drag-and-Drop Ontology Workbench */}
+        <OntologyDropDrawer
+          open={showOntologyDrawer}
+          entities={effectiveEntities}
+          links={effectiveLinks}
+          spatialEdges={spatialEdges}
+          pins={visiblePins}
+          cameraCenter={cameraCenter}
+          sessionSandboxMode={!canEditDirectly}
+          onClose={() => setShowOntologyDrawer(false)}
+          onDragStartPayload={(p) => {
+            activeDragPayloadRef.current = p;
+          }}
+          onPlaceAtCenter={(payload) => handlePlaceOntologyPayload(payload, cameraCenter)}
+          onLinkEntities={handleLinkOntologyEntities}
+          onDropArchetypeOnEntity={handleDropArchetypeOnEntity}
+          onDeleteEntity={handleDeleteOntologyEntity}
+          onDeleteLink={handleDeleteOntologyLink}
+          onFocusCoords={(lat, lng, z) => focusCoords(lat, lng, z ?? 8)}
+        />
+
+        {/* Built-in Geotemporal Time-Slider & Anomaly Detection Bar */}
+        <GeotemporalSliderBar
+          open={geotemporalOpen}
+          mode={geotemporalMode}
+          windowStartMs={geotemporalWindowStartMs}
+          windowEndMs={geotemporalWindowEndMs}
+          cursorMs={geotemporalCursorMs}
+          isPlaying={geotemporalPlaying}
+          playbackSpeed={geotemporalSpeed}
+          anomalies={geotemporalAnomalies}
+          selectedAnomalyId={selectedAnomalyId}
+          gibsSyncActive={geotemporalGibsSync}
+          onClose={() => {
+            setGeotemporalPlaying(false);
+            setGeotemporalOpen(false);
+          }}
+          onChangeMode={(nextMode) => {
+            setGeotemporalPlaying(false);
+            setGeotemporalMode(nextMode);
+            setSelectedAnomalyId(null);
+            if (nextMode === 'track_72h') {
+              setGeotemporalCursorMs(geotemporalAnchorMs - 18 * 3_600_000);
+            } else {
+              setGeotemporalCursorMs(Date.UTC(2023, 5, 15));
+            }
+          }}
+          onChangeCursorMs={(ms) => setGeotemporalCursorMs(ms)}
+          onTogglePlay={() => setGeotemporalPlaying((p) => !p)}
+          onCycleSpeed={() =>
+            setGeotemporalSpeed((s) => (s === 1 ? 4 : s === 4 ? 12 : 1))
+          }
+          onResetToPresent={() => {
+            setGeotemporalPlaying(false);
+            setGeotemporalCursorMs(geotemporalWindowEndMs);
+          }}
+          onToggleGibsSync={() => {
+            const next = !geotemporalGibsSync;
+            setGeotemporalGibsSync(next);
+            if (next && satelliteFeed === 'none') {
+              setSatelliteFeed('nasa-gibs-truecolor');
+              onNotify('Enabled NASA GIBS historical imagery sync (Terra MODIS True Color).');
+            } else {
+              onNotify(
+                next
+                  ? 'NASA GIBS imagery date synced to time-slider cursor.'
+                  : 'NASA GIBS historical date sync disabled.'
+              );
+            }
+          }}
+          onSelectAnomaly={(anom) => {
+            setSelectedAnomalyId(anom.id);
+            setGeotemporalCursorMs(anom.peakMs);
+            focusCoords(anom.lat, anom.lng, anom.kind === 'vessel_loitering' ? 8 : 10);
+            onNotify(`${anom.title}: ${anom.summary}`);
+          }}
+          onPinAnomaly={(anom) => {
+            handlePlaceOntologyPayload(
+              {
+                kind: 'archetype',
+                archetypeId:
+                  anom.kind === 'vessel_loitering' ? 'event-anomaly' : 'event-construction',
+                label: anom.title,
+                group: 'event',
+                entityType: 'Event',
+                pinCategory: anom.kind === 'vessel_loitering' ? 'Maritime' : 'Observation',
+                defaultRelation: 'OBSERVED_AT',
+                notes: `${anom.summary} [Source: ${anom.source}]`,
+              },
+              { lat: anom.lat, lng: anom.lng }
+            );
+          }}
+        />
       </div>
     </div>
   );

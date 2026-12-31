@@ -153,6 +153,10 @@ interface GothamGlobe3DProps {
   activeGisLayers: string[];
   activeSubLayers: string[];
   initialCenter: { lat: number; lng: number };
+  ontologyOpen?: boolean;
+  geotemporalOpen?: boolean;
+  onToggleOntology?: () => void;
+  onToggleGeotemporal?: () => void;
   onExitTo2D: (focus?: { lat: number; lng: number; zoom?: number }) => void;
   onSelectAsset: (asset: RealTimeAsset) => void;
   onSelectPin: (pinId: string) => void;
@@ -398,6 +402,10 @@ export function GothamGlobe3D({
   activeGisLayers,
   activeSubLayers,
   initialCenter,
+  ontologyOpen,
+  geotemporalOpen,
+  onToggleOntology,
+  onToggleGeotemporal,
   onExitTo2D,
   onSelectAsset,
   onSelectPin,
@@ -2046,11 +2054,41 @@ export function GothamGlobe3D({
 
       {/* TOP-RIGHT compact HUD toggle & Return to 2D */}
       <div className="pointer-events-auto absolute top-3 right-3 z-20 flex items-center gap-1.5">
+        {onToggleOntology && (
+          <button
+            type="button"
+            onClick={onToggleOntology}
+            aria-pressed={Boolean(ontologyOpen)}
+            aria-label="Toggle 3D Ontology Workbench"
+            className={`px-2 py-1 rounded-md border text-[10px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              ontologyOpen
+                ? 'bg-teal-700 border-teal-400 text-white'
+                : 'bg-[#060C18]/92 hover:bg-[#0D1A2E] border-slate-700 text-teal-300'
+            }`}
+          >
+            Ontology
+          </button>
+        )}
+        {onToggleGeotemporal && (
+          <button
+            type="button"
+            onClick={onToggleGeotemporal}
+            aria-pressed={Boolean(geotemporalOpen)}
+            aria-label="Toggle 3D Geotemporal Scrubber"
+            className={`px-2 py-1 rounded-md border text-[10px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              geotemporalOpen
+                ? 'bg-amber-600 border-amber-400 text-white'
+                : 'bg-[#060C18]/92 hover:bg-[#0D1A2E] border-slate-700 text-amber-300'
+            }`}
+          >
+            Geotemporal
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setDockOpen((v) => !v)}
           title="Hide or show bottom command dock (Shortcut: H)"
-          className="px-2 py-1 rounded-md bg-[#060C18]/92 hover:bg-[#0D1A2E] border border-slate-700 text-[10px] font-semibold text-slate-200"
+          className="px-2 py-1 rounded-md bg-[#060C18]/92 hover:bg-[#0D1A2E] border border-slate-700 text-[10px] font-semibold text-slate-200 whitespace-nowrap shrink-0"
         >
           {dockOpen ? 'Hide HUD (H)' : 'Show HUD (H)'}
         </button>
@@ -2058,7 +2096,7 @@ export function GothamGlobe3D({
           type="button"
           onClick={() => onExitTo2D()}
           aria-label="Return to 2D GEOINT Map"
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-950 hover:bg-cyan-900 border border-cyan-400/60 text-[10px] font-bold text-cyan-100"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-950 hover:bg-cyan-900 border border-cyan-400/60 text-[10px] font-bold text-cyan-100 whitespace-nowrap shrink-0"
         >
           <MapIcon className="h-3 w-3 shrink-0" />
           <span>← 2D Map</span>
@@ -2189,7 +2227,7 @@ export function GothamGlobe3D({
       )}
 
       {/* UNIFIED COLLAPSIBLE BOTTOM GAIA COMMAND DOCK */}
-      <div className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center w-[min(1060px,96vw)]">
+      <div className={`${geotemporalOpen ? 'hidden' : 'flex'} pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex-col items-center w-[min(1060px,96vw)]`}>
         <button
           type="button"
           onClick={() => setDockOpen((v) => !v)}

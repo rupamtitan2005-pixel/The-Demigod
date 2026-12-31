@@ -423,6 +423,10 @@ export interface IntelEntity {
   notes: string;
   x: number;
   y: number;
+  lat?: number;
+  lng?: number;
+  entitySubtype?: string;
+  observedAt?: string;
 }
 
 export interface EntityLink {

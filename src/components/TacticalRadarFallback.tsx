@@ -29,6 +29,7 @@ import { WORLD_COUNTRIES, type WorldCountryRecord } from '../data/worldCountries
 import { WORLD_RAIL_STATIONS, RAIL_TYPE_BY_ID, type WorldRailStation } from '../data/globalAllRailTypes';
 import { WORLD_AIRLINE_HUBS, AIRLINE_TYPE_BY_ID, type WorldAirlineHub } from '../data/globalAllAirlineTypes';
 import type { SelectedGisFeatureInfo } from './MapWorkspace';
+import type { GeotemporalAnomaly, SpatialOntologyEdge } from '../utils/geotemporalOntology';
 
 interface TacticalRadarFallbackProps {
   assets: RealTimeAsset[];
@@ -53,6 +54,11 @@ interface TacticalRadarFallbackProps {
   routeMode: LiveRouteDisplayMode;
   satelliteFeed: RealTimeSatelliteFeedId;
   radarTileTemplate: string | null;
+  dateIso?: string | null;
+  spatialEdges?: SpatialOntologyEdge[];
+  geotemporalAnomalies?: GeotemporalAnomaly[];
+  selectedAnomalyId?: string | null;
+  onSelectAnomaly?: (anomaly: GeotemporalAnomaly) => void;
   center: { lat: number; lng: number };
   zoom: number;
   dropMode: boolean;
@@ -131,6 +137,11 @@ export function TacticalRadarFallback({
   routeMode,
   satelliteFeed,
   radarTileTemplate,
+  dateIso,
+  spatialEdges = [],
+  geotemporalAnomalies = [],
+  selectedAnomalyId,
+  onSelectAnomaly,
   center,
   zoom,
   dropMode,
@@ -236,6 +247,7 @@ export function TacticalRadarFallback({
                 x: wrappedTx,
                 y: ty,
                 radarTileTemplate,
+                dateIso,
               })
             : undefined;
         tiles.push({
@@ -250,7 +262,7 @@ export function TacticalRadarFallback({
       }
     }
     return tiles;
-  }, [baseStyle, centerWorldX, centerWorldY, clampedZoom, radarTileTemplate, satelliteFeed, showRailLines, size.height, size.width]);
+  }, [baseStyle, centerWorldX, centerWorldY, clampedZoom, dateIso, radarTileTemplate, satelliteFeed, showRailLines, size.height, size.width]);
 
   const graticuleLines = useMemo(() => {
     const step = clampedZoom >= 6 ? 10 : clampedZoom >= 4 ? 15 : 30;
@@ -1023,6 +1035,79 @@ export function TacticalRadarFallback({
                   {asset.callsign}
                 </text>
               )}
+            </g>
+          );
+        })}
+
+        {/* Spatial Ontology Graph Relationship Edges */}
+        {spatialEdges.map((edge) => {
+          const p1 = projectPoint(edge.fromLat, edge.fromLng);
+          const p2 = projectPoint(edge.toLat, edge.toLng);
+          const midX = (p1.x + p2.x) / 2;
+          const midY = (p1.y + p2.y) / 2;
+          return (
+            <g key={`radar-edge-${edge.linkId}`} className="pointer-events-none">
+              <line
+                x1={p1.x}
+                y1={p1.y}
+                x2={p2.x}
+                y2={p2.y}
+                stroke="#14B8A6"
+                strokeWidth={1.8}
+                strokeDasharray="6 4"
+                strokeOpacity={0.9}
+              />
+              <circle cx={p1.x} cy={p1.y} r={4} fill="#14B8A6" stroke="#FFFFFF" strokeWidth={1} />
+              <circle cx={p2.x} cy={p2.y} r={4} fill="#14B8A6" stroke="#FFFFFF" strokeWidth={1} />
+              <text
+                x={midX}
+                y={midY - 4}
+                textAnchor="middle"
+                fill="#5EEAD4"
+                fontSize={9}
+                fontWeight="bold"
+                fontFamily="monospace"
+              >
+                {edge.relationship}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Geotemporal Vessel Loitering & Construction Anomaly Dwell Rings */}
+        {geotemporalAnomalies.map((anom) => {
+          const p = projectPoint(anom.lat, anom.lng);
+          if (p.x < -40 || p.x > size.width + 40 || p.y < -40 || p.y > size.height + 40) return null;
+          const isSel = anom.id === selectedAnomalyId;
+          const stroke = anom.kind === 'vessel_loitering' ? '#EF4444' : '#F59E0B';
+          return (
+            <g
+              key={`radar-anom-${anom.id}`}
+              transform={`translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)})`}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onSelectAnomaly?.(anom);
+              }}
+              className="cursor-pointer"
+            >
+              <circle
+                r={isSel ? 24 : 18}
+                fill={stroke}
+                fillOpacity={isSel ? 0.2 : 0.1}
+                stroke={stroke}
+                strokeWidth={isSel ? 2.2 : 1.4}
+                strokeDasharray="4 3"
+              />
+              <text
+                y={-22}
+                textAnchor="middle"
+                fill={stroke}
+                fontSize={9}
+                fontWeight="bold"
+                fontFamily="monospace"
+              >
+                {anom.kind === 'vessel_loitering' ? 'LOITER' : 'CHANGE'}
+              </text>
             </g>
           );
         })}

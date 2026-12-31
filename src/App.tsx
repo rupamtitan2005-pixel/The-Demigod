@@ -1334,6 +1334,26 @@ export default function App() {
     }));
   };
 
+  const handleUpdateEntityCoords = (
+    entityId: string,
+    coords: { lat: number; lng: number; entitySubtype?: string; observedAt?: string }
+  ) => {
+    setState((prev) => ({
+      ...prev,
+      entities: prev.entities.map((e) =>
+        e.id === entityId
+          ? {
+              ...e,
+              lat: coords.lat,
+              lng: coords.lng,
+              ...(coords.entitySubtype ? { entitySubtype: coords.entitySubtype } : {}),
+              ...(coords.observedAt ? { observedAt: coords.observedAt } : {}),
+            }
+          : e
+      ),
+    }));
+  };
+
   const execDeleteEntity = (id: string) => {
     setState((prev) => ({
       ...prev,
@@ -3316,14 +3336,22 @@ export default function App() {
                   activeCaseId={activeCase?.id ?? ''}
                   pins={state.pins}
                   overlays={state.overlays}
+                  entities={state.entities}
+                  links={state.links}
                   historicalObservations={state.historicalObservations ?? []}
                   apiKeyAvailable={Boolean(MAPS_API_KEY)}
                   quotaExceeded={quotaExceeded}
+                  canEditDirectly={isOwnerUser(user)}
                   focusRequest={mapFocusRequest}
                   onAddPin={handleAddPin}
                   onDeletePin={handleDeletePin}
                   onAddOverlay={handleAddOverlay}
                   onDeleteOverlay={handleDeleteOverlay}
+                  onAddEntity={handleAddEntity}
+                  onDeleteEntity={handleDeleteEntity}
+                  onUpdateEntityCoords={handleUpdateEntityCoords}
+                  onAddLink={handleAddLink}
+                  onDeleteLink={handleDeleteLink}
                   onAddObservation={handleAddObservation}
                   onDeleteObservation={handleDeleteObservation}
                   onSelectCase={(id) => setState((prev) => ({ ...prev, activeCaseId: id }))}
