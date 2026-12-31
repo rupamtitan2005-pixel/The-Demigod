@@ -20,7 +20,7 @@ import {
 } from './rtcSignaling';
 import { formatIstDateTime, nowIstDate } from '../src/utils/time';
 import { classifyFlightScope, type TravelScope } from '../src/utils/telemetry';
-import { GLOBAL_RAIL_CORRIDORS, interpolateCorridorPosition } from '../src/data/globalRailCatalog';
+import { GLOBAL_RAIL_CORRIDORS } from '../src/data/globalRailCatalog';
 import { WORLD_RAIL_STATION_BY_ID } from '../src/data/globalAllRailTypes';
 import { fetchLiveStationBoard, fetchNearbyOsmRailStations } from './railLiveFeeds';
 import { WORLD_AIRLINE_HUB_BY_ID } from '../src/data/globalAllAirlineTypes';
@@ -36,6 +36,7 @@ import {
   validatePublicHttpUrl,
 } from '../src/utils/publicOsint';
 import type { PublicOsintSourceType, RobotsPolicyStatus, SourceOriginLayer } from '../src/types/intel';
+import { parseOsmOverpassBuildings } from '../src/utils/osmBuildings';
 
 export const PERMISSIONS_POLICY_HEADER =
   'camera=(self), microphone=(self), geolocation=(self), display-capture=(self), autoplay=(self), clipboard-write=(self)';
@@ -1349,269 +1350,10 @@ export async function handleApiRequest({
       feedStatus.satellites = 'unavailable';
     }
 
-    // Global Strategic Maritime Chokepoint & Unclassified Submarine Reference Corridors
     const refTime = new Date().toISOString();
-    const refTracks: LiveTrackRecord[] = [
-      {
-        id: 'ref-gibraltar',
-        callsign: 'GIBRALTAR STRAIT CHOKEPOINT',
-        type: 'vessel',
-        lat: 35.9606,
-        lng: -5.3596,
-        heading: 85,
-        speedKnots: 14,
-        altitudeMeters: 0,
-        originCountry: 'International Waters',
-        organization: 'Strategic Maritime Transit Corridor',
-        routeLabel: 'Atlantic -> Mediterranean Gateway (Ref Lane)',
-        etaUtc: new Date((nowUnix + 7200) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Meridian Reference Corridor',
-        verifiedLive: false,
-        status: 'Reference Lane',
-        path: [
-          { lat: 35.95, lng: -5.6, timestamp: refTime },
-          { lat: 35.96, lng: -5.36, timestamp: refTime },
-          { lat: 36.0, lng: -5.1, timestamp: refTime },
-        ],
-      },
-      {
-        id: 'ref-malacca',
-        callsign: 'MALACCA STRAIT CHOKEPOINT',
-        type: 'vessel',
-        lat: 1.432,
-        lng: 103.342,
-        heading: 120,
-        speedKnots: 16,
-        altitudeMeters: 0,
-        originCountry: 'International Waters',
-        organization: 'Indo-Pacific Container Corridor',
-        routeLabel: 'Indian Ocean -> South China Sea (Ref Lane)',
-        etaUtc: new Date((nowUnix + 7200) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Meridian Reference Corridor',
-        verifiedLive: false,
-        status: 'Reference Lane',
-        path: [
-          { lat: 1.2, lng: 103.0, timestamp: refTime },
-          { lat: 1.43, lng: 103.34, timestamp: refTime },
-          { lat: 1.6, lng: 103.7, timestamp: refTime },
-        ],
-      },
-      {
-        id: 'ref-hormuz',
-        callsign: 'STRAIT OF HORMUZ',
-        type: 'vessel',
-        lat: 26.5667,
-        lng: 56.25,
-        heading: 45,
-        speedKnots: 12,
-        altitudeMeters: 0,
-        originCountry: 'Persian Gulf',
-        organization: 'Energy Transit Chokepoint',
-        routeLabel: 'Arabian Gulf Crude Export Lane (Ref Lane)',
-        etaUtc: new Date((nowUnix + 7200) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Meridian Reference Corridor',
-        verifiedLive: false,
-        status: 'Reference Lane',
-        path: [
-          { lat: 26.3, lng: 56.0, timestamp: refTime },
-          { lat: 26.56, lng: 56.25, timestamp: refTime },
-          { lat: 26.8, lng: 56.5, timestamp: refTime },
-        ],
-      },
-      {
-        id: 'ref-suez',
-        callsign: 'SUEZ CANAL TRANSIT',
-        type: 'vessel',
-        lat: 30.5852,
-        lng: 32.326,
-        heading: 350,
-        speedKnots: 9,
-        altitudeMeters: 0,
-        originCountry: 'Egypt',
-        organization: 'Red Sea / Mediterranean Canal Link',
-        routeLabel: 'Port Said -> Suez Convoy Lane (Ref Lane)',
-        etaUtc: new Date((nowUnix + 7200) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Meridian Reference Corridor',
-        verifiedLive: false,
-        status: 'Reference Lane',
-        path: [
-          { lat: 30.0, lng: 32.5, timestamp: refTime },
-          { lat: 30.58, lng: 32.32, timestamp: refTime },
-          { lat: 31.2, lng: 32.3, timestamp: refTime },
-        ],
-      },
-      {
-        id: 'ref-bab',
-        callsign: 'BAB EL-MANDEB',
-        type: 'vessel',
-        lat: 12.5833,
-        lng: 43.3333,
-        heading: 330,
-        speedKnots: 15,
-        altitudeMeters: 0,
-        originCountry: 'Red Sea Gateway',
-        organization: 'Southern Red Sea Chokepoint',
-        routeLabel: 'Gulf of Aden -> Red Sea Corridor (Ref Lane)',
-        etaUtc: new Date((nowUnix + 7200) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Meridian Reference Corridor',
-        verifiedLive: false,
-        status: 'Reference Lane',
-        path: [
-          { lat: 12.3, lng: 43.5, timestamp: refTime },
-          { lat: 12.58, lng: 43.33, timestamp: refTime },
-          { lat: 12.9, lng: 43.1, timestamp: refTime },
-        ],
-      },
-      {
-        id: 'sub-north-atlantic',
-        callsign: 'GIUK GAP PATROL ZONE (UNCLASSIFIED REF)',
-        type: 'submarine',
-        lat: 52.5,
-        lng: -25.2,
-        heading: 190,
-        speedKnots: 22,
-        altitudeMeters: -250,
-        originCountry: 'North Atlantic (Allied)',
-        organization: 'Unclassified Strategic Subsurface Reference',
-        routeLabel: 'GIUK Gap Subsurface Transit (Public OSINT Reference — Not Live)',
-        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Unclassified Public OSINT Reference',
-        verifiedLive: false,
-        status: 'Unclassified OSINT Ref',
-        path: [
-          { lat: 55.0, lng: -24.0, timestamp: refTime },
-          { lat: 52.5, lng: -25.2, timestamp: refTime },
-          { lat: 50.0, lng: -27.0, timestamp: refTime },
-        ],
-      },
-      {
-        id: 'sub-faslane-uk',
-        callsign: 'HMNB CLYDE / FASLANE APPROACH (REF)',
-        type: 'submarine',
-        lat: 55.82,
-        lng: -5.18,
-        heading: 225,
-        speedKnots: 12,
-        altitudeMeters: -120,
-        originCountry: 'United Kingdom',
-        organization: 'Publicly Documented Naval Base Approach',
-        routeLabel: 'Firth of Clyde -> North Atlantic (Unclassified Ref)',
-        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Unclassified Public OSINT Reference',
-        verifiedLive: false,
-        status: 'Public Base Approach Ref',
-        path: [
-          { lat: 56.07, lng: -4.82, timestamp: refTime },
-          { lat: 55.82, lng: -5.18, timestamp: refTime },
-          { lat: 55.45, lng: -6.1, timestamp: refTime },
-        ],
-      },
-      {
-        id: 'sub-norfolk-us',
-        callsign: 'NORFOLK / KINGS BAY TRANSIT (REF)',
-        type: 'submarine',
-        lat: 34.4,
-        lng: -74.6,
-        heading: 95,
-        speedKnots: 18,
-        altitudeMeters: -220,
-        originCountry: 'United States',
-        organization: 'Publicly Documented Western Atlantic Corridor',
-        routeLabel: 'US East Coast -> Open Atlantic (Unclassified Ref)',
-        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Unclassified Public OSINT Reference',
-        verifiedLive: false,
-        status: 'Public Base Approach Ref',
-        path: [
-          { lat: 36.95, lng: -76.33, timestamp: refTime },
-          { lat: 34.4, lng: -74.6, timestamp: refTime },
-          { lat: 33.8, lng: -71.5, timestamp: refTime },
-        ],
-      },
-      {
-        id: 'sub-guam-indopac',
-        callsign: 'PHILIPPINE SEA / GUAM APPROACH (REF)',
-        type: 'submarine',
-        lat: 13.45,
-        lng: 142.8,
-        heading: 265,
-        speedKnots: 20,
-        altitudeMeters: -280,
-        originCountry: 'Indo-Pacific (Public Ref)',
-        organization: 'Publicly Documented Western Pacific Naval Hub',
-        routeLabel: 'Apra Harbor / Guam -> Philippine Sea (Unclassified Ref)',
-        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Unclassified Public OSINT Reference',
-        verifiedLive: false,
-        status: 'Public Base Approach Ref',
-        path: [
-          { lat: 13.44, lng: 144.65, timestamp: refTime },
-          { lat: 13.45, lng: 142.8, timestamp: refTime },
-          { lat: 13.2, lng: 140.4, timestamp: refTime },
-        ],
-      },
-      {
-        id: 'sub-karwar-in',
-        callsign: 'INS KADAMBA / ARABIAN SEA APPROACH (REF)',
-        type: 'submarine',
-        lat: 14.55,
-        lng: 72.9,
-        heading: 255,
-        speedKnots: 15,
-        altitudeMeters: -180,
-        originCountry: 'India',
-        organization: 'Publicly Documented Western Naval Command Base',
-        routeLabel: 'Karwar Base -> Arabian Sea (Unclassified Ref)',
-        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Unclassified Public OSINT Reference',
-        verifiedLive: false,
-        status: 'Public Base Approach Ref',
-        path: [
-          { lat: 14.79, lng: 74.12, timestamp: refTime },
-          { lat: 14.55, lng: 72.9, timestamp: refTime },
-          { lat: 14.1, lng: 71.2, timestamp: refTime },
-        ],
-      },
-      {
-        id: 'sub-med-ionian',
-        callsign: 'IONIAN / EAST MED STRATEGIC TRANSIT (REF)',
-        type: 'submarine',
-        lat: 36.2,
-        lng: 19.4,
-        heading: 105,
-        speedKnots: 16,
-        altitudeMeters: -240,
-        originCountry: 'Mediterranean Sea',
-        organization: 'Unclassified Deep-Water Transit Reference',
-        routeLabel: 'Sicily Strait -> Eastern Mediterranean (Unclassified Ref)',
-        etaUtc: new Date((nowUnix + 14400) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Unclassified Public OSINT Reference',
-        verifiedLive: false,
-        status: 'Unclassified OSINT Ref',
-        path: [
-          { lat: 36.8, lng: 16.5, timestamp: refTime },
-          { lat: 36.2, lng: 19.4, timestamp: refTime },
-          { lat: 35.6, lng: 22.8, timestamp: refTime },
-        ],
-      },
-    ];
+    orgCounts.referenceCorridors = 0;
 
-    tracks.push(...refTracks);
-    orgCounts.referenceCorridors = refTracks.length;
-    feedStatus.referenceCorridors = 'reference lanes active';
-
-    // Parse Live GPS Trains (Fintraffic Digitraffic Finland Rail) + Global Domestic & International Rail Corridors
+    // Parse Live GPS Trains (Fintraffic Digitraffic Finland Rail — real live GPS only)
     const freshLiveTrains: LiveTrackRecord[] = [];
     if (finRailRes.status === 'ok' && Array.isArray(finRailRes.json)) {
       try {
@@ -1662,39 +1404,6 @@ export async function handleApiRequest({
       }
     }
 
-    const globalCorridorTrains: LiveTrackRecord[] = GLOBAL_RAIL_CORRIDORS.map((corridor) => {
-      const pos = interpolateCorridorPosition(corridor, nowUnix);
-      const speedKt = Math.round(corridor.speedKmh / 1.852);
-      return {
-        id: `trn-${corridor.id}`,
-        callsign: `${corridor.trainCode}`,
-        type: 'train',
-        lat: pos.lat,
-        lng: pos.lng,
-        heading: pos.heading,
-        speedKnots: speedKt,
-        altitudeMeters: 0,
-        originCountry: corridor.countries.join(' / '),
-        organization: corridor.operator,
-        aircraftOrVesselType: `${corridor.category}${corridor.electrified ? ' · Electric' : ''}${corridor.gauge ? ` · ${corridor.gauge}` : ''}`,
-        origin: pos.fromStation,
-        destination: pos.toStation,
-        scope: corridor.scope,
-        routeLabel: `${corridor.scope === 'international' ? 'INTL RAIL' : 'DOMESTIC RAIL'} · ${corridor.name} (${corridor.speedKmh} km/h)`,
-        etaUtc: new Date((nowUnix + 5400) * 1000).toISOString(),
-        lastContactUtc: refTime,
-        source: 'Global Rail Corridor Catalog (OpenRailwayMap aligned)',
-        verifiedLive: false,
-        status: corridor.scope === 'international' ? 'Intl Corridor' : 'Domestic Corridor',
-        path: corridor.waypoints.map((w) => ({
-          lat: w.lat,
-          lng: w.lng,
-          timestamp: refTime,
-          label: w.station,
-        })),
-      };
-    });
-
     if (!isViewportScan) {
       const liveSet =
         freshLiveTrains.length > 0
@@ -1705,21 +1414,17 @@ export async function handleApiRequest({
       if (freshLiveTrains.length > 0) {
         domainCache.trains = { ts: Date.now(), tracks: freshLiveTrains };
       }
-      const allTrains = [...liveSet, ...globalCorridorTrains];
-      tracks.push(...allTrains);
-      orgCounts.trains = allTrains.length;
-      orgCounts.domesticTrains = allTrains.filter((tr) => tr.scope === 'domestic').length;
-      orgCounts.internationalTrains = allTrains.filter((tr) => tr.scope === 'international').length;
+      tracks.push(...liveSet);
+      orgCounts.trains = liveSet.length;
+      orgCounts.domesticTrains = liveSet.filter((tr) => tr.scope === 'domestic').length;
+      orgCounts.internationalTrains = liveSet.filter((tr) => tr.scope === 'international').length;
       feedStatus.trains =
-        liveSet.length > 0
-          ? `live (${liveSet.length} GPS + ${globalCorridorTrains.length} corridors)`
-          : `corridors (${globalCorridorTrains.length} global routes)`;
+        liveSet.length > 0 ? `live (${liveSet.length} GPS trains)` : 'unavailable';
     } else {
-      tracks.push(...globalCorridorTrains);
-      orgCounts.trains = globalCorridorTrains.length;
-      orgCounts.domesticTrains = globalCorridorTrains.filter((tr) => tr.scope === 'domestic').length;
-      orgCounts.internationalTrains = globalCorridorTrains.filter((tr) => tr.scope === 'international').length;
-      feedStatus.trains = `corridors (${globalCorridorTrains.length} global routes)`;
+      orgCounts.trains = 0;
+      orgCounts.domesticTrains = 0;
+      orgCounts.internationalTrains = 0;
+      feedStatus.trains = 'viewport_mode';
     }
 
     const payload = {
@@ -1727,7 +1432,7 @@ export async function handleApiRequest({
       viewportScan: isViewportScan,
       counts: orgCounts,
       feedStatus,
-      note: 'Aircraft (ADSB.lol / ADSB.fi live with domestic/international classification), Vessels (Fintraffic Digitraffic Marine AIS), Satellites (WhereTheISS NORAD 25544 + NASA/NORAD TLE), and Trains (Fintraffic live GPS rail + global domestic/international rail corridors aligned with OpenRailwayMap tiles).',
+      note: 'Real live telemetry only: Aircraft (ADSB.lol / ADSB.fi live), Vessels (Fintraffic Digitraffic Marine AIS), Satellites (WhereTheISS NORAD 25544 + NASA/NORAD/CelesTrak TLE), and Trains (Fintraffic live GPS rail). Static rail infrastructure corridors remain available on the Rail Corridors GIS layer.',
       tracks,
     };
 
@@ -4878,6 +4583,59 @@ Return JSON object with "fieldsJson" as a JSON-stringified object containing app
       return {
         status: 502,
         data: { error: `Unable to fetch free world borders GeoJSON: ${err instanceof Error ? err.message : 'network error'}` },
+      };
+    }
+  }
+
+  // GET /api/geoint/osm-buildings?lat=51.95&lng=4.05&radiusM=950 — Real surveyed $0 OpenStreetMap building footprints
+  if (method === 'GET' && pathname === '/api/geoint/osm-buildings') {
+    const lat = Number(query.lat);
+    const lng = Number(query.lng);
+    const rawRadius = Number(query.radiusM || 950);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+      return { status: 400, data: { error: 'Valid lat (-90..90) and lng (-180..180) query params are required.' } };
+    }
+    const radiusM = Math.max(250, Math.min(1800, Number.isFinite(rawRadius) ? Math.round(rawRadius) : 950));
+    const cacheKey = `geoint-osm-bldgs::${lat.toFixed(3)}::${lng.toFixed(3)}::${radiusM}`;
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+
+    const overpassQl = `[out:json][timeout:8];way["building"](around:${radiusM},${lat.toFixed(5)},${lng.toFixed(5)});out geom 260;`;
+    try {
+      const resp = await fetch('https://overpass-api.de/api/interpreter', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          'User-Agent': 'MeridianDesk-GeoResearch/2.0',
+        },
+        body: `data=${encodeURIComponent(overpassQl)}`,
+        signal: AbortSignal.timeout(9000),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const rawJson = (await resp.json()) as unknown;
+      const buildings = parseOsmOverpassBuildings(rawJson, 260);
+      const payload = {
+        lat,
+        lng,
+        radiusM,
+        count: buildings.length,
+        buildings,
+        source: 'OpenStreetMap Overpass API ($0 Surveyed Footprints)',
+      };
+      setCachedAiJson(cacheKey, payload as unknown as Record<string, unknown>, 15 * 60 * 1000);
+      return { status: 200, data: payload };
+    } catch {
+      return {
+        status: 200,
+        data: {
+          lat,
+          lng,
+          radiusM,
+          count: 0,
+          buildings: [],
+          source: 'OpenStreetMap Overpass API (unavailable)',
+          unavailable: true,
+        },
       };
     }
   }

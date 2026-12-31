@@ -30,6 +30,10 @@ import { WORLD_RAIL_STATIONS, RAIL_TYPE_BY_ID, type WorldRailStation } from '../
 import { WORLD_AIRLINE_HUBS, AIRLINE_TYPE_BY_ID, type WorldAirlineHub } from '../data/globalAllAirlineTypes';
 import type { SelectedGisFeatureInfo } from './MapWorkspace';
 import type { GeotemporalAnomaly, SpatialOntologyEdge } from '../utils/geotemporalOntology';
+import {
+  buildConcentricRangeRings,
+  type TaskingArcLink,
+} from '../utils/gothamTaskingEngine';
 
 interface TacticalRadarFallbackProps {
   assets: RealTimeAsset[];
@@ -59,6 +63,11 @@ interface TacticalRadarFallbackProps {
   geotemporalAnomalies?: GeotemporalAnomaly[];
   selectedAnomalyId?: string | null;
   onSelectAnomaly?: (anomaly: GeotemporalAnomaly) => void;
+  taskingArcs?: TaskingArcLink[];
+  showRangeRings?: boolean;
+  aoiCenter?: { lat: number; lng: number } | null;
+  selectedTaskOrderId?: string | null;
+  onSelectTaskOrder?: (orderId: string) => void;
   center: { lat: number; lng: number };
   zoom: number;
   dropMode: boolean;
@@ -142,6 +151,11 @@ export function TacticalRadarFallback({
   geotemporalAnomalies = [],
   selectedAnomalyId,
   onSelectAnomaly,
+  taskingArcs = [],
+  showRangeRings = false,
+  aoiCenter = null,
+  selectedTaskOrderId = null,
+  onSelectTaskOrder,
   center,
   zoom,
   dropMode,
@@ -1107,6 +1121,101 @@ export function TacticalRadarFallback({
                 fontFamily="monospace"
               >
                 {anom.kind === 'vessel_loitering' ? 'LOITER' : 'CHANGE'}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Concentric AOI Range Rings */}
+        {showRangeRings && aoiCenter && (() => {
+          const focus = aoiCenter;
+          const cp = projectPoint(focus.lat, focus.lng);
+          const cosLat = Math.max(0.2, Math.cos((focus.lat * Math.PI) / 180));
+          const rings = buildConcentricRangeRings([25, 50, 100, 250]);
+          return (
+            <g className="pointer-events-none">
+              {rings.map((ring) => {
+                const edgePt = projectPoint(focus.lat, focus.lng + ring.radiusKm / (111.32 * cosLat));
+                const rPx = Math.abs(edgePt.x - cp.x);
+                if (rPx < 8 || rPx > 1400) return null;
+                return (
+                  <g key={`radar-ring-${ring.radiusKm}`}>
+                    <circle
+                      cx={cp.x}
+                      cy={cp.y}
+                      r={rPx}
+                      fill="none"
+                      stroke={ring.strokeColor}
+                      strokeOpacity={ring.opacity}
+                      strokeWidth={1.1}
+                      strokeDasharray={ring.dash ? '5 4' : undefined}
+                    />
+                    <text
+                      x={cp.x + 4}
+                      y={cp.y - rPx + 10}
+                      fill={ring.strokeColor}
+                      fillOpacity={0.9}
+                      fontSize={9}
+                      fontFamily="monospace"
+                    >
+                      {ring.label}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+          );
+        })()}
+
+        {/* Cross-Domain Sensor Tasking Arcs & Footprint Rings */}
+        {taskingArcs.map((arc) => {
+          const pFrom = projectPoint(arc.fromLat, arc.fromLng);
+          const pTo = projectPoint(arc.toLat, arc.toLng);
+          const cosLat = Math.max(0.2, Math.cos((arc.toLat * Math.PI) / 180));
+          const edgeFp = projectPoint(arc.toLat, arc.toLng + arc.footprintRadiusKm / (111.32 * cosLat));
+          const fpPx = Math.max(10, Math.min(220, Math.abs(edgeFp.x - pTo.x)));
+          const midX = (pFrom.x + pTo.x) / 2;
+          const midY = (pFrom.y + pTo.y) / 2 - Math.min(90, Math.hypot(pTo.x - pFrom.x, pTo.y - pFrom.y) * 0.2);
+          const isSel = arc.orderId === selectedTaskOrderId;
+          return (
+            <g
+              key={`radar-task-${arc.orderId}`}
+              className="cursor-pointer"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onSelectTaskOrder?.(arc.orderId);
+              }}
+            >
+              <circle
+                cx={pTo.x}
+                cy={pTo.y}
+                r={fpPx}
+                fill={arc.color}
+                fillOpacity={isSel ? 0.14 : 0.07}
+                stroke={arc.color}
+                strokeWidth={isSel ? 1.8 : 1.1}
+                strokeDasharray="4 3"
+              />
+              <path
+                d={`M ${pFrom.x.toFixed(1)},${pFrom.y.toFixed(1)} Q ${midX.toFixed(1)},${midY.toFixed(1)} ${pTo.x.toFixed(1)},${pTo.y.toFixed(1)}`}
+                fill="none"
+                stroke={arc.color}
+                strokeWidth={isSel ? 2.4 : 1.6}
+                className="gotham-arc-flow"
+                strokeOpacity={isSel ? 1 : 0.85}
+              />
+              <circle cx={pFrom.x} cy={pFrom.y} r={3.5} fill={arc.color} stroke="#040812" strokeWidth={1} />
+              <circle cx={pTo.x} cy={pTo.y} r={4.5} fill="none" stroke={arc.color} strokeWidth={1.6} />
+              <text
+                x={pTo.x}
+                y={pTo.y - fpPx - 4}
+                textAnchor="middle"
+                fill={arc.color}
+                fontSize={9}
+                fontWeight="bold"
+                fontFamily="monospace"
+              >
+                {arc.modality} · {arc.toName.slice(0, 18)}
               </text>
             </g>
           );

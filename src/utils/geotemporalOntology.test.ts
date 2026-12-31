@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildGeotemporalMaritimeBenchmarks,
   detectVesselLoiteringAnomalies,
   evaluateConstructionAnomalies,
   interpolateAssetAtTime,
@@ -9,6 +8,7 @@ import {
   screenPointToLatLng,
   suggestOntologyRelationship,
 } from './geotemporalOntology';
+import type { RealTimeAsset } from '../components/MapWorkspace';
 import { GLOBAL_CHANGE_DETECTION_SITES } from '../data/gisFeatureCatalog';
 import type { EntityLink, IntelEntity, MapPin } from '../types/intel';
 
@@ -84,30 +84,76 @@ test('suggestOntologyRelationship returns domain-accurate predicates across grou
   assert.equal(suggestOntologyRelationship('facility', 'event'), 'CONSTRUCTED_AT');
 });
 
+function makeTestVesselFixtures(nowMs: number): RealTimeAsset[] {
+  const hr = 3_600_000;
+  const iso = (offsetHrs: number) => new Date(nowMs + offsetHrs * hr).toISOString();
+  const build = (
+    id: string,
+    callsign: string,
+    pts: Array<{ lat: number; lng: number; h: number }>
+  ): RealTimeAsset => ({
+    id,
+    callsign,
+    type: 'Vessel',
+    lat: pts[pts.length - 1].lat,
+    lng: pts[pts.length - 1].lng,
+    heading: 90,
+    speedKnots: 2.0,
+    mission: 'Unit Test Vessel Trajectory',
+    status: 'Transit',
+    lastPingIso: iso(pts[pts.length - 1].h),
+    verifiedLive: true,
+    waypoints: pts.map((p) => ({ lat: p.lat, lng: p.lng, timestamp: iso(p.h) })),
+    trail: pts.map((p) => ({ lat: p.lat, lng: p.lng })),
+  });
+
+  return [
+    build('test-vessel-1', 'TEST-VESSEL-A', [
+      { lat: 36.22, lng: 22.38, h: -68 },
+      { lat: 36.38, lng: 22.64, h: -58 },
+      { lat: 36.44, lng: 22.71, h: -46 },
+      { lat: 36.41, lng: 22.76, h: -36 },
+      { lat: 36.45, lng: 22.73, h: -24 },
+      { lat: 36.42, lng: 22.69, h: -14 },
+      { lat: 36.44, lng: 22.72, h: -4 },
+      { lat: 36.36, lng: 22.84, h: 0 },
+    ]),
+    build('test-vessel-2', 'TEST-VESSEL-B', [
+      { lat: 1.54, lng: 104.22, h: -64 },
+      { lat: 1.48, lng: 104.48, h: -52 },
+      { lat: 1.51, lng: 104.53, h: -40 },
+      { lat: 1.47, lng: 104.51, h: -28 },
+      { lat: 1.50, lng: 104.55, h: -16 },
+      { lat: 1.46, lng: 104.52, h: -6 },
+      { lat: 1.38, lng: 104.35, h: 0 },
+    ]),
+  ];
+}
+
 test('interpolateAssetAtTime scrubs vessel trajectory cleanly across 72h window', () => {
   const now = Date.UTC(2026, 11, 30, 12, 0, 0);
-  const benchmarks = buildGeotemporalMaritimeBenchmarks(now);
-  const kronos = benchmarks[0];
+  const fixtures = makeTestVesselFixtures(now);
+  const v1 = fixtures[0];
   const winStart = now - 72 * 3_600_000;
 
-  const early = interpolateAssetAtTime(kronos, now - 68 * 3_600_000, winStart, now);
-  const mid = interpolateAssetAtTime(kronos, now - 30 * 3_600_000, winStart, now);
-  const end = interpolateAssetAtTime(kronos, now, winStart, now);
+  const early = interpolateAssetAtTime(v1, now - 68 * 3_600_000, winStart, now);
+  const mid = interpolateAssetAtTime(v1, now - 30 * 3_600_000, winStart, now);
+  const end = interpolateAssetAtTime(v1, now, winStart, now);
 
   assert.equal(early.trail.length, 1);
-  assert.ok(mid.trail.length >= 3 && mid.trail.length < kronos.trail.length);
-  assert.equal(end.trail.length, kronos.trail.length);
+  assert.ok(mid.trail.length >= 3 && mid.trail.length < v1.trail.length);
+  assert.equal(end.trail.length, v1.trail.length);
 });
 
-test('detectVesselLoiteringAnomalies identifies benchmark loitering patterns and excludes fast steady transits', () => {
+test('detectVesselLoiteringAnomalies identifies loitering patterns and excludes fast steady transits', () => {
   const now = Date.UTC(2026, 11, 30, 12, 0, 0);
   const winStart = now - 72 * 3_600_000;
-  const benchmarks = buildGeotemporalMaritimeBenchmarks(now);
+  const fixtures = makeTestVesselFixtures(now);
 
-  const straightTransit = {
-    ...benchmarks[0],
+  const straightTransit: RealTimeAsset = {
+    ...fixtures[0],
     id: 'straight-liner',
-    callsign: 'MV EXPRESS LINER',
+    callsign: 'EXPRESS-LINER-TEST',
     waypoints: [
       { lat: 35.0, lng: 18.0, timestamp: new Date(now - 20 * 3_600_000).toISOString() },
       { lat: 35.5, lng: 20.0, timestamp: new Date(now - 14 * 3_600_000).toISOString() },
@@ -122,10 +168,10 @@ test('detectVesselLoiteringAnomalies identifies benchmark loitering patterns and
     ],
   };
 
-  const detected = detectVesselLoiteringAnomalies([...benchmarks, straightTransit], winStart, now);
-  assert.equal(detected.length, 3);
+  const detected = detectVesselLoiteringAnomalies([...fixtures, straightTransit], winStart, now);
+  assert.equal(detected.length, 2);
   assert.ok(detected.every((d) => d.kind === 'vessel_loitering'));
-  assert.ok(!detected.some((d) => d.title.includes('EXPRESS LINER')));
+  assert.ok(!detected.some((d) => d.title.includes('EXPRESS-LINER-TEST')));
 });
 
 test('evaluateConstructionAnomalies evaluates all 14 global change benchmarks across cursor progression', () => {

@@ -220,3 +220,179 @@ export function computeScaledAltitudeRadius(
   if (domain === 'SUB') return GLOBE_RADIUS + 0.15;
   return GLOBE_RADIUS + 0.45;
 }
+
+export interface CameraDivePose {
+  position: Vec3Tuple;
+  lookAt: Vec3Tuple;
+}
+
+function buildLocalTangentFrame(lat: number, lng: number): {
+  normal: Vec3Tuple;
+  east: Vec3Tuple;
+  north: Vec3Tuple;
+} {
+  const n = latLngToVec3(lat, lng, 1);
+  // worldNorth = (0, 1, 0), east = normalize(worldNorth x n)
+  let ex = -n.z;
+  let ey = 0;
+  let ez = n.x;
+  const eLen = Math.hypot(ex, ey, ez);
+  if (eLen < 1e-5) {
+    ex = 1;
+    ey = 0;
+    ez = 0;
+  } else {
+    ex /= eLen;
+    ey /= eLen;
+    ez /= eLen;
+  }
+  // north = normalize(n x east)
+  const nx = n.y * ez - n.z * ey;
+  const ny = n.z * ex - n.x * ez;
+  const nz = n.x * ey - n.y * ex;
+  const nLen = Math.hypot(nx, ny, nz) || 1;
+  return {
+    normal: n,
+    east: { x: ex, y: ey, z: ez },
+    north: { x: nx / nLen, y: ny / nLen, z: nz / nLen },
+  };
+}
+
+/**
+ * Computes a dramatic low-altitude oblique "Space to Mud" grazing camera pose (~60-66 deg pitch)
+ * looking across coastal/urban terrain toward the target spotlight.
+ */
+export function computeObliqueDiveCameraPose(
+  lat: number,
+  lng: number,
+  surfaceRadius = GLOBE_RADIUS,
+  standOffUnits = 6.2,
+  radialLiftUnits = 3.6,
+  approachAzimuthDeg = 205
+): CameraDivePose {
+  const lookAt = latLngToVec3(lat, lng, surfaceRadius);
+  const { normal, east, north } = buildLocalTangentFrame(lat, lng);
+  const az = (approachAzimuthDeg * Math.PI) / 180;
+  const cosAz = Math.cos(az);
+  const sinAz = Math.sin(az);
+  const hx = north.x * cosAz + east.x * sinAz;
+  const hy = north.y * cosAz + east.y * sinAz;
+  const hz = north.z * cosAz + east.z * sinAz;
+
+  return {
+    lookAt,
+    position: {
+      x: lookAt.x + hx * standOffUnits + normal.x * radialLiftUnits,
+      y: lookAt.y + hy * standOffUnits + normal.y * radialLiftUnits,
+      z: lookAt.z + hz * standOffUnits + normal.z * radialLiftUnits,
+    },
+  };
+}
+
+/**
+ * Computes an orbital horizon pose looking across the target toward Earth's atmospheric limb.
+ */
+export function computeHorizonLimbPose(
+  lat: number,
+  lng: number,
+  surfaceRadius = GLOBE_RADIUS,
+  standOffUnits = 88,
+  radialLiftUnits = 34,
+  approachAzimuthDeg = 195
+): CameraDivePose {
+  const base = latLngToVec3(lat, lng, surfaceRadius);
+  const { normal, east, north } = buildLocalTangentFrame(lat, lng);
+  const az = (approachAzimuthDeg * Math.PI) / 180;
+  const cosAz = Math.cos(az);
+  const sinAz = Math.sin(az);
+  const hx = north.x * cosAz + east.x * sinAz;
+  const hy = north.y * cosAz + east.y * sinAz;
+  const hz = north.z * cosAz + east.z * sinAz;
+
+  return {
+    position: {
+      x: base.x + hx * standOffUnits + normal.x * radialLiftUnits,
+      y: base.y + hy * standOffUnits + normal.y * radialLiftUnits,
+      z: base.z + hz * standOffUnits + normal.z * radialLiftUnits,
+    },
+    lookAt: {
+      x: base.x - hx * 16 - normal.x * 4,
+      y: base.y - hy * 16 - normal.y * 4,
+      z: base.z - hz * 16 - normal.z * 4,
+    },
+  };
+}
+
+/**
+ * Evaluates a single 3D point along a slerped great-circle arc (0 <= t <= 1) for trajectory tracers.
+ */
+export function sampleGreatCircleArcPoint(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+  t: number,
+  baseRadius = GLOBE_RADIUS,
+  maxLift = 12
+): Vec3Tuple {
+  const clampedT = Math.max(0, Math.min(1, t));
+  const a = latLngToVec3(lat1, lng1, 1);
+  const b = latLngToVec3(lat2, lng2, 1);
+  const dot = Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z));
+  const omega = Math.acos(dot);
+  const sinOmega = Math.sin(omega);
+
+  let nx: number;
+  let ny: number;
+  let nz: number;
+  if (sinOmega < 1e-5) {
+    nx = a.x + (b.x - a.x) * clampedT;
+    ny = a.y + (b.y - a.y) * clampedT;
+    nz = a.z + (b.z - a.z) * clampedT;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+  } else {
+    const k1 = Math.sin((1 - clampedT) * omega) / sinOmega;
+    const k2 = Math.sin(clampedT * omega) / sinOmega;
+    nx = a.x * k1 + b.x * k2;
+    ny = a.y * k1 + b.y * k2;
+    nz = a.z * k1 + b.z * k2;
+  }
+
+  const r = baseRadius + Math.sin(clampedT * Math.PI) * maxLift;
+  return { x: nx * r, y: ny * r, z: nz * r };
+}
+
+/**
+ * Computes exact 3D cone/frustum orientation geometry between an active sensor platform
+ * and a locked ground target spotlight.
+ */
+export function computeSensorFrustumBeam(
+  fromLat: number,
+  fromLng: number,
+  fromRadius: number,
+  toLat: number,
+  toLng: number,
+  toRadius: number
+): { start: Vec3Tuple; end: Vec3Tuple; mid: Vec3Tuple; dir: Vec3Tuple; length: number } {
+  const start = latLngToVec3(fromLat, fromLng, fromRadius);
+  const end = latLngToVec3(toLat, toLng, toRadius);
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const dz = end.z - start.z;
+  const length = Math.hypot(dx, dy, dz) || 1;
+  return {
+    start,
+    end,
+    mid: {
+      x: (start.x + end.x) * 0.5,
+      y: (start.y + end.y) * 0.5,
+      z: (start.z + end.z) * 0.5,
+    },
+    dir: { x: dx / length, y: dy / length, z: dz / length },
+    length,
+  };
+}
+

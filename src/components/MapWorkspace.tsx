@@ -163,7 +163,6 @@ import {
 import { OntologyDropDrawer } from './OntologyDropDrawer';
 import { GeotemporalSliderBar } from './GeotemporalSliderBar';
 import {
-  buildGeotemporalMaritimeBenchmarks,
   detectVesselLoiteringAnomalies,
   evaluateConstructionAnomalies,
   interpolateAssetAtTime,
@@ -176,6 +175,26 @@ import {
   type OntologyDragPayload,
   type SpatialOntologyEdge,
 } from '../utils/geotemporalOntology';
+import { GothamDomainStackBar } from './GothamDomainStackBar';
+import { GothamTaskingConsole } from './GothamTaskingConsole';
+import {
+  DEFAULT_TASKING_RULES,
+  buildAvailableSensorPlatforms,
+  buildConcentricRangeRings,
+  computeTaskingArcLinks,
+  createManualTaskOrder,
+  evaluateTaskingRules,
+  getOpticSpec,
+  transitionTaskStatus,
+  type OperationalDomain,
+  type OpticMode,
+  type SensorModality,
+  type SensorTaskOrder,
+  type TaskingArcLink,
+  type TaskingPriority,
+  type TaskingRule,
+  type TaskingStatus,
+} from '../utils/gothamTaskingEngine';
 
 export interface SelectedGisFeatureInfo {
   id: string;
@@ -406,6 +425,110 @@ function SpatialOntologyAndAnomalyLayer({
       objsRef.current = [];
     };
   }, [map, spatialEdges, anomalies, selectedAnomalyId, onSelectAnomaly, onNotify]);
+
+  return null;
+}
+
+function SensorTaskingOverlayLayer({
+  taskingArcs,
+  showRangeRings,
+  aoiCenter,
+  selectedTaskOrderId,
+  onSelectTaskOrder,
+  onNotify,
+}: {
+  taskingArcs: TaskingArcLink[];
+  showRangeRings: boolean;
+  aoiCenter: { lat: number; lng: number } | null;
+  selectedTaskOrderId: string | null;
+  onSelectTaskOrder: (orderId: string) => void;
+  onNotify: (msg: string) => void;
+}) {
+  const map = useMap();
+  const objsRef = useRef<Array<google.maps.Polyline | google.maps.Circle>>([]);
+
+  useEffect(() => {
+    if (!map) return;
+    objsRef.current.forEach((o) => o.setMap(null));
+    objsRef.current = [];
+
+    if (showRangeRings && aoiCenter) {
+      const rings = buildConcentricRangeRings([25, 50, 100, 250]);
+      rings.forEach((rr) => {
+        const ring = new google.maps.Circle({
+          map,
+          center: aoiCenter,
+          radius: rr.radiusKm * 1000,
+          strokeColor: rr.strokeColor,
+          strokeOpacity: rr.opacity,
+          strokeWeight: rr.dash ? 1.2 : 1.5,
+          fillOpacity: 0,
+          clickable: false,
+          zIndex: 12,
+        });
+        objsRef.current.push(ring);
+      });
+    }
+
+    taskingArcs.forEach((arc) => {
+      const isSel = arc.orderId === selectedTaskOrderId;
+      const footprint = new google.maps.Circle({
+        map,
+        center: { lat: arc.toLat, lng: arc.toLng },
+        radius: Math.max(12_000, arc.footprintRadiusKm * 1000),
+        strokeColor: arc.color,
+        strokeOpacity: isSel ? 0.95 : 0.65,
+        strokeWeight: isSel ? 2.2 : 1.4,
+        fillColor: arc.color,
+        fillOpacity: isSel ? 0.14 : 0.06,
+        clickable: true,
+        zIndex: isSel ? 22 : 16,
+      });
+      footprint.addListener('click', () => {
+        onSelectTaskOrder(arc.orderId);
+        onNotify(`${arc.modality} task: ${arc.title} (${arc.fromName} → ${arc.toName})`);
+      });
+      objsRef.current.push(footprint);
+
+      const line = new google.maps.Polyline({
+        map,
+        path: [
+          { lat: arc.fromLat, lng: arc.fromLng },
+          { lat: arc.toLat, lng: arc.toLng },
+        ],
+        strokeColor: arc.color,
+        strokeOpacity: arc.dashed ? 0 : isSel ? 0.96 : 0.78,
+        strokeWeight: isSel ? 2.4 : 1.7,
+        geodesic: true,
+        clickable: true,
+        icons: arc.dashed
+          ? [
+              {
+                icon: {
+                  path: 'M 0,-1 0,1',
+                  strokeOpacity: 0.85,
+                  strokeColor: arc.color,
+                  scale: 2.6,
+                },
+                offset: '0',
+                repeat: '12px',
+              },
+            ]
+          : undefined,
+        zIndex: isSel ? 23 : 17,
+      });
+      line.addListener('click', () => {
+        onSelectTaskOrder(arc.orderId);
+        onNotify(`${arc.fromName} —[${arc.modality}]→ ${arc.toName}`);
+      });
+      objsRef.current.push(line);
+    });
+
+    return () => {
+      objsRef.current.forEach((o) => o.setMap(null));
+      objsRef.current = [];
+    };
+  }, [map, taskingArcs, showRangeRings, aoiCenter, selectedTaskOrderId, onSelectTaskOrder, onNotify]);
 
   return null;
 }
@@ -1448,6 +1571,50 @@ export function MapWorkspace({
   const [geotemporalSpeed, setGeotemporalSpeed] = useState<1 | 4 | 12>(1);
   const [geotemporalGibsSync, setGeotemporalGibsSync] = useState(false);
   const [selectedAnomalyId, setSelectedAnomalyId] = useState<string | null>(null);
+  const [showTaskingConsole, setShowTaskingConsole] = useState(false);
+  const [showDomainStack, setShowDomainStack] = useState(false);
+  const [activeDomain, setActiveDomain] = useState<OperationalDomain>('all');
+  const [opticMode, setOpticMode] = useState<OpticMode>('standard');
+  const [showRangeRings, setShowRangeRings] = useState(false);
+  const [taskingRules, setTaskingRules] = useState<TaskingRule[]>(() => {
+    try {
+      const raw = localStorage.getItem('meridian_gotham_tasking_rules_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as TaskingRule[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_TASKING_RULES;
+  });
+  const [taskingOrders, setTaskingOrders] = useState<SensorTaskOrder[]>(() => {
+    try {
+      const raw = localStorage.getItem('meridian_gotham_tasking_orders_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as SensorTaskOrder[];
+        if (Array.isArray(parsed)) {
+          const fakeTargets = new Set(['MV KRONOS-IV', 'MT SULAWESI PRIDE', 'MV CASPIAN RUNNER']);
+          return parsed.filter(
+            (o) =>
+              o &&
+              typeof o.platformId === 'string' &&
+              o.platformId.startsWith('live-') &&
+              !o.platformId.startsWith('live-ref-') &&
+              !o.platformId.startsWith('live-sub-') &&
+              !o.platformId.startsWith('live-trn-rail-') &&
+              !String(o.platformName || '').includes('(Benchmark)') &&
+              !fakeTargets.has(String(o.targetName || '').trim().toUpperCase())
+          );
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
+  const [selectedTaskOrderId, setSelectedTaskOrderId] = useState<string | null>(null);
+  const [passProgress, setPassProgress] = useState<number>(0.42);
   const [panelCollapsed, setPanelCollapsed] = useState(true);
   const [activeDropdown, setActiveDropdown] = useState<'none' | 'imagery' | 'tracking' | 'layers' | 'tools'>('none');
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -1682,7 +1849,7 @@ export function MapWorkspace({
             onNotifyRef.current(
               opts?.viewport
                 ? `Viewport scan added ${liveCount} live targets in your current sector.`
-                : `Synced ${liveCount} live global targets (planes, AIS vessels, satellites, GPS trains) + ${mapped.length - liveCount} corridors.`
+                : `Synced ${liveCount} verified live targets (aircraft, AIS vessels, satellites, GPS trains).`
             );
           }
         }
@@ -2290,21 +2457,11 @@ export function MapWorkspace({
     [canEditDirectly, onDeleteLink, onNotify]
   );
 
-  const maritimeBenchmarks = useMemo(
-    () => buildGeotemporalMaritimeBenchmarks(geotemporalAnchorMs),
-    [geotemporalAnchorMs]
-  );
-
   const temporalCandidateAssets = useMemo(() => {
     if (!geotemporalOpen || geotemporalMode !== 'track_72h') {
       return realtimeAssets;
     }
-    const existingIds = new Set(realtimeAssets.map((a) => a.id));
-    const combined = [
-      ...realtimeAssets,
-      ...maritimeBenchmarks.filter((b) => !existingIds.has(b.id)),
-    ];
-    return combined.map((asset) =>
+    return realtimeAssets.map((asset) =>
       interpolateAssetAtTime(
         asset,
         geotemporalCursorMs,
@@ -2316,15 +2473,37 @@ export function MapWorkspace({
     geotemporalOpen,
     geotemporalMode,
     realtimeAssets,
-    maritimeBenchmarks,
     geotemporalCursorMs,
     geotemporalWindowStartMs,
     geotemporalWindowEndMs,
   ]);
 
-  const filteredRealtimeAssets = temporalCandidateAssets.filter((a) =>
-    matchesAssetFilters(a, assetVisibility, telemetryFilters, assetDomainFilter, scopeFilter)
-  );
+  const domainCounts = useMemo(() => {
+    let space = 0;
+    let air = 0;
+    let maritime = 0;
+    let land_edge = liveEarthquakes.length + visiblePins.length;
+    for (const a of temporalCandidateAssets) {
+      if (a.type === 'Satellite') space += 1;
+      else if (a.type === 'Airborne' || a.military) air += 1;
+      else if (a.type === 'Vessel' || a.type === 'Submarine') maritime += 1;
+      else land_edge += 1;
+    }
+    return { space, air, maritime, land_edge };
+  }, [temporalCandidateAssets, liveEarthquakes.length, visiblePins.length]);
+
+  const filteredRealtimeAssets = temporalCandidateAssets.filter((a) => {
+    if (!matchesAssetFilters(a, assetVisibility, telemetryFilters, assetDomainFilter, scopeFilter)) {
+      return false;
+    }
+    if (activeDomain === 'space') return a.type === 'Satellite';
+    if (activeDomain === 'air') return a.type === 'Airborne' || Boolean(a.military);
+    if (activeDomain === 'maritime') return a.type === 'Vessel' || a.type === 'Submarine';
+    if (activeDomain === 'land_edge') {
+      return a.type === 'Train' || (a.type !== 'Satellite' && a.type !== 'Airborne' && a.type !== 'Vessel' && a.type !== 'Submarine');
+    }
+    return true;
+  });
   const anyLiveVisible = Object.values(assetVisibility).some(Boolean);
   const selectedAsset =
     filteredRealtimeAssets.find((a) => a.id === selectedAssetId) ??
@@ -2334,13 +2513,8 @@ export function MapWorkspace({
   const geotemporalAnomalies = useMemo(() => {
     if (!geotemporalOpen) return [] as GeotemporalAnomaly[];
     if (geotemporalMode === 'track_72h') {
-      const existingIds = new Set(realtimeAssets.map((a) => a.id));
-      const pool = [
-        ...realtimeAssets,
-        ...maritimeBenchmarks.filter((b) => !existingIds.has(b.id)),
-      ];
       return detectVesselLoiteringAnomalies(
-        pool,
+        realtimeAssets,
         geotemporalWindowStartMs,
         geotemporalWindowEndMs
       );
@@ -2354,7 +2528,6 @@ export function MapWorkspace({
     geotemporalOpen,
     geotemporalMode,
     realtimeAssets,
-    maritimeBenchmarks,
     geotemporalWindowStartMs,
     geotemporalWindowEndMs,
     historicalObservations,
@@ -2382,6 +2555,233 @@ export function MapWorkspace({
     () => resolveSpatialOntologyEdges(effectiveEntities, effectiveLinks, visiblePins),
     [effectiveEntities, effectiveLinks, visiblePins]
   );
+
+  // Persist tasking rules & orders locally ($0 cost, survives reloads)
+  useEffect(() => {
+    try {
+      localStorage.setItem('meridian_gotham_tasking_rules_v1', JSON.stringify(taskingRules));
+    } catch {
+      // ignore quota errors
+    }
+  }, [taskingRules]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('meridian_gotham_tasking_orders_v1', JSON.stringify(taskingOrders.slice(0, 60)));
+    } catch {
+      // ignore quota errors
+    }
+  }, [taskingOrders]);
+
+  const availablePlatforms = useMemo(
+    () => buildAvailableSensorPlatforms(realtimeAssets),
+    [realtimeAssets]
+  );
+
+  const runTaskingRuleEvaluation = useCallback(
+    (notifySummary = false) => {
+      if (availablePlatforms.length === 0) {
+        if (notifySummary) {
+          onNotify('No live sensor platforms loaded yet — waiting for real ADS-B, satellite, or AIS feeds.');
+        }
+        return;
+      }
+      const loiterAnoms = detectVesselLoiteringAnomalies(
+        realtimeAssets,
+        geotemporalWindowStartMs,
+        geotemporalWindowEndMs
+      );
+      const eoAnoms = evaluateConstructionAnomalies(
+        GLOBAL_CHANGE_DETECTION_SITES,
+        historicalObservations,
+        geotemporalCursorMs
+      );
+      const allAnoms = [...loiterAnoms, ...eoAnoms];
+      const proposals = evaluateTaskingRules({
+        rules: taskingRules,
+        platforms: availablePlatforms,
+        anomalies: allAnoms,
+        earthquakes: liveEarthquakes,
+        pins: visiblePins,
+        assets: realtimeAssets,
+        existingOrders: taskingOrders,
+        maxNewOrders: 10,
+      });
+      if (proposals.length > 0) {
+        setTaskingOrders((prev) => [...proposals, ...prev].slice(0, 60));
+        setSelectedTaskOrderId((cur) => cur ?? proposals[0].id);
+        if (notifySummary) {
+          onNotify(`Rule engine queued ${proposals.length} new HITL sensor tasking order${proposals.length > 1 ? 's' : ''}.`);
+        }
+      } else if (notifySummary) {
+        onNotify('Rule engine scanned active live targets — no new threshold crossings.');
+      }
+    },
+    [
+      geotemporalWindowStartMs,
+      geotemporalWindowEndMs,
+      historicalObservations,
+      geotemporalCursorMs,
+      taskingRules,
+      availablePlatforms,
+      liveEarthquakes,
+      visiblePins,
+      realtimeAssets,
+      taskingOrders,
+      onNotify,
+    ]
+  );
+
+  const handleTransitionTaskOrder = useCallback(
+    (
+      orderId: string,
+      nextStatus: TaskingStatus,
+      note?: string,
+      overridePlatformId?: string
+    ) => {
+      const overridePlatform = overridePlatformId
+        ? availablePlatforms.find((p) => p.id === overridePlatformId)
+        : undefined;
+      setTaskingOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? transitionTaskStatus(o, nextStatus, 'Analyst', note, overridePlatform)
+            : o
+        )
+      );
+      onNotify(`Tasking order updated to ${nextStatus.replace('_', ' ')}.`);
+    },
+    [availablePlatforms, onNotify]
+  );
+
+  const handleCreateManualTaskOrder = useCallback(
+    (input: {
+      title: string;
+      targetName: string;
+      targetLat: number;
+      targetLng: number;
+      modality: SensorModality;
+      priority: TaskingPriority;
+      platformId: string;
+      note: string;
+    }) => {
+      const platform =
+        availablePlatforms.find((p) => p.id === input.platformId) ?? availablePlatforms[0];
+      if (!platform) return;
+      const created = createManualTaskOrder({
+        title: input.title,
+        targetName: input.targetName,
+        targetLat: input.targetLat,
+        targetLng: input.targetLng,
+        modality: input.modality,
+        priority: input.priority,
+        platform,
+        note: input.note,
+        actor: 'Analyst',
+      });
+      setTaskingOrders((prev) => [created, ...prev].slice(0, 60));
+      setSelectedTaskOrderId(created.id);
+      setPanTarget({
+        lat: created.targetLat,
+        lng: created.targetLng,
+        zoom: 7,
+        nonce: Date.now(),
+      });
+      setCameraCenter({ lat: created.targetLat, lng: created.targetLng });
+      onNotify(`Created & approved ${created.modality} tasking for ${created.targetName}.`);
+    },
+    [availablePlatforms, onNotify]
+  );
+
+  const taskingArcs = useMemo(() => {
+    if (!showTaskingConsole && !showRangeRings && taskingOrders.length === 0) return [];
+    return computeTaskingArcLinks(taskingOrders, availablePlatforms);
+  }, [showTaskingConsole, showRangeRings, taskingOrders, availablePlatforms]);
+
+  const aoiCenter = useMemo(() => {
+    if (selectedTaskOrderId) {
+      const found = taskingOrders.find((o) => o.id === selectedTaskOrderId);
+      if (found) return { lat: found.targetLat, lng: found.targetLng };
+    }
+    if (selectedAnomalyId) {
+      const found = geotemporalAnomalies.find((a) => a.id === selectedAnomalyId);
+      if (found) return { lat: found.lat, lng: found.lng };
+    }
+    if (selectedAsset && Number.isFinite(selectedAsset.lat) && Number.isFinite(selectedAsset.lng)) {
+      return { lat: selectedAsset.lat, lng: selectedAsset.lng };
+    }
+    if (selectedPin && Number.isFinite(selectedPin.lat) && Number.isFinite(selectedPin.lng)) {
+      return { lat: selectedPin.lat, lng: selectedPin.lng };
+    }
+    if (
+      selectedGisFeature &&
+      Number.isFinite(selectedGisFeature.lat) &&
+      Number.isFinite(selectedGisFeature.lng)
+    ) {
+      return { lat: selectedGisFeature.lat, lng: selectedGisFeature.lng };
+    }
+    return null;
+  }, [
+    selectedTaskOrderId,
+    taskingOrders,
+    selectedAnomalyId,
+    geotemporalAnomalies,
+    selectedAsset,
+    selectedPin,
+    selectedGisFeature,
+  ]);
+
+  const handleToggleTaskingConsole = useCallback(() => {
+    const next = !showTaskingConsole;
+    setShowTaskingConsole(next);
+    if (next) {
+      setShowOntologyDrawer(false);
+      setShowLayerMatrix(false);
+      setShowChangeDrawer(false);
+      setShowTrackingHud(false);
+      setActiveDropdown('none');
+      if (taskingOrders.length === 0 && availablePlatforms.length > 0) {
+        const loiterAnoms = detectVesselLoiteringAnomalies(
+          realtimeAssets,
+          geotemporalWindowStartMs,
+          geotemporalWindowEndMs
+        );
+        const eoAnoms = evaluateConstructionAnomalies(
+          GLOBAL_CHANGE_DETECTION_SITES,
+          historicalObservations,
+          geotemporalCursorMs
+        );
+        const initialProposals = evaluateTaskingRules({
+          rules: taskingRules,
+          platforms: availablePlatforms,
+          anomalies: [...loiterAnoms, ...eoAnoms],
+          earthquakes: liveEarthquakes,
+          pins: visiblePins,
+          assets: realtimeAssets,
+          existingOrders: [],
+          maxNewOrders: 8,
+        });
+        if (initialProposals.length > 0) {
+          setTaskingOrders(initialProposals);
+          setSelectedTaskOrderId(initialProposals[0].id);
+        }
+      }
+      if (!showRangeRings) setShowRangeRings(true);
+    }
+  }, [
+    showTaskingConsole,
+    taskingOrders.length,
+    geotemporalWindowStartMs,
+    geotemporalWindowEndMs,
+    historicalObservations,
+    geotemporalCursorMs,
+    taskingRules,
+    availablePlatforms,
+    liveEarthquakes,
+    visiblePins,
+    realtimeAssets,
+    showRangeRings,
+  ]);
 
   useEffect(() => {
     if (!trackLock || !selectedAsset) return;
@@ -4276,6 +4676,23 @@ export function MapWorkspace({
               <span>Geotemporal</span>
             </button>
 
+            {/* Autonomous + HITL Sensor Tasking Engine Toggle */}
+            <button
+              type="button"
+              onClick={handleToggleTaskingConsole}
+              aria-pressed={showTaskingConsole}
+              title="Sensor & Asset Tasking Engine (Human-in-the-Loop rules, arcs, footprints & optics)"
+              aria-label="Toggle Sensor Tasking Console"
+              className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md text-[10px] leading-none font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+                showTaskingConsole
+                  ? 'bg-cyan-700 text-white'
+                  : 'bg-[#0B1220]/95 text-cyan-300 border border-[#1E293B] hover:bg-[#162238]'
+              }`}
+            >
+              <Radar className="h-3 w-3 shrink-0" />
+              <span>Tasking</span>
+            </button>
+
             {/* Quick Telemetry HUD Drawer Toggle */}
             <button
               type="button"
@@ -4543,6 +4960,15 @@ export function MapWorkspace({
             initialCenter={cameraCenter}
             ontologyOpen={showOntologyDrawer}
             geotemporalOpen={geotemporalOpen}
+            taskingOpen={showTaskingConsole}
+            taskingArcs={taskingArcs}
+            taskingOrders={taskingOrders}
+            selectedTaskOrderId={selectedTaskOrderId}
+            passProgress={passProgress}
+            onPassProgressChange={setPassProgress}
+            showRangeRings={showRangeRings}
+            aoiCenter={aoiCenter}
+            opticMode={opticMode}
             onToggleOntology={() => setShowOntologyDrawer((v) => !v)}
             onToggleGeotemporal={() => {
               const next = !geotemporalOpen;
@@ -4554,6 +4980,7 @@ export function MapWorkspace({
                 setGeotemporalPlaying(false);
               }
             }}
+            onToggleTasking={handleToggleTaskingConsole}
             onExitTo2D={(focus) => {
               setGotham3dMode(false);
               if (focus) {
@@ -4602,7 +5029,8 @@ export function MapWorkspace({
             onNotify={onNotify}
           />
         ) : showTacticalRadar ? (
-          <TacticalRadarFallback
+          <div className={`w-full h-full relative ${getOpticSpec(opticMode).filterClass}`}>
+            <TacticalRadarFallback
             assets={filteredRealtimeAssets}
             totalAssetsCount={realtimeAssets.length}
             pins={visiblePins}
@@ -4687,6 +5115,14 @@ export function MapWorkspace({
             geotemporalAnomalies={geotemporalAnomalies}
             selectedAnomalyId={selectedAnomalyId}
             onSelectAnomaly={handleSelectAnomaly}
+            taskingArcs={taskingArcs}
+            showRangeRings={showRangeRings}
+            aoiCenter={aoiCenter}
+            selectedTaskOrderId={selectedTaskOrderId}
+            onSelectTaskOrder={(id) => {
+              setSelectedTaskOrderId(id);
+              setShowTaskingConsole(true);
+            }}
             center={cameraCenter}
             zoom={cameraZoom}
             dropMode={dropMode}
@@ -4726,8 +5162,15 @@ export function MapWorkspace({
               onNotify(`Coordinates captured: ${formatCoordPair(lat, lng)}`);
             }}
           />
+            {opticMode !== 'standard' && (
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-0 z-[5] ${getOpticSpec(opticMode).overlayClass}`}
+              />
+            )}
+          </div>
         ) : (
-          <div className={`w-full h-full ${dropMode ? 'cursor-crosshair' : ''}`}>
+          <div className={`w-full h-full relative ${dropMode ? 'cursor-crosshair' : ''} ${getOpticSpec(opticMode).filterClass}`}>
             <GoogleMap
               style={{ width: '100%', height: '100%' }}
               defaultCenter={{ lat: 24, lng: 18 }}
@@ -4758,6 +5201,17 @@ export function MapWorkspace({
                 anomalies={geotemporalAnomalies}
                 selectedAnomalyId={selectedAnomalyId}
                 onSelectAnomaly={handleSelectAnomaly}
+                onNotify={onNotify}
+              />
+              <SensorTaskingOverlayLayer
+                taskingArcs={taskingArcs}
+                showRangeRings={showRangeRings}
+                aoiCenter={aoiCenter}
+                selectedTaskOrderId={selectedTaskOrderId}
+                onSelectTaskOrder={(id) => {
+                  setSelectedTaskOrderId(id);
+                  setShowTaskingConsole(true);
+                }}
                 onNotify={onNotify}
               />
               <RealTimeSatelliteTileLayer
@@ -6085,6 +6539,12 @@ export function MapWorkspace({
                 </InfoWindow>
               )}
             </GoogleMap>
+            {opticMode !== 'standard' && (
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-0 z-[5] ${getOpticSpec(opticMode).overlayClass}`}
+              />
+            )}
           </div>
         )}
 
@@ -6414,6 +6874,80 @@ export function MapWorkspace({
               { lat: anom.lat, lng: anom.lng }
             );
           }}
+        />
+
+        {/* Multi-Domain Stack & Tactical Optics Switcher (Space → Air → Maritime → Land/Edge) */}
+        <GothamDomainStackBar
+          open={showDomainStack}
+          onToggleOpen={() => setShowDomainStack((v) => !v)}
+          activeDomain={activeDomain}
+          onSelectDomain={(dom) => {
+            setActiveDomain(dom);
+            onNotify(
+              dom === 'all'
+                ? 'Showing all operational domains.'
+                : `Filtered COP to ${dom.replace('_', ' / ')} domain.`
+            );
+          }}
+          opticMode={opticMode}
+          onSelectOpticMode={(m) => {
+            setOpticMode(m);
+            onNotify(`Switched viewport optics to ${getOpticSpec(m).label}.`);
+          }}
+          showRangeRings={showRangeRings}
+          onToggleRangeRings={() => {
+            const next = !showRangeRings;
+            setShowRangeRings(next);
+            onNotify(
+              next
+                ? aoiCenter
+                  ? 'Concentric AOI range rings enabled on locked target.'
+                  : 'AOI range rings armed — select a live track, pin, or task order to project rings.'
+                : 'AOI range rings hidden.'
+            );
+          }}
+          domainCounts={domainCounts}
+          bottomOffsetClass={
+            geotemporalOpen
+              ? 'bottom-[144px]'
+              : gotham3dMode
+              ? 'bottom-[142px]'
+              : 'bottom-12'
+          }
+        />
+
+        {/* Autonomous + Human-in-the-Loop Sensor & Asset Tasking Console */}
+        <GothamTaskingConsole
+          open={showTaskingConsole}
+          onClose={() => setShowTaskingConsole(false)}
+          bottomOffsetClass={gotham3dMode ? 'bottom-[126px]' : 'bottom-16'}
+          orders={taskingOrders}
+          rules={taskingRules}
+          platforms={availablePlatforms}
+          opticMode={opticMode}
+          onSelectOpticMode={(m) => {
+            setOpticMode(m);
+            onNotify(`Switched optics to ${getOpticSpec(m).label}.`);
+          }}
+          cameraCenter={cameraCenter}
+          selectedOrderId={selectedTaskOrderId}
+          onSelectOrder={setSelectedTaskOrderId}
+          passProgress={passProgress}
+          onPassProgressChange={setPassProgress}
+          onFocusCoords={(lat, lng, z) => focusCoords(lat, lng, z ?? 7)}
+          onTransitionOrder={handleTransitionTaskOrder}
+          onToggleRule={(ruleId) => {
+            setTaskingRules((prev) =>
+              prev.map((r) => (r.id === ruleId ? { ...r, enabled: !r.enabled } : r))
+            );
+          }}
+          onUpdateRuleThreshold={(ruleId, threshold) => {
+            setTaskingRules((prev) =>
+              prev.map((r) => (r.id === ruleId ? { ...r, threshold } : r))
+            );
+          }}
+          onEvaluateRulesNow={() => runTaskingRuleEvaluation(true)}
+          onCreateManualOrder={handleCreateManualTaskOrder}
         />
       </div>
     </div>

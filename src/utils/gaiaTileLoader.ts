@@ -19,6 +19,7 @@ export interface RegionalPatchMeshData {
   key: string;
   geometry: THREE.BufferGeometry;
   texture: THREE.CanvasTexture;
+  centerElevM?: number;
 }
 
 const imagePromiseCache = new Map<string, Promise<HTMLImageElement | null>>();
@@ -183,7 +184,8 @@ export async function buildRegionalHdTerrainPatches(
   imageryLayer: GaiaBasemapLayer,
   exaggeration: number,
   maxAnisotropy: number,
-  meshSegments = 40
+  meshSegments = 40,
+  baseRadius = GLOBE_RADIUS + 0.04
 ): Promise<RegionalPatchMeshData[]> {
   const centerTile = latLngToMercatorTile(lat, lng, z);
   const n = 1 << z;
@@ -235,7 +237,7 @@ export async function buildRegionalHdTerrainPatches(
         sampleRes,
         meshSegments,
         exaggeration,
-        GLOBE_RADIUS + 0.04
+        baseRadius
       );
 
       const geometry = new THREE.BufferGeometry();
@@ -259,11 +261,18 @@ export async function buildRegionalHdTerrainPatches(
       texture.wrapT = THREE.ClampToEdgeWrapping;
       texture.needsUpdate = true;
 
+      const isCenter = x === centerTile.x && y === centerTile.y;
+      const centerElevM =
+        isCenter && elevSamples && elevSamples.length > 0
+          ? elevSamples[Math.floor(elevSamples.length / 2)]
+          : undefined;
+
       return {
         key: `${imageryLayer}-${z}-${x}-${y}`,
         geometry,
         texture,
-      };
+        centerElevM,
+      } as RegionalPatchMeshData;
     })
   );
 
