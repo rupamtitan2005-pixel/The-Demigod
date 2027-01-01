@@ -3,6 +3,7 @@ export type NavSection =
   | 'countries'
   | 'library'
   | 'maps'
+  | 'gods-eye'
   | 'analysis'
   | 'timeline'
   | 'reports'

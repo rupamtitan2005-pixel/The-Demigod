@@ -568,6 +568,7 @@ export interface RealTimeAsset {
   imo?: string;
   mmsi?: string;
   squawk?: string;
+  confidenceScore?: number;
   military?: boolean;
   scope?: TravelScope;
   source?: string;

@@ -57,14 +57,22 @@ import { makeInitials, sanitizeClubMemberDraft } from './club';
 import type { CloudSignalingBridge, RtcPeerPresence, RtcSignalPayload } from './webrtc';
 
 const app = initializeApp(firebaseConfig);
+const isBrowser = typeof window !== 'undefined';
 let firestoreInstance: Firestore;
 try {
   firestoreInstance = initializeFirestore(
     app,
-    {
-      experimentalAutoDetectLongPolling: true,
-      ignoreUndefinedProperties: true,
-    },
+    isBrowser
+      ? {
+          experimentalForceLongPolling: true,
+          experimentalLongPollingOptions: {
+            timeoutSeconds: 20,
+          },
+          ignoreUndefinedProperties: true,
+        }
+      : {
+          ignoreUndefinedProperties: true,
+        },
     firebaseConfig.firestoreDatabaseId
   );
 } catch {
@@ -137,6 +145,7 @@ export function handleFirestoreError(
 async function testConnection(): Promise<void> {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
   if (navigator.onLine === false) return;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -152,9 +161,16 @@ async function testConnection(): Promise<void> {
   }
 }
 if (typeof window !== 'undefined') {
-  window.setTimeout(() => {
-    void testConnection();
-  }, 1500);
+  const scheduleTest = () => {
+    window.setTimeout(() => {
+      void testConnection();
+    }, 2500);
+  };
+  if (document.readyState === 'complete') {
+    scheduleTest();
+  } else {
+    window.addEventListener('load', scheduleTest, { once: true });
+  }
 }
 
 void getRedirectResult(auth).catch(() => {

@@ -66,6 +66,7 @@ import { AnalysisLabView } from './components/AnalysisLabView';
 import { TimelineView } from './components/TimelineView';
 import { ReportStudioView, type ReportType } from './components/ReportStudioView';
 import { MapWorkspace } from './components/MapWorkspace';
+import { GodsEyeView } from './components/GodsEyeView';
 import { LiveNewsView } from './components/LiveNewsView';
 import { OsintHumintView } from './components/OsintHumintView';
 import { CasesView } from './components/CasesView';
@@ -3360,6 +3361,8 @@ export default function App() {
                 />
               </APIProvider>
             )}
+
+            {activeSection === 'gods-eye' && <GodsEyeView onNotify={notify} />}
 
             {activeSection === 'analysis' && (
               <AnalysisLabView

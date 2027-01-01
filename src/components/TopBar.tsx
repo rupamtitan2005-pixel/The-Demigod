@@ -20,6 +20,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   overview: 'Command Dashboard',
   osint: 'OSINT Centre',
   maps: 'GEOINT Laboratory',
+  'gods-eye': "God's Eye View",
   countries: 'Country Intelligence',
   analysis: 'Analysis Engine',
   library: 'Research Archive',

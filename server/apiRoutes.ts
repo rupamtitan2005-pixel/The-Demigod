@@ -4808,6 +4808,448 @@ Return JSON object with "fieldsJson" as a JSON-stringified object containing app
     return { status: 200, data: payload };
   }
 
+  // ── God's Eye View: Real Public Radio Browser Streams ───────────────────
+  if (method === 'GET' && pathname === '/api/godseye/radio') {
+    const country = String((query as Record<string, unknown> | undefined)?.country || '').trim().slice(0, 64);
+    const cacheKey = `godseye_radio_${country.toLowerCase() || 'global'}`;
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+
+    const hosts = [
+      'https://de1.api.radio-browser.info',
+      'https://fr1.api.radio-browser.info',
+      'https://all.api.radio-browser.info',
+    ];
+    let stations: Array<{
+      id: string;
+      name: string;
+      country: string;
+      countryCode: string;
+      tags: string;
+      url: string;
+      bitrate: number;
+      codec: string;
+      lat: number | null;
+      lng: number | null;
+    }> = [];
+
+    for (const host of hosts) {
+      try {
+        const endpoint = country
+          ? `${host}/json/stations/bycountry/${encodeURIComponent(country)}?limit=24&order=votes&reverse=true&hidebroken=true`
+          : `${host}/json/stations/topvote/36?hidebroken=true`;
+        const resp = await withTimeout(
+          fetch(endpoint, { headers: { 'User-Agent': 'MeridianDesk/1.0 GodsEyeView' } }),
+          6000,
+          'Radio Browser timeout'
+        );
+        if (!resp.ok) continue;
+        const raw = (await resp.json()) as Array<Record<string, unknown>>;
+        if (!Array.isArray(raw)) continue;
+        stations = raw
+          .map((s) => {
+            const url = String(s.url_resolved || s.url || '').trim();
+            if (!url.startsWith('https://')) return null;
+            const lat = Number(s.geo_lat);
+            const lng = Number(s.geo_long);
+            return {
+              id: String(s.stationuuid || url),
+              name: String(s.name || 'Live Stream').trim().slice(0, 80),
+              country: String(s.country || 'International').trim().slice(0, 60),
+              countryCode: String(s.countrycode || '').trim().toUpperCase().slice(0, 4),
+              tags: String(s.tags || '').trim().slice(0, 90),
+              url,
+              bitrate: Number.isFinite(Number(s.bitrate)) ? Number(s.bitrate) : 0,
+              codec: String(s.codec || 'MP3').toUpperCase().slice(0, 12),
+              lat: Number.isFinite(lat) ? lat : null,
+              lng: Number.isFinite(lng) ? lng : null,
+            };
+          })
+          .filter((s): s is NonNullable<typeof s> => s !== null)
+          .slice(0, 24);
+        if (stations.length > 0) break;
+      } catch {
+        // try next radio-browser mirror
+      }
+    }
+
+    const payload = {
+      fetchedAt: new Date().toISOString(),
+      source: 'Radio Browser API (Public HTTPS Streams)',
+      stations,
+    };
+    if (stations.length > 0) setCachedAiJson(cacheKey, payload, 10 * 60 * 1000);
+    return { status: 200, data: payload };
+  }
+
+  // ── God's Eye View: Real NASA EONET Wildfires / Volcanoes / Storms ──────
+  if (method === 'GET' && pathname === '/api/godseye/events') {
+    const cacheKey = 'godseye_eonet_events';
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+
+    let events: Array<{
+      id: string;
+      title: string;
+      category: string;
+      lat: number;
+      lng: number;
+      date: string;
+      url: string;
+    }> = [];
+
+    try {
+      const resp = await withTimeout(
+        fetch(
+          'https://eonet.gsfc.nasa.gov/api/v3/events?status=open&category=wildfires,volcanoes,severeStorms,seaLakeIce&limit=50',
+          { headers: { 'User-Agent': 'MeridianDesk/1.0 GodsEyeView' } }
+        ),
+        7000,
+        'NASA EONET timeout'
+      );
+      if (resp.ok) {
+        const data = (await resp.json()) as { events?: Array<Record<string, unknown>> };
+        const rawEvents = Array.isArray(data?.events) ? data.events : [];
+        events = rawEvents
+          .map((ev) => {
+            const geoms = Array.isArray(ev.geometry) ? (ev.geometry as Array<Record<string, unknown>>) : [];
+            const lastGeom = geoms[geoms.length - 1];
+            const coords = Array.isArray(lastGeom?.coordinates) ? lastGeom.coordinates : [];
+            // Point [lon, lat] or Polygon [[lon, lat], ...]
+            let lon = Number(coords[0]);
+            let lat = Number(coords[1]);
+            if (Array.isArray(coords[0]) && Array.isArray(coords[0][0])) {
+              lon = Number(coords[0][0][0]);
+              lat = Number(coords[0][0][1]);
+            }
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+            const cats = Array.isArray(ev.categories) ? (ev.categories as Array<Record<string, unknown>>) : [];
+            const sources = Array.isArray(ev.sources) ? (ev.sources as Array<Record<string, unknown>>) : [];
+            return {
+              id: String(ev.id || `${lat.toFixed(2)}-${lon.toFixed(2)}`),
+              title: String(ev.title || 'Active Event').slice(0, 140),
+              category: String(cats[0]?.title || cats[0]?.id || 'Hazard').slice(0, 40),
+              lat,
+              lng: lon,
+              date: String(lastGeom?.date || ''),
+              url: String(sources[0]?.url || ev.link || ''),
+            };
+          })
+          .filter((e): e is NonNullable<typeof e> => e !== null);
+      }
+    } catch {
+      // leave empty gracefully
+    }
+
+    const payload = {
+      fetchedAt: new Date().toISOString(),
+      source: 'NASA EONET v3 Open API',
+      events,
+    };
+    if (events.length > 0) setCachedAiJson(cacheKey, payload, 5 * 60 * 1000);
+    return { status: 200, data: payload };
+  }
+
+  // ── God's Eye View: AI "Ask the Planet" Copilot (Gemini Interactions) ───
+  if (method === 'POST' && pathname === '/api/godseye/ask') {
+    const prompt = String(body.prompt || '').trim().slice(0, 800);
+    if (!prompt) {
+      return { status: 400, data: { error: 'Prompt is required.' } };
+    }
+    const viewCtx = (body.context && typeof body.context === 'object' ? body.context : {}) as Record<string, unknown>;
+    const summaryCounts = JSON.stringify(viewCtx.counts || {});
+    const currentStyle = String(viewCtx.sensorStyle || 'optical');
+    const currentPos = `lat=${viewCtx.lat ?? 0}, lon=${viewCtx.lon ?? 0}, altKm=${viewCtx.altKm ?? 13000}`;
+
+    const result = await runStructuredAi(
+      apiKey,
+      [
+        'You are the AI "Ask the Planet" tactical globe copilot inside God\'s Eye View.',
+        'Respond concisely (1-2 sharp sentences) AND emit executable viewer actions matching the user request.',
+        'Valid action types:',
+        '- fly_to_location: { lat, lon, altKm, label }',
+        '- set_visual_style: { style: "optical"|"thermal"|"surveillance"|"noir"|"retro"|"anime", ironbow?: boolean, blackHot?: boolean }',
+        '- control_cockpit: { mode: "pilot"|"chase"|"overhead"|"free" }',
+        '- track_nearest: { domain: "military"|"flight"|"satellite"|"vessel"|"train" }',
+        '- set_cyber_sonar: { enabled: boolean }',
+        '- set_detection: { enabled: boolean }',
+        '- set_orbit: { enabled: boolean }',
+        '- set_scope: { enabled: boolean }',
+        '- set_layer_visibility: { layer: "flights"|"military"|"vessels"|"satellites"|"trains"|"earthquakes"|"events"|"cables"|"pois", visible: boolean }',
+        '- annotate_map: { lat, lon, label, note }',
+        '- clear_annotations: {}',
+        '- control_radio: { action: "play"|"stop"|"next" }',
+        '- zoom_to_globe: {}',
+        'Never invent telemetry numbers beyond the provided context counts. If the user asks about a real place, provide accurate real-world lat/lon.',
+      ].join('\n'),
+      `Current camera: ${currentPos}, sensor=${currentStyle}, liveCounts=${summaryCounts}\nUser command: ${prompt}`,
+      {
+        type: 'object',
+        properties: {
+          answer: { type: 'string' },
+          actions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                type: { type: 'string' },
+                lat: { type: 'number' },
+                lon: { type: 'number' },
+                altKm: { type: 'number' },
+                label: { type: 'string' },
+                note: { type: 'string' },
+                style: { type: 'string' },
+                ironbow: { type: 'boolean' },
+                blackHot: { type: 'boolean' },
+                mode: { type: 'string' },
+                domain: { type: 'string' },
+                enabled: { type: 'boolean' },
+                layer: { type: 'string' },
+                visible: { type: 'boolean' },
+                action: { type: 'string' },
+              },
+              required: ['type'],
+            },
+          },
+        },
+        required: ['answer', 'actions'],
+      },
+      'minimal',
+      0
+    );
+
+    if (!result.ok) {
+      return { status: result.status, data: { error: result.error } };
+    }
+    return { status: 200, data: result.data };
+  }
+
+  // ── God's Eye View: Launch Library 2 Upcoming Rocket Launches ───────────
+  if (method === 'GET' && pathname === '/api/godseye/launches') {
+    const cacheKey = 'godseye_launches_v1';
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+
+    let launches: Array<{
+      id: string;
+      name: string;
+      net: string;
+      status: string;
+      provider: string;
+      rocket: string;
+      pad: string;
+      location: string;
+      lat: number;
+      lng: number;
+      mission: string;
+    }> = [];
+
+    try {
+      const resp = await withTimeout(
+        fetch('https://ll.thespacedevs.com/2.2.0/launch/upcoming/?limit=15&mode=detailed', {
+          headers: {
+            'User-Agent': 'MeridianDesk/1.0 GodsEyeView (+https://github.com/bilawalsidhu/gods-eye-view)',
+          },
+        }),
+        8000,
+        'Launch Library 2 timeout'
+      );
+      if (resp.ok) {
+        const data = (await resp.json()) as { results?: Array<Record<string, unknown>> };
+        const results = Array.isArray(data?.results) ? data.results : [];
+        launches = results
+          .map((item) => {
+            const padObj = (item.pad && typeof item.pad === 'object' ? item.pad : {}) as Record<string, unknown>;
+            const lat = Number(padObj.latitude);
+            const lng = Number(padObj.longitude);
+            if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+            const locObj = (padObj.location && typeof padObj.location === 'object' ? padObj.location : {}) as Record<string, unknown>;
+            const statusObj = (item.status && typeof item.status === 'object' ? item.status : {}) as Record<string, unknown>;
+            const lspObj = (item.launch_service_provider && typeof item.launch_service_provider === 'object' ? item.launch_service_provider : {}) as Record<string, unknown>;
+            const rocketObj = (item.rocket && typeof item.rocket === 'object' ? item.rocket : {}) as Record<string, unknown>;
+            const cfgObj = (rocketObj.configuration && typeof rocketObj.configuration === 'object' ? rocketObj.configuration : {}) as Record<string, unknown>;
+            const missionObj = (item.mission && typeof item.mission === 'object' ? item.mission : {}) as Record<string, unknown>;
+            return {
+              id: String(item.id || `${lat.toFixed(2)}-${lng.toFixed(2)}`),
+              name: String(item.name || 'Orbital Launch').slice(0, 120),
+              net: String(item.net || ''),
+              status: String(statusObj.abbrev || statusObj.name || 'TBD').slice(0, 28),
+              provider: String(lspObj.name || 'Space Agency').slice(0, 60),
+              rocket: String(cfgObj.name || cfgObj.full_name || 'Launch Vehicle').slice(0, 60),
+              pad: String(padObj.name || 'Launch Complex').slice(0, 80),
+              location: String(locObj.name || '').slice(0, 80),
+              lat,
+              lng,
+              mission: String(missionObj.description || '').slice(0, 220),
+            };
+          })
+          .filter((l): l is NonNullable<typeof l> => l !== null);
+      }
+    } catch {
+      // upstream rate-limited or unreachable
+    }
+
+    const payload = {
+      fetchedAt: new Date().toISOString(),
+      source: 'Launch Library 2 — The Space Devs',
+      launches,
+    };
+    if (launches.length > 0) setCachedAiJson(cacheKey, payload, 15 * 60 * 1000);
+    return { status: 200, data: payload };
+  }
+
+  // ── God's Eye View: Open-Meteo Live Weather & Air Quality at Camera ─────
+  if (method === 'GET' && pathname === '/api/godseye/weather') {
+    const qObj = (query as Record<string, unknown> | undefined) || {};
+    const lat = Number(qObj.lat);
+    const lon = Number(qObj.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+      return { status: 400, data: { error: 'Valid lat and lon query params are required.' } };
+    }
+    const cacheKey = `godseye_wx_${lat.toFixed(1)}_${lon.toFixed(1)}`;
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+
+    let weather: Record<string, unknown> | null = null;
+    let airQuality: Record<string, unknown> | null = null;
+
+    const [wxRes, aqRes] = await Promise.allSettled([
+      withTimeout(
+        fetch(
+          `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,surface_pressure,cloud_cover,weather_code`
+        ),
+        5000,
+        'Open-Meteo weather timeout'
+      ),
+      withTimeout(
+        fetch(
+          `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=us_aqi,pm2_5,pm10,nitrogen_dioxide,ozone`
+        ),
+        5000,
+        'Open-Meteo air quality timeout'
+      ),
+    ]);
+
+    if (wxRes.status === 'fulfilled' && wxRes.value.ok) {
+      const data = (await wxRes.value.json()) as { current?: Record<string, unknown> };
+      if (data?.current) {
+        weather = {
+          temperatureC: Number(data.current.temperature_2m),
+          humidityPct: Number(data.current.relative_humidity_2m),
+          windKmh: Number(data.current.wind_speed_10m),
+          windDirDeg: Number(data.current.wind_direction_10m),
+          pressureHpa: Number(data.current.surface_pressure),
+          cloudCoverPct: Number(data.current.cloud_cover),
+          weatherCode: Number(data.current.weather_code),
+        };
+      }
+    }
+    if (aqRes.status === 'fulfilled' && aqRes.value.ok) {
+      const data = (await aqRes.value.json()) as { current?: Record<string, unknown> };
+      if (data?.current) {
+        airQuality = {
+          usAqi: Number(data.current.us_aqi),
+          pm25: Number(data.current.pm2_5),
+          pm10: Number(data.current.pm10),
+          no2: Number(data.current.nitrogen_dioxide),
+          ozone: Number(data.current.ozone),
+        };
+      }
+    }
+
+    const payload = {
+      lat,
+      lon,
+      fetchedAt: new Date().toISOString(),
+      source: 'Open-Meteo Weather & Air Quality (CC BY 4.0)',
+      weather,
+      airQuality,
+    };
+    if (weather || airQuality) setCachedAiJson(cacheKey, payload, 5 * 60 * 1000);
+    return { status: 200, data: payload };
+  }
+
+  // ── God's Eye View: Keyless Place Search (Photon + Nominatim fallback) ──
+  if (method === 'GET' && pathname === '/api/godseye/geocode') {
+    const qObj = (query as Record<string, unknown> | undefined) || {};
+    const q = String(qObj.q || '').trim().slice(0, 120);
+    if (q.length < 2) {
+      return { status: 200, data: { results: [] } };
+    }
+    const cacheKey = `godseye_geo_${q.toLowerCase()}`;
+    const cached = getCachedAiJson(cacheKey);
+    if (cached) return { status: 200, data: cached };
+
+    let results: Array<{ name: string; subtitle: string; lat: number; lon: number; source: string }> = [];
+
+    try {
+      const pResp = await withTimeout(
+        fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6`, {
+          headers: { 'User-Agent': 'MeridianDesk/1.0 GodsEyeView' },
+        }),
+        4500,
+        'Photon geocode timeout'
+      );
+      if (pResp.ok) {
+        const data = (await pResp.json()) as { features?: Array<Record<string, unknown>> };
+        const feats = Array.isArray(data?.features) ? data.features : [];
+        results = feats
+          .map((f) => {
+            const geom = (f.geometry && typeof f.geometry === 'object' ? f.geometry : {}) as Record<string, unknown>;
+            const coords = Array.isArray(geom.coordinates) ? geom.coordinates : [];
+            const lon = Number(coords[0]);
+            const lat = Number(coords[1]);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+            const pr = (f.properties && typeof f.properties === 'object' ? f.properties : {}) as Record<string, unknown>;
+            const name = String(pr.name || pr.city || pr.country || q).slice(0, 80);
+            const subtitle = [pr.city, pr.state, pr.country].filter(Boolean).join(', ').slice(0, 90);
+            return { name, subtitle, lat, lon, source: 'Photon' };
+          })
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+      }
+    } catch {
+      // fall through to Nominatim
+    }
+
+    if (results.length === 0) {
+      try {
+        const nResp = await withTimeout(
+          fetch(
+            `https://nominatim.openstreetmap.org/search?format=json&limit=6&q=${encodeURIComponent(q)}`,
+            { headers: { 'User-Agent': 'MeridianDesk/1.0 GodsEyeView' } }
+          ),
+          4500,
+          'Nominatim timeout'
+        );
+        if (nResp.ok) {
+          const arr = (await nResp.json()) as Array<Record<string, unknown>>;
+          results = arr
+            .map((item) => {
+              const lat = Number(item.lat);
+              const lon = Number(item.lon);
+              if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+              const full = String(item.display_name || q);
+              const parts = full.split(',').map((s) => s.trim());
+              return {
+                name: parts[0]?.slice(0, 80) || q,
+                subtitle: parts.slice(1, 4).join(', ').slice(0, 90),
+                lat,
+                lon,
+                source: 'Nominatim',
+              };
+            })
+            .filter((r): r is NonNullable<typeof r> => r !== null);
+        }
+      } catch {
+        // return empty gracefully
+      }
+    }
+
+    const payload = { q, results };
+    if (results.length > 0) setCachedAiJson(cacheKey, payload, 10 * 60 * 1000);
+    return { status: 200, data: payload };
+  }
+
   return {
     status: 404,
     data: { error: `API endpoint not found: ${method} ${pathname}` },

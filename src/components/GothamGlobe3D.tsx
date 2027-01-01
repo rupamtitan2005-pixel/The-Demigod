@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  Cpu,
   Crosshair,
   ExternalLink,
   Globe2,
@@ -103,6 +104,7 @@ import {
   type TaskingArcLink,
 } from '../utils/gothamTaskingEngine';
 import { GothamPassRadarInset } from './GothamPassRadarInset';
+import { GothamMavenOodaConsole } from './GothamMavenOodaConsole';
 import {
   GothamLayerTreeDrawer,
   type GothamLayerTreeItem,
@@ -575,6 +577,7 @@ export function GothamGlobe3D({
   const [osmBuildings, setOsmBuildings] = useState<OsmBuildingFootprint[]>([]);
   const [osmStatus, setOsmStatus] = useState<'idle' | 'loading' | 'ready' | 'unavailable'>('idle');
   const [layerTreeOpen, setLayerTreeOpen] = useState(false);
+  const [mavenOodaOpen, setMavenOodaOpen] = useState(false);
   const [utcTerminator, setUtcTerminator] = useState(false);
   const [localPassProgress, setLocalPassProgress] = useState(0.42);
   const [replayActive, setReplayActive] = useState(false);
